@@ -1,5 +1,5 @@
 APP_NAME := BetterGestures
-BUILD_APP := build/$(APP_NAME).app
+BUILD_APP := build.noindex/$(APP_NAME).app
 INSTALL_DIR := $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
@@ -8,7 +8,7 @@ STRINGS_DIR := .build/stringsdata
 
 .PHONY: app install run settings debug logs test clean stop strings release
 
-# build and sign the .app (build/BetterGestures.app)
+# build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
 	./Support/build-app.sh
 
@@ -37,7 +37,7 @@ logs:
 test:
 	swift test
 
-# universal, developer id signed, notarized zip in build/ for a github release (see Support/release.sh).
+# universal, developer id signed, notarized zip in build.noindex/ for a github release (see Support/release.sh).
 release:
 	./Support/release.sh
 
@@ -52,4 +52,4 @@ stop:
 	-pkill -x $(APP_NAME) 2>/dev/null; true
 
 clean:
-	rm -rf build .build
+	rm -rf build.noindex build .build

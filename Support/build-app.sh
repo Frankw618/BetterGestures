@@ -11,7 +11,7 @@ CONFIG=${CONFIG:-release}
 SIGN_IDENTITY=${SIGN_IDENTITY:-"Apple Development"}
 # RELEASE=1: universal binary, hardened runtime and a secure timestamp, as notarization needs.
 RELEASE=${RELEASE:-0}
-APP="$ROOT/build/BetterGestures.app"
+APP="$ROOT/build.noindex/BetterGestures.app"
 
 if [[ $RELEASE == 1 ]]; then
     ARCH_FLAGS=(--arch arm64 --arch x86_64)

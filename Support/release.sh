@@ -8,13 +8,13 @@ set -euo pipefail
 
 ROOT=${0:A:h:h}
 PROFILE=${NOTARY_PROFILE:-BetterGestures}
-APP="$ROOT/build/BetterGestures.app"
+APP="$ROOT/build.noindex/BetterGestures.app"
 
 cd "$ROOT"
 SIGN_IDENTITY="Developer ID Application" RELEASE=1 ./Support/build-app.sh
 
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
-ZIP="$ROOT/build/BetterGestures-$VERSION.zip"
+ZIP="$ROOT/build.noindex/BetterGestures-$VERSION.zip"
 
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
