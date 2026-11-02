@@ -20,10 +20,10 @@ struct TuningPane: View {
 
             Section {
                 slider("Bekleme süresi", \.holdDuration, 0.2...1.5, .duration,
-                       "Üç parmak bu kadar hareketsiz kalınca tetiklenir.")
+                       "Parmaklar bu kadar hareketsiz kalınca tetiklenir.")
                 slider("Azami kayma", \.holdMaxMovement, 0.005...0.1, .distance, nil)
             } header: {
-                Text("3 parmak basılı tutma")
+                Text("Basılı tutma")
             }
 
             Section {
@@ -48,7 +48,7 @@ struct TuningPane: View {
                 slider("Parmak uyumu", \.swipeMinFingerAgreement, 0...1, .ratio,
                        "Her parmak ortalamanın en az bu oranı kadar aynı yöne gitmeli. Sıkıştırma ve döndürmeyi eler.")
             } header: {
-                Text("3 parmak kaydırma")
+                Text("Kaydırma hareketleri")
             }
 
             Section {

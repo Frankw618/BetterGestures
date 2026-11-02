@@ -35,9 +35,9 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
     /// double tap: max gap between the end of the first tap and the start of the second.
     /// if a double tap is mapped, the single tap is delayed by this much.
     public var doubleTapWindow = 0.25
-    /// 3-finger hold: how long the fingers have to stay still to trigger.
+    /// hold: how long the fingers have to stay still to trigger.
     public var holdDuration = 0.5
-    /// 3-finger hold: max movement of any finger.
+    /// hold: max movement of any finger.
     public var holdMaxMovement = 0.03
     /// tiptap: the resting finger(s) must be down at least this long before the other lands.
     /// tells it apart from fingers tapping together (e.g. the system's secondary click).
@@ -50,11 +50,11 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
     public var tipTapMaxMovement = 0.03
     /// two-finger tiptap: the second tapping finger has to land at most this long after the first.
     public var tipTapPairWindow = 0.08
-    /// 3-finger swipe: fires once the fingers' average travel passes this distance.
+    /// swipe: fires once the fingers' average travel passes this distance.
     public var swipeMinDistance = 0.12
-    /// 3-finger swipe: max ratio of cross-axis to main-axis movement (rejects diagonal swipes).
+    /// swipe: max ratio of cross-axis to main-axis movement (rejects diagonal swipes).
     public var swipeMaxOffAxisRatio = 0.6
-    /// 3-finger swipe: every finger has to move at least this share of the average the same way
+    /// swipe: every finger has to move at least this share of the average the same way
     /// (rejects pinch/rotate).
     public var swipeMinFingerAgreement = 0.5
 
@@ -125,7 +125,7 @@ public struct GestureRecognizer: Sendable {
     }
 
     /// the trackpad was physically clicked. the click event doesn't say which device, so the one with
-    /// the most fingers down wins. with 3 or 4 fingers down the click gesture is recognized and the
+    /// the most fingers down wins. with 3, 4 or 5 fingers down the click gesture is recognized and the
     /// rest of the session produces nothing else; otherwise empty (a normal click). the click gesture
     /// is always last; a single tap held for a double tap may be released before it.
     public mutating func click() -> [RecognitionEvent] {
@@ -207,8 +207,8 @@ private struct TipTapCandidate: Sendable {
     }
 }
 
-/// swipe/hold measured from the positions at the moment the third finger lands, with exactly three down.
-private struct ThreeFingerTracker: Sendable {
+/// swipe/hold measured from the positions at the moment the last finger lands.
+private struct FingerTracker: Sendable {
     var ids: Set<Int>
     var startTime: Double
     var startX: [Int: Double]
@@ -226,7 +226,7 @@ private struct PendingTap: Sendable {
 private struct DeviceState: Sendable {
     var contacts: [Int: Contact] = [:]
     var tipTap: TipTapCandidate?
-    var three: ThreeFingerTracker?
+    var tracker: FingerTracker?
     var pendingTap: PendingTap?
 
     var sessionStart: Double?
@@ -261,7 +261,7 @@ private struct DeviceState: Sendable {
         if tipTap == nil {
             beginTipTap(landed: landed, activeIDs: activeIDs, now: now, tuning: tuning)
         }
-        if let event = advanceThreeFingers(activeIDs: activeIDs, now: now, tuning: tuning) {
+        if let event = advanceFingers(activeIDs: activeIDs, now: now, tuning: tuning) {
             events.append(event)
         }
 
@@ -295,12 +295,7 @@ private struct DeviceState: Sendable {
     }
 
     mutating func click() -> [RecognitionEvent] {
-        let gesture: Gesture
-        switch contacts.count {
-        case 3: gesture = .threeFingerClick
-        case 4: gesture = .fourFingerClick
-        default: return []
-        }
+        guard let gesture = Gesture.click(fingers: contacts.count) else { return [] }
         var events: [RecognitionEvent] = []
         if let pending = pendingTap {
             pendingTap = nil
@@ -390,19 +385,19 @@ private struct DeviceState: Sendable {
         )
     }
 
-    // MARK: - 3 fingers: swipe and hold
+    // MARK: - 3, 4 or 5 fingers: swipe and hold
 
-    /// tracks distance and time while exactly three fingers are down; one decision per session.
+    /// tracks distance and time while 3 to 5 fingers are down; one decision per session.
     /// if the set of fingers changes (one lifts or lands) measuring restarts from the new positions.
-    private mutating func advanceThreeFingers(activeIDs: Set<Int>, now: Double, tuning: RecognizerTuning) -> RecognitionEvent? {
-        guard activeIDs.count == 3 else {
-            three = nil
+    private mutating func advanceFingers(activeIDs: Set<Int>, now: Double, tuning: RecognizerTuning) -> RecognitionEvent? {
+        guard let hold = Gesture.hold(fingers: activeIDs.count) else {
+            tracker = nil
             return nil
         }
-        guard let tracker = three, tracker.ids == activeIDs else {
-            three = ThreeFingerTracker(ids: activeIDs, startTime: now,
-                                       startX: activeIDs.reduce(into: [:]) { $0[$1] = contacts[$1]!.x },
-                                       startY: activeIDs.reduce(into: [:]) { $0[$1] = contacts[$1]!.y })
+        guard let tracker, tracker.ids == activeIDs else {
+            self.tracker = FingerTracker(ids: activeIDs, startTime: now,
+                                         startX: activeIDs.reduce(into: [:]) { $0[$1] = contacts[$1]!.x },
+                                         startY: activeIDs.reduce(into: [:]) { $0[$1] = contacts[$1]!.y })
             return nil
         }
         guard !sessionConsumed else { return nil }
@@ -416,23 +411,22 @@ private struct DeviceState: Sendable {
         if now - tracker.startTime >= tuning.holdDuration, movement <= tuning.holdMaxMovement {
             sessionConsumed = true
             tipTap = nil  // might have started as two resting + one tapping
-            return .recognized(.threeFingerHold)
+            return .recognized(hold)
         }
         return nil
     }
 
     private func swipeResult(_ moves: [(dx: Double, dy: Double)], tuning: RecognizerTuning) -> RecognitionEvent? {
-        let meanX = moves.map(\.dx).reduce(0, +) / 3
-        let meanY = moves.map(\.dy).reduce(0, +) / 3
+        let meanX = moves.map(\.dx).reduce(0, +) / Double(moves.count)
+        let meanY = moves.map(\.dy).reduce(0, +) / Double(moves.count)
         let horizontal = abs(meanX) >= abs(meanY)
         let along = horizontal ? meanX : meanY
         let across = horizontal ? meanY : meanX
         guard abs(along) >= tuning.swipeMinDistance else { return nil }
 
         // y grows upward.
-        let gesture: Gesture = horizontal
-            ? (along < 0 ? .threeFingerSwipeLeft : .threeFingerSwipeRight)
-            : (along > 0 ? .threeFingerSwipeUp : .threeFingerSwipeDown)
+        let direction: Gesture.SwipeDirection = horizontal ? (along < 0 ? .left : .right) : (along > 0 ? .up : .down)
+        guard let gesture = Gesture.swipe(fingers: moves.count, direction) else { return nil }
 
         if abs(across) > tuning.swipeMaxOffAxisRatio * abs(along) {
             return .rejected(gesture, reason: .diagonal(ratio: abs(across) / abs(along), limit: tuning.swipeMaxOffAxisRatio))

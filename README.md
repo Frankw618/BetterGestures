@@ -1,6 +1,6 @@
 # BetterGestures
 
-A small macOS menu bar app that turns multi-finger trackpad gestures into keyboard shortcuts: taps, double taps, a three-finger hold, TipTap, three-finger swipes and three/four-finger clicks. It works with the built-in trackpad and the Magic Trackpad at the same time.
+A small macOS menu bar app that turns multi-finger trackpad gestures into keyboard shortcuts: taps, double taps, holds, clicks and swipes with 3, 4 or 5 fingers, plus TipTap. It works with the built-in trackpad and the Magic Trackpad at the same time.
 
 ![BetterGestures settings window](docs/settings.png)
 
@@ -17,7 +17,7 @@ A small macOS menu bar app that turns multi-finger trackpad gestures into keyboa
 1. Download `BetterGestures-<version>.zip` from [Releases](https://github.com/ozberkdicle/BetterGestures/releases/latest) and unzip it. Requires macOS 15 or later (Apple Silicon or Intel).
 2. Move `BetterGestures.app` to Applications and open it. It lives in the menu bar, not the Dock.
 3. Allow it in System Settings → Privacy & Security → **Accessibility** when asked. It's needed to send shortcuts and to filter scroll and click events.
-4. Turn off the system's own three-finger gestures (or move them to four fingers) in System Settings → Trackpad, otherwise both will fire.
+4. In System Settings → Trackpad, turn off the system's own gestures for the finger counts you map (for example four-finger swipes for Mission Control and Spaces), otherwise both will fire.
 5. Open **Settings…** from the menu bar icon and assign shortcuts.
 
 The release is signed with a Developer ID and notarized by Apple.
@@ -50,12 +50,12 @@ On first launch macOS asks for the **Accessibility** permission; reading touches
 |---|---|
 | `threeFingerTap` / `fourFingerTap` / `fiveFingerTap` | Short, still tap with 3 / 4 / 5 fingers |
 | `threeFingerDoubleTap` / `fourFingerDoubleTap` / `fiveFingerDoubleTap` | Two taps in a row. When mapped, the single tap with the same finger count waits `doubleTapWindow` for the second tap |
-| `threeFingerHold` | Rest three fingers without moving; fires while they are still down |
+| `threeFingerHold` / `fourFingerHold` / `fiveFingerHold` | Rest 3 / 4 / 5 fingers without moving; fires while they are still down |
 | `tipTapRight` / `tipTapLeft` | One finger rests, another taps to its right / left (repeatable) |
 | `twoAnchorTipTapRight` / `Left` | Two fingers rest, a third taps to the right / left |
 | `twoFingerTipTapRight` / `Left` | One finger rests, two fingers tap together to the right / left |
-| `threeFingerSwipeLeft` / `Right` / `Up` / `Down` | Three-finger swipe; fires once, as soon as the distance is reached |
-| `threeFingerClick` / `fourFingerClick` | Press the trackpad down (physical click) with 3 / 4 fingers on it. When mapped, the click itself never reaches the app |
+| `threeFingerSwipeLeft` / `Right` / `Up` / `Down`, same for `fourFinger…` and `fiveFinger…` | Swipe with 3 / 4 / 5 fingers; fires once, as soon as the distance is reached |
+| `threeFingerClick` / `fourFingerClick` / `fiveFingerClick` | Press the trackpad down (physical click) with 3 / 4 / 5 fingers on it. When mapped, the click itself never reaches the app |
 
 Unmapped gestures add no delay: a single tap waits for a possible second tap only when that double tap has a shortcut.
 
@@ -65,7 +65,7 @@ Only contacts in the `making`/`touching` phase count as fingers; hovering finger
 
 Menu bar icon → **Settings…** (⌘,):
 
-- **Gestures**: click a shortcut field and press the keys (the physical key is recorded, independent of the keyboard layout), or pick a preset from the ☰ menu. The row of a recognized gesture lights up.
+- **Gestures**: grouped by gesture type; groups without a shortcut start closed and open by themselves when you try one of their gestures. Click a shortcut field and press the keys (the physical key is recorded, independent of the keyboard layout), or pick a preset from the ☰ menu. The row of a recognized gesture lights up.
 - **Live**: fingers on each trackpad, and the gesture history with reasons for rejections.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General**: permission, scroll blocking, launch at login, devices, config file, debug logging.
@@ -97,8 +97,8 @@ The optional `tuning` section overrides thresholds; missing fields keep their de
 | `tapMaxDuration` | 0.35 | Tap: first finger down → last finger up |
 | `tapMaxMovement` | 0.03 | Tap: maximum movement of any finger |
 | `doubleTapWindow` | 0.25 | Double tap: maximum gap between the two taps |
-| `holdDuration` | 0.5 | Three-finger hold: time to stay still |
-| `holdMaxMovement` | 0.03 | Three-finger hold: maximum movement of any finger |
+| `holdDuration` | 0.5 | Hold: time to stay still |
+| `holdMaxMovement` | 0.03 | Hold: maximum movement of any finger |
 | `tipTapAnchorMinHold` | 0.15 | TipTap: the resting finger must be down this long before the tap (tells it apart from a two-finger tap) |
 | `tipTapAnchorMaxMovement` | 0.02 | TipTap: maximum movement of the resting finger |
 | `tipTapMaxDuration` | 0.30 | TipTap: maximum time the tapping finger stays down |

@@ -43,6 +43,7 @@ private func touch(_ id: Int, _ x: Double, _ y: Double, _ phase: TouchPoint.Phas
 }
 
 private let fourFingers = [touch(1, 0.2, 0.5), touch(2, 0.4, 0.6), touch(3, 0.6, 0.6), touch(4, 0.8, 0.5)]
+private let fiveFingers = fourFingers + [touch(5, 0.5, 0.1)]
 
 struct FourFingerTapTests {
     @Test func quickStationaryTapIsRecognized() {
@@ -73,7 +74,7 @@ struct FourFingerTapTests {
 
     @Test func holdingTooLongIsRejected() {
         var s = Script()
-        s.hold(0.6, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
+        s.hold(0.4, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
         s.liftAll()
         #expect(s.recognized.isEmpty)
         #expect(s.rejected == [.fourFingerTap])
@@ -246,9 +247,9 @@ struct TuningConfigTests {
 
     @Test func tuningChangesOutcome() {
         var tuning = RecognizerTuning()
-        tuning.tapMaxDuration = 1.0
+        tuning.tapMaxDuration = 0.45
         var s = Script(recognizer: GestureRecognizer(tuning: tuning))
-        s.hold(0.6, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
+        s.hold(0.4, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
         s.liftAll()
         #expect(s.recognized == [.fourFingerTap])
     }
@@ -270,10 +271,11 @@ struct ThreeFingerTests {
         return current
     }
 
-    fileprivate func swipe(dx: Double, dy: Double) -> Script {
+    fileprivate func swipe(from touches: [TouchPoint]? = nil, dx: Double, dy: Double) -> Script {
+        let touches = touches ?? start
         var s = Script()
-        s.frame(start)
-        let end = move(&s, from: start, dx: [dx, dx, dx], dy: [dy, dy, dy], steps: 12)
+        s.frame(touches)
+        let end = move(&s, from: touches, dx: touches.map { _ in dx }, dy: touches.map { _ in dy }, steps: 12)
         s.frame(end)
         s.liftAll()
         return s
@@ -346,13 +348,42 @@ struct ThreeFingerTests {
         #expect(s.recognized.isEmpty)
     }
 
-    @Test func fourFingerSwipeIsNotAThreeFingerSwipe() {
+    @Test func fourFingerSwipesInAllDirections() {
+        #expect(swipe(from: fourFingers, dx: -0.02, dy: 0).events == [.recognized(.fourFingerSwipeLeft)])
+        #expect(swipe(from: fourFingers, dx: 0.02, dy: 0).events == [.recognized(.fourFingerSwipeRight)])
+        #expect(swipe(from: fourFingers, dx: 0, dy: 0.02).events == [.recognized(.fourFingerSwipeUp)])
+        #expect(swipe(from: fourFingers, dx: 0, dy: -0.02).events == [.recognized(.fourFingerSwipeDown)])
+    }
+
+    @Test func fiveFingerSwipesInAllDirections() {
+        #expect(swipe(from: fiveFingers, dx: -0.02, dy: 0).events == [.recognized(.fiveFingerSwipeLeft)])
+        #expect(swipe(from: fiveFingers, dx: 0.02, dy: 0).events == [.recognized(.fiveFingerSwipeRight)])
+        #expect(swipe(from: fiveFingers, dx: 0, dy: 0.02).events == [.recognized(.fiveFingerSwipeUp)])
+        #expect(swipe(from: fiveFingers, dx: 0, dy: -0.02).events == [.recognized(.fiveFingerSwipeDown)])
+    }
+
+    @Test func fiveFingerPinchIsNotASwipe() {
         var s = Script()
-        s.frame(fourFingers)
-        _ = move(&s, from: fourFingers, dx: [0.02, 0.02, 0.02, 0.02], dy: [0, 0, 0, 0], steps: 12)
+        s.frame(fiveFingers)
+        _ = move(&s, from: fiveFingers, dx: [0.015, 0.008, 0, -0.008, -0.015], dy: [0, 0, 0, 0, 0.015], steps: 15)
         s.liftAll()
         #expect(s.recognized.isEmpty)
-        #expect(s.rejected == [.fourFingerTap])
+    }
+
+    @Test func sixFingerMoveIsNotASwipe() {
+        let six = fiveFingers + [touch(6, 0.9, 0.1)]
+        let s = swipe(from: six, dx: 0.02, dy: 0)
+        #expect(s.events.isEmpty)
+    }
+
+    @Test func liftingAfterFourFingerSwipeDoesNotFireAgain() {
+        var s = Script()
+        s.frame(fourFingers)
+        let end = move(&s, from: fourFingers, dx: [0.02, 0.02, 0.02, 0.02], dy: [0, 0, 0, 0], steps: 12)
+        // one finger lifts, the other three keep going.
+        _ = move(&s, from: Array(end[0...2]), dx: [0.02, 0.02, 0.02], dy: [0, 0, 0], steps: 12)
+        s.liftAll()
+        #expect(s.events == [.recognized(.fourFingerSwipeRight)])
     }
 }
 
@@ -441,6 +472,40 @@ struct HoldTests {
         #expect(s.recognized == [.threeFingerTap])
     }
 
+    @Test func fourAndFiveFingersHold() {
+        var four = Script()
+        four.hold(0.6, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
+        #expect(four.recognized == [.fourFingerHold])
+        var five = Script()
+        five.hold(0.6, fiveFingers[0], fiveFingers[1], fiveFingers[2], fiveFingers[3], fiveFingers[4])
+        #expect(five.recognized == [.fiveFingerHold])
+    }
+
+    @Test func holdFiresForTheFingersDownAtTheTime() {
+        // the fourth finger lands in time: the timer restarts and it's a 4-finger hold.
+        var s = Script()
+        s.hold(0.3, fourFingers[0], fourFingers[1], fourFingers[2])
+        s.hold(0.6, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
+        s.liftAll()
+        #expect(s.events == [.recognized(.fourFingerHold)])
+    }
+
+    @Test func oneHoldPerSession() {
+        // lifting a finger after a 4-finger hold doesn't fire a 3-finger hold too.
+        var s = Script()
+        s.hold(0.6, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
+        s.hold(0.8, fourFingers[0], fourFingers[1], fourFingers[2])
+        s.liftAll()
+        #expect(s.events == [.recognized(.fourFingerHold)])
+    }
+
+    @Test func sixFingersDoNotHold() {
+        var s = Script()
+        s.hold(0.8, fiveFingers[0], fiveFingers[1], fiveFingers[2], fiveFingers[3], fiveFingers[4], touch(6, 0.9, 0.1))
+        s.liftAll()
+        #expect(s.recognized.isEmpty)
+    }
+
     @Test func movingFingersDoNotHold() {
         var s = Script()
         var current = three
@@ -471,12 +536,18 @@ struct ClickTests {
         #expect(s.recognizer.click() == [.recognized(.fourFingerClick)])
     }
 
+    @Test func fiveFingerClick() {
+        var s = Script()
+        s.hold(0.1, fiveFingers[0], fiveFingers[1], fiveFingers[2], fiveFingers[3], fiveFingers[4])
+        #expect(s.recognizer.click() == [.recognized(.fiveFingerClick)])
+    }
+
     @Test func otherFingerCountsAreNormalClicks() {
         var s = Script()
         #expect(s.recognizer.click().isEmpty)
         s.hold(0.1, three[0], three[1])
         #expect(s.recognizer.click().isEmpty)
-        s.hold(0.1, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3], touch(5, 0.5, 0.1))
+        s.hold(0.1, fiveFingers[0], fiveFingers[1], fiveFingers[2], fiveFingers[3], fiveFingers[4], touch(6, 0.9, 0.1))
         #expect(s.recognizer.click().isEmpty)
     }
 

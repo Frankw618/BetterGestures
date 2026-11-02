@@ -5,6 +5,8 @@ struct SettingsView: View {
 
     @Bindable var state: AppState
     @State private var pane: Pane? = .gestures
+    /// kept here so the groups stay as they were when coming back from another pane.
+    @State private var expandedGroups: Set<GestureGroup> = []
     @Environment(\.controlActiveState) private var activeState
 
     enum Pane: CaseIterable, Identifiable {
@@ -39,7 +41,7 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
         } detail: {
             switch pane ?? .gestures {
-            case .gestures: GesturesPane(state: state).navigationTitle(Pane.gestures.title)
+            case .gestures: GesturesPane(state: state, expanded: $expandedGroups).navigationTitle(Pane.gestures.title)
             case .live: LivePane(state: state).navigationTitle(Pane.live.title)
             case .tuning: TuningPane(state: state).navigationTitle(Pane.tuning.title)
             case .general: GeneralPane(state: state).navigationTitle(Pane.general.title)
@@ -47,6 +49,10 @@ struct SettingsView: View {
         }
         .frame(minWidth: 780, minHeight: 540)
         .onAppear {
+            // groups with a shortcut start open; empty ones stay out of the way.
+            expandedGroups = Set(GestureGroup.allCases.filter { group in
+                group.gestures.contains { state.bindings[$0] != nil }
+            })
             state.isSettingsOpen = true
             // show up in the dock and ⌘⇥ while the window is open, so it doesn't get lost behind other windows.
             NSApp.setActivationPolicy(.regular)

@@ -3,6 +3,9 @@ import SwiftUI
 
 struct GesturesPane: View {
     @Bindable var state: AppState
+    @Binding var expanded: Set<GestureGroup>
+    @State private var flashing: Gesture?
+    @State private var flashTask: Task<Void, Never>?
 
     var body: some View {
         Form {
@@ -20,36 +23,86 @@ struct GesturesPane: View {
             }
 
             ForEach(GestureGroup.allCases) { group in
+                let isExpanded = expanded.contains(group)
                 Section {
-                    ForEach(group.gestures) { gesture in
-                        GestureRow(gesture: gesture, state: state)
+                    GroupHeader(group: group, isExpanded: isExpanded,
+                                mapped: group.gestures.count { state.bindings[$0] != nil }) {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            if isExpanded { expanded.remove(group) } else { expanded.insert(group) }
+                        }
                     }
-                } header: {
-                    Text(group.title)
+                    if isExpanded {
+                        ForEach(group.gestures) { gesture in
+                            GestureRow(gesture: gesture, state: state, highlighted: flashing == gesture)
+                        }
+                    }
                 } footer: {
-                    if let footer = group.footer {
-                        Text(footer).font(.caption).foregroundStyle(.secondary)
+                    if isExpanded {
+                        Text(group.footer).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
         }
         .formStyle(.grouped)
+        .onChange(of: state.lastRecognized) { _, entry in
+            guard let gesture = entry?.gesture else { return }
+            // the window promises the row lights up, so a closed group has to open for it.
+            if let group = GestureGroup.allCases.first(where: { $0.gestures.contains(gesture) }) {
+                expanded.insert(group)
+            }
+            flashing = gesture
+            flashTask?.cancel()
+            flashTask = Task {
+                try? await Task.sleep(for: .milliseconds(900))
+                if !Task.isCancelled { flashing = nil }
+            }
+        }
+    }
+}
+
+private struct GroupHeader: View {
+    let group: GestureGroup
+    let isExpanded: Bool
+    let mapped: Int
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(isExpanded ? .degrees(90) : .zero)
+                Text(group.title).fontWeight(.medium)
+                Spacer()
+                if mapped > 0 {
+                    Text(verbatim: "\(mapped)/\(group.gestures.count)")
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
 private struct GestureRow: View {
     let gesture: Gesture
     @Bindable var state: AppState
-    @State private var flash = false
+    let highlighted: Bool
 
     private var shortcut: KeyShortcut? { state.bindings[gesture] }
 
     var body: some View {
         HStack(spacing: 12) {
-            GestureGlyph(gesture: gesture, highlighted: flash)
+            GestureGlyph(gesture: gesture, highlighted: highlighted)
             VStack(alignment: .leading, spacing: 2) {
-                Text(gesture.title)
-                Text(gesture.subtitle).font(.caption).foregroundStyle(.secondary)
+                Text(gesture.rowTitle)
+                if let subtitle = gesture.subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: 12)
             if let preset = ShortcutPreset.matching(shortcut) {
@@ -62,14 +115,6 @@ private struct GestureRow: View {
             PresetMenu(current: shortcut) { state.setShortcut($0, for: gesture) }
         }
         .padding(.vertical, 2)
-        .onChange(of: state.lastRecognized) { _, entry in
-            guard entry?.gesture == gesture else { return }
-            flash = true
-            Task {
-                try? await Task.sleep(for: .milliseconds(900))
-                flash = false
-            }
-        }
     }
 }
 

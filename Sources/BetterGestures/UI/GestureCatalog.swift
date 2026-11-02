@@ -6,6 +6,7 @@ typealias Gesture = GestureCore.Gesture
 
 /// ui name, description and grouping of gestures.
 extension Gesture {
+    /// full name, for places outside its group (live view, menu bar).
     var title: String {
         switch self {
         case .threeFingerTap: String(localized: "3 parmak dokunma")
@@ -15,78 +16,103 @@ extension Gesture {
         case .fourFingerDoubleTap: String(localized: "4 parmak çift dokunma")
         case .fiveFingerDoubleTap: String(localized: "5 parmak çift dokunma")
         case .threeFingerHold: String(localized: "3 parmak basılı tut")
+        case .fourFingerHold: String(localized: "4 parmak basılı tut")
+        case .fiveFingerHold: String(localized: "5 parmak basılı tut")
         case .tipTapLeft: String(localized: "TipTap sol")
         case .tipTapRight: String(localized: "TipTap sağ")
         case .twoAnchorTipTapLeft: String(localized: "TipTap sol · 2 sabit")
         case .twoAnchorTipTapRight: String(localized: "TipTap sağ · 2 sabit")
         case .twoFingerTipTapLeft: String(localized: "TipTap sol · 2 parmakla")
         case .twoFingerTipTapRight: String(localized: "TipTap sağ · 2 parmakla")
-        case .threeFingerSwipeLeft: String(localized: "Sola kaydır")
-        case .threeFingerSwipeRight: String(localized: "Sağa kaydır")
-        case .threeFingerSwipeUp: String(localized: "Yukarı kaydır")
-        case .threeFingerSwipeDown: String(localized: "Aşağı kaydır")
+        case .threeFingerSwipeLeft: String(localized: "3 parmak sola kaydır")
+        case .threeFingerSwipeRight: String(localized: "3 parmak sağa kaydır")
+        case .threeFingerSwipeUp: String(localized: "3 parmak yukarı kaydır")
+        case .threeFingerSwipeDown: String(localized: "3 parmak aşağı kaydır")
+        case .fourFingerSwipeLeft: String(localized: "4 parmak sola kaydır")
+        case .fourFingerSwipeRight: String(localized: "4 parmak sağa kaydır")
+        case .fourFingerSwipeUp: String(localized: "4 parmak yukarı kaydır")
+        case .fourFingerSwipeDown: String(localized: "4 parmak aşağı kaydır")
+        case .fiveFingerSwipeLeft: String(localized: "5 parmak sola kaydır")
+        case .fiveFingerSwipeRight: String(localized: "5 parmak sağa kaydır")
+        case .fiveFingerSwipeUp: String(localized: "5 parmak yukarı kaydır")
+        case .fiveFingerSwipeDown: String(localized: "5 parmak aşağı kaydır")
         case .threeFingerClick: String(localized: "3 parmak tıklama")
         case .fourFingerClick: String(localized: "4 parmak tıklama")
+        case .fiveFingerClick: String(localized: "5 parmak tıklama")
         }
     }
 
-    var subtitle: String {
+    /// name inside its group, where the group's title says the rest.
+    var rowTitle: String {
         switch self {
-        case .threeFingerTap: String(localized: "Üç parmakla kısa, sabit bir dokunuş")
-        case .fourFingerTap: String(localized: "Dört parmakla kısa, sabit bir dokunuş")
-        case .fiveFingerTap: String(localized: "Beş parmakla kısa, sabit bir dokunuş")
-        case .threeFingerDoubleTap: String(localized: "Üç parmakla art arda iki kez dokun")
-        case .fourFingerDoubleTap: String(localized: "Dört parmakla art arda iki kez dokun")
-        case .fiveFingerDoubleTap: String(localized: "Beş parmakla art arda iki kez dokun")
-        case .threeFingerHold: String(localized: "Üç parmağı kıpırdatmadan bir an beklet")
+        case .threeFingerTap, .threeFingerDoubleTap, .threeFingerHold, .threeFingerClick: String(localized: "3 parmak")
+        case .fourFingerTap, .fourFingerDoubleTap, .fourFingerHold, .fourFingerClick: String(localized: "4 parmak")
+        case .fiveFingerTap, .fiveFingerDoubleTap, .fiveFingerHold, .fiveFingerClick: String(localized: "5 parmak")
+        case .threeFingerSwipeLeft, .fourFingerSwipeLeft, .fiveFingerSwipeLeft: String(localized: "Sola kaydır")
+        case .threeFingerSwipeRight, .fourFingerSwipeRight, .fiveFingerSwipeRight: String(localized: "Sağa kaydır")
+        case .threeFingerSwipeUp, .fourFingerSwipeUp, .fiveFingerSwipeUp: String(localized: "Yukarı kaydır")
+        case .threeFingerSwipeDown, .fourFingerSwipeDown, .fiveFingerSwipeDown: String(localized: "Aşağı kaydır")
+        case .tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight,
+             .twoFingerTipTapLeft, .twoFingerTipTapRight: title
+        }
+    }
+
+    /// only where the name isn't enough; other rows are explained by their group's footer.
+    var subtitle: String? {
+        switch self {
         case .tipTapLeft: String(localized: "Bir parmak dururken soluna kısa dokun")
         case .tipTapRight: String(localized: "Bir parmak dururken sağına kısa dokun")
         case .twoAnchorTipTapLeft: String(localized: "İki parmak dururken soluna dokun")
         case .twoAnchorTipTapRight: String(localized: "İki parmak dururken sağına dokun")
         case .twoFingerTipTapLeft: String(localized: "Bir parmak dururken soluna iki parmakla dokun")
         case .twoFingerTipTapRight: String(localized: "Bir parmak dururken sağına iki parmakla dokun")
-        case .threeFingerSwipeLeft: String(localized: "Üç parmakla sola kaydır")
-        case .threeFingerSwipeRight: String(localized: "Üç parmakla sağa kaydır")
-        case .threeFingerSwipeUp: String(localized: "Üç parmakla yukarı kaydır")
-        case .threeFingerSwipeDown: String(localized: "Üç parmakla aşağı kaydır")
-        case .threeFingerClick: String(localized: "Üç parmak dururken trackpad'e bastırıp tıkla")
-        case .fourFingerClick: String(localized: "Dört parmak dururken trackpad'e bastırıp tıkla")
+        default: nil
         }
     }
 }
 
 enum GestureGroup: CaseIterable, Identifiable {
-    case taps, clicks, tipTap, swipes
+    case taps, doubleTaps, holds, clicks, threeFingerSwipes, fourFingerSwipes, fiveFingerSwipes, tipTap
 
     var id: Self { self }
 
     var title: String {
         switch self {
-        case .taps: String(localized: "Dokunma")
+        case .taps: String(localized: "Tek dokunuş")
+        case .doubleTaps: String(localized: "Çift dokunuş")
+        case .holds: String(localized: "Basılı tutma")
         case .clicks: String(localized: "Tıklama")
+        case .threeFingerSwipes: String(localized: "3 parmak kaydırma")
+        case .fourFingerSwipes: String(localized: "4 parmak kaydırma")
+        case .fiveFingerSwipes: String(localized: "5 parmak kaydırma")
         case .tipTap: String(localized: "TipTap")
-        case .swipes: String(localized: "3 parmak kaydırma")
         }
     }
 
-    var footer: String? {
+    var footer: String {
         switch self {
-        case .taps: String(localized: "Çift dokunma eşlenirse aynı parmak sayısındaki tek dokunma, ikinci dokunuşu beklemek için biraz gecikir. Eşlenmemiş çift dokunmalar yalnızca bu pencere öndeyken tanınır.")
-        case .clicks: String(localized: "Eşlenmiş tıklama jesti tetiklendiğinde tıklamanın kendisi uygulamaya gitmez. Eşlenmemişse tıklama normal çalışır.")
+        case .taps: String(localized: "Parmakları kıpırdatmadan kısa süre değdirip kaldırın.")
+        case .doubleTaps: String(localized: "Art arda iki kez dokunun. Çift dokunma eşlenirse aynı parmak sayısındaki tek dokunma, ikinci dokunuşu beklemek için biraz gecikir. Eşlenmemiş çift dokunmalar yalnızca bu pencere öndeyken tanınır.")
+        case .holds: String(localized: "Parmakları kıpırdatmadan bir an bekletin. Kaldırmadan tetiklenir.")
+        case .clicks: String(localized: "Parmaklar dururken trackpad'e bastırıp tıklayın. Eşlenmiş tıklama jesti tetiklendiğinde tıklamanın kendisi uygulamaya gitmez. Eşlenmemişse tıklama normal çalışır.")
+        case .threeFingerSwipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 3 parmak kaydırmaları kapalı olmalı.")
+        case .fourFingerSwipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 4 parmak kaydırmaları (Mission Control, masaüstleri) kapalı olmalı, yoksa ikisi de çalışır.")
+        case .fiveFingerSwipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir.")
         case .tipTap: String(localized: "Sabit parmaklar kalkmadan art arda dokunabilirsiniz.")
-        case .swipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 3 parmak kaydırmaları kapalı olmalı.")
         }
     }
 
     var gestures: [Gesture] {
         switch self {
-        case .taps: [.threeFingerTap, .fourFingerTap, .fiveFingerTap,
-                     .threeFingerDoubleTap, .fourFingerDoubleTap, .fiveFingerDoubleTap,
-                     .threeFingerHold]
-        case .clicks: [.threeFingerClick, .fourFingerClick]
+        case .taps: [.threeFingerTap, .fourFingerTap, .fiveFingerTap]
+        case .doubleTaps: [.threeFingerDoubleTap, .fourFingerDoubleTap, .fiveFingerDoubleTap]
+        case .holds: [.threeFingerHold, .fourFingerHold, .fiveFingerHold]
+        case .clicks: [.threeFingerClick, .fourFingerClick, .fiveFingerClick]
+        case .threeFingerSwipes: [.threeFingerSwipeLeft, .threeFingerSwipeRight, .threeFingerSwipeUp, .threeFingerSwipeDown]
+        case .fourFingerSwipes: [.fourFingerSwipeLeft, .fourFingerSwipeRight, .fourFingerSwipeUp, .fourFingerSwipeDown]
+        case .fiveFingerSwipes: [.fiveFingerSwipeLeft, .fiveFingerSwipeRight, .fiveFingerSwipeUp, .fiveFingerSwipeDown]
         case .tipTap: [.tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight,
                        .twoFingerTipTapLeft, .twoFingerTipTapRight]
-        case .swipes: [.threeFingerSwipeLeft, .threeFingerSwipeRight, .threeFingerSwipeUp, .threeFingerSwipeDown]
         }
     }
 }

@@ -9,6 +9,8 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
     case fourFingerDoubleTap
     case fiveFingerDoubleTap
     case threeFingerHold
+    case fourFingerHold
+    case fiveFingerHold
     /// one finger rests, one finger taps.
     case tipTapRight
     case tipTapLeft
@@ -22,9 +24,18 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
     case threeFingerSwipeRight
     case threeFingerSwipeUp
     case threeFingerSwipeDown
+    case fourFingerSwipeLeft
+    case fourFingerSwipeRight
+    case fourFingerSwipeUp
+    case fourFingerSwipeDown
+    case fiveFingerSwipeLeft
+    case fiveFingerSwipeRight
+    case fiveFingerSwipeUp
+    case fiveFingerSwipeDown
     /// press the trackpad down (a physical click) while the fingers are on it.
     case threeFingerClick
     case fourFingerClick
+    case fiveFingerClick
 
     public var id: String { rawValue }
 
@@ -34,6 +45,44 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
         case .threeFingerTap: .threeFingerDoubleTap
         case .fourFingerTap: .fourFingerDoubleTap
         case .fiveFingerTap: .fiveFingerDoubleTap
+        default: nil
+        }
+    }
+
+    static func hold(fingers: Int) -> Gesture? {
+        switch fingers {
+        case 3: .threeFingerHold
+        case 4: .fourFingerHold
+        case 5: .fiveFingerHold
+        default: nil
+        }
+    }
+
+    static func click(fingers: Int) -> Gesture? {
+        switch fingers {
+        case 3: .threeFingerClick
+        case 4: .fourFingerClick
+        case 5: .fiveFingerClick
+        default: nil
+        }
+    }
+
+    public enum SwipeDirection: Sendable { case left, right, up, down }
+
+    static func swipe(fingers: Int, _ direction: SwipeDirection) -> Gesture? {
+        switch (fingers, direction) {
+        case (3, .left): .threeFingerSwipeLeft
+        case (3, .right): .threeFingerSwipeRight
+        case (3, .up): .threeFingerSwipeUp
+        case (3, .down): .threeFingerSwipeDown
+        case (4, .left): .fourFingerSwipeLeft
+        case (4, .right): .fourFingerSwipeRight
+        case (4, .up): .fourFingerSwipeUp
+        case (4, .down): .fourFingerSwipeDown
+        case (5, .left): .fiveFingerSwipeLeft
+        case (5, .right): .fiveFingerSwipeRight
+        case (5, .up): .fiveFingerSwipeUp
+        case (5, .down): .fiveFingerSwipeDown
         default: nil
         }
     }
