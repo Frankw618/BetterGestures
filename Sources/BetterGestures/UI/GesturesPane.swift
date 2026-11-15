@@ -17,6 +17,10 @@ struct GesturesPane: View {
                          : "Tanınan jestler atanan kısayolu gönderir.")
                 }
                 .toggleStyle(.switch)
+                if let error = state.configError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Button("Yeniden yükle") { state.reloadConfig() }
+                }
                 if !state.isAccessibilityTrusted {
                     PermissionWarning(state: state)
                 }
@@ -34,6 +38,7 @@ struct GesturesPane: View {
                     if isExpanded {
                         ForEach(group.gestures) { gesture in
                             GestureRow(gesture: gesture, state: state, highlighted: flashing == gesture)
+                                .disabled(!state.hasUsableConfig)
                         }
                     }
                 } footer: {

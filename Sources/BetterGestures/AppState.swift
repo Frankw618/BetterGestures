@@ -37,7 +37,8 @@ final class AppState {
         didSet { if isSettingsKey != oldValue { sync() } }
     }
 
-    private(set) var config = GestureConfig.default
+    private var configStore = ConfigStore()
+    var hasUsableConfig: Bool { configStore.config != nil }
     private(set) var bindings: [Gesture: GestureAction] = [:]
     private(set) var configWarnings: [String] = []
     private(set) var configError: String?
@@ -60,9 +61,6 @@ final class AppState {
     @ObservationIgnored private let logger = DebugLogger()
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var rescanWork: DispatchWorkItem?
-    /// if the file failed to parse, back it up before the first save so a change in the ui doesn't
-    /// silently wipe hand-written mappings.
-    @ObservationIgnored private var backupBeforeSave = false
     @ObservationIgnored private var frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
     init() {
@@ -108,27 +106,25 @@ final class AppState {
 
     /// Set the gesture action from the UI, or remove it with `nil`.
     func setAction(_ action: GestureAction?, for gesture: Gesture) {
-        config.gestures[gesture.rawValue] = action?.text
+        guard hasUsableConfig else { return }
+        configStore.config?.gestures[gesture.rawValue] = action?.text
         applyConfig()
         saveConfig()
     }
 
     /// applied live while sliders move; written to the file with `saveConfig()`.
     var tuning: RecognizerTuning {
-        get { config.tuning }
+        get { configStore.config?.tuning ?? RecognizerTuning() }
         set {
-            config.tuning = newValue
+            configStore.config?.tuning = newValue
             applyConfig()
         }
     }
 
     func saveConfig() {
+        guard hasUsableConfig else { return }
         do {
-            if backupBeforeSave {
-                try ConfigStore.backup()
-                backupBeforeSave = false
-            }
-            try ConfigStore.save(config)
+            try configStore.save()
             configError = nil
         } catch {
             configError = String(localized: "Config yazılamadı: \(error.localizedDescription)")
@@ -137,12 +133,9 @@ final class AppState {
 
     func reloadConfig() {
         do {
-            config = try ConfigStore.load()
+            try configStore.reload()
             configError = nil
-            backupBeforeSave = false
         } catch {
-            backupBeforeSave = true
-            // keep the previous mappings if the file is broken.
             configError = String(localized: "Config okunamadı: \(error.localizedDescription)")
         }
         applyConfig()
@@ -154,19 +147,17 @@ final class AppState {
     }
 
     func revealConfig() {
-        _ = try? ConfigStore.load()
-        NSWorkspace.shared.activateFileViewerSelecting([ConfigStore.fileURL])
+        NSWorkspace.shared.activateFileViewerSelecting([configStore.fileURL])
     }
 
     func openConfig() {
-        _ = try? ConfigStore.load()
-        NSWorkspace.shared.open(ConfigStore.fileURL)
+        NSWorkspace.shared.open(configStore.fileURL)
     }
 
     private func applyConfig() {
-        let resolved = config.resolve()
-        bindings = resolved.bindings
-        configWarnings = resolved.warnings.map(\.text)
+        let resolved = configStore.config?.resolve()
+        bindings = resolved?.bindings ?? [:]
+        configWarnings = resolved?.warnings.map(\.text) ?? []
         sync()
     }
 
@@ -230,14 +221,15 @@ final class AppState {
     }
 
     private var isFrontmostExcluded: Bool {
-        frontmostBundleID.map(config.excludedBundleIDs.contains) ?? false
+        guard let frontmostBundleID else { return false }
+        return configStore.config?.excludedBundleIDs.contains(frontmostBundleID) == true
     }
 
     /// pass settings to the touch side and start or stop listening as needed.
     private func sync() {
-        let gesturesEnabled = isEnabled && !isFrontmostExcluded
+        let gesturesEnabled = isEnabled && hasUsableConfig && !isFrontmostExcluded
         pipeline.apply(.init(enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
-                             bindings: bindings, excludedBundleIDs: config.excludedBundleIDs, tuning: config.tuning))
+                             bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning))
         syncInputFilter(enabled: gesturesEnabled)
         let shouldListen = gesturesEnabled || isDebug || isSettingsOpen
         if shouldListen, !source.isListening {

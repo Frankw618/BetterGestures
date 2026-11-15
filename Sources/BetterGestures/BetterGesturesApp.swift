@@ -9,7 +9,7 @@ struct BetterGesturesApp: App {
         MenuBarExtra {
             MenuContent(state: state, hotKeys: hotKeys)
         } label: {
-            Image(nsImage: state.isEnabled ? MenuBarIcon.enabled : MenuBarIcon.disabled)
+            Image(nsImage: state.isEnabled && state.hasUsableConfig ? MenuBarIcon.enabled : MenuBarIcon.disabled)
         }
         .menuBarExtraStyle(.menu)
 
@@ -31,6 +31,9 @@ private struct MenuContent: View {
 
     var body: some View {
         Toggle("Jestler etkin", isOn: $state.isEnabled)
+        if let error = state.configError {
+            Button { openSettings() } label: { Label(error, systemImage: "exclamationmark.triangle") }
+        }
         if !state.isAccessibilityTrusted {
             Button("⚠︎ Erişilebilirlik izni gerekli…") { openSettings() }
         }

@@ -1,31 +1,51 @@
 import Foundation
 import GestureCore
 
-enum ConfigStore {
-    static let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".config/better-gestures", isDirectory: true)
-    static let fileURL = directory.appendingPathComponent("config.json")
+struct ConfigStore {
+    static let defaultFileURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".config/better-gestures/config.json")
 
-    /// read the file; if it's missing, write the default and return that.
-    static func load() throws -> GestureConfig {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else {
-            try save(.default)
-            return .default
+    let fileURL: URL
+    /// A cold start has no active gestures until a file has been decoded or created.
+    var config: GestureConfig?
+    private var backupBeforeSave = false
+
+    init(fileURL: URL = Self.defaultFileURL) {
+        self.fileURL = fileURL
+    }
+
+    mutating func reload() throws {
+        do {
+            let data: Data
+            do {
+                data = try Data(contentsOf: fileURL)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                try write(.default)
+                config = .default
+                backupBeforeSave = false
+                return
+            }
+            config = try JSONDecoder().decode(GestureConfig.self, from: data)
+            backupBeforeSave = false
+        } catch {
+            // Keep any config that was successfully loaded earlier in this process.
+            backupBeforeSave = true
+            throw error
         }
-        return try JSONDecoder().decode(GestureConfig.self, from: Data(contentsOf: fileURL))
     }
 
-    static let backupURL = directory.appendingPathComponent("config.json.bak")
-
-    /// copy the current file to `config.json.bak` (overwrites the old backup).
-    static func backup() throws {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
-        try? FileManager.default.removeItem(at: backupURL)
-        try FileManager.default.copyItem(at: fileURL, to: backupURL)
+    mutating func save() throws {
+        guard let config else { return }
+        if backupBeforeSave {
+            let backup = fileURL.appendingPathExtension("bak")
+            try Data(contentsOf: fileURL).write(to: backup, options: .atomic)
+            backupBeforeSave = false
+        }
+        try write(config)
     }
 
-    static func save(_ config: GestureConfig) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    private func write(_ config: GestureConfig) throws {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         var data = try encoder.encode(config)

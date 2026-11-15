@@ -66,6 +66,7 @@ struct TuningPane: View {
             }
         }
         .formStyle(.grouped)
+        .disabled(!state.hasUsableConfig)
     }
 
     private enum Kind { case duration, distance, ratio }
