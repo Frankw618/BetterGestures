@@ -1,6 +1,6 @@
 import AppKit
 
-/// An optically simplified version of the app icon's three swipe paths.
+/// An optically simplified version of the app icon's trackpad and three touch points.
 @MainActor
 enum MenuBarIcon {
     static let enabled = make(enabled: true)
@@ -8,19 +8,19 @@ enum MenuBarIcon {
 
     static func make(enabled: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 22, height: 16), flipped: false) { _ in
-            NSColor.black.withAlphaComponent(enabled ? 1 : 0.45).setStroke()
-            let paths = NSBezierPath()
-            paths.lineWidth = 1.9
-            paths.lineCapStyle = .round
+            let ink = NSColor.black.withAlphaComponent(enabled ? 1 : 0.45)
+            let frame = NSRect(x: 1.5, y: 1.5, width: 19, height: 13)
+            let outline = NSBezierPath(roundedRect: frame, xRadius: 2.2, yRadius: 2.2)
+            outline.lineWidth = 1.2
+            ink.setStroke()
+            outline.stroke()
 
-            // At menu bar size a single Bézier per finger keeps the gaps open.
-            for start in [NSPoint(x: 2, y: 8.4), NSPoint(x: 5.1, y: 5), NSPoint(x: 8.2, y: 1.6)] {
-                paths.move(to: start)
-                paths.curve(to: NSPoint(x: start.x + 11.8, y: start.y + 6),
-                            controlPoint1: NSPoint(x: start.x + 5.7, y: start.y),
-                            controlPoint2: NSPoint(x: start.x + 6.1, y: start.y + 6))
+            ink.setFill()
+            for dot in [NSRect(x: 4.7, y: 4.2, width: 4.4, height: 4.4),
+                        NSRect(x: 9.8, y: 7.1, width: 3.5, height: 3.5),
+                        NSRect(x: 14.2, y: 6.0, width: 2.7, height: 2.7)] {
+                NSBezierPath(ovalIn: dot).fill()
             }
-            paths.stroke()
             return true
         }
         image.isTemplate = true
