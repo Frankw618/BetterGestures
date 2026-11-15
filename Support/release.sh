@@ -8,15 +8,19 @@ set -euo pipefail
 
 ROOT=${0:A:h:h}
 PROFILE=${NOTARY_PROFILE:-BetterGestures}
-APP="$ROOT/build.noindex/BetterGestures.app"
 
 cd "$ROOT"
-SIGN_IDENTITY="Developer ID Application" RELEASE=1 ./Support/build-app.sh
+OUTPUT=${APP_BUILD_DIR:-$ROOT/build.noindex}
+mkdir -p "$OUTPUT"
+OUTPUT=${OUTPUT:A}
+work=$(mktemp -d "$OUTPUT/.release.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+APP="$work/BetterGestures.app"
+APP_BUILD_DIR="$work" SIGN_IDENTITY="Developer ID Application" RELEASE=1 ./Support/build-app.sh
 
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
-ZIP="$ROOT/build.noindex/BetterGestures-$VERSION.zip"
+ZIP="$work/BetterGestures-$VERSION.zip"
 
-rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "notarizing, this usually takes a minute or two…"
 RESULT=$(xcrun notarytool submit "$ZIP" --keychain-profile "$PROFILE" --wait)
@@ -31,4 +35,10 @@ xcrun stapler staple "$APP"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 spctl --assess --type execute --verbose "$APP"
-echo "ready: $ZIP"
+# Keep concurrent releases from publishing another build's archive after the app changes.
+zmodload zsh/system
+touch "$OUTPUT/.release.lock"
+zsystem flock "$OUTPUT/.release.lock"
+xcrun swift "$ROOT/Support/publish-app.swift" "$APP" "$OUTPUT/BetterGestures.app"
+mv -f "$ZIP" "$OUTPUT/${ZIP:t}"
+echo "ready: $OUTPUT/${ZIP:t}"

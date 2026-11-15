@@ -1,34 +1,40 @@
 APP_NAME := BetterGestures
-BUILD_APP := build.noindex/$(APP_NAME).app
-INSTALL_DIR := $(HOME)/Applications
+APP_BUILD_DIR ?= build.noindex
+BUILD_APP := $(APP_BUILD_DIR)/$(APP_NAME).app
+INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
 STRINGS_DIR := .build/stringsdata
 
-.PHONY: app install run settings debug logs test clean stop strings release
+.PHONY: app install install-built rollback run settings debug logs test test-packaging clean stop strings release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
-	./Support/build-app.sh
+	APP_BUILD_DIR="$(APP_BUILD_DIR)" ./Support/build-app.sh
 
-# copy to ~/Applications. permissions and launch at login belong to this copy.
-install: app stop
-	mkdir -p $(INSTALL_DIR)
-	rm -rf $(INSTALLED_APP)
-	ditto $(BUILD_APP) $(INSTALLED_APP)
+# Keep the installation path stable. A running copy is never killed to install an update.
+install: app
+	xcrun swift Support/publish-app.swift "$(BUILD_APP)" "$(INSTALLED_APP)"
+
+# Install a previously built or unzipped app, including a verified rollback archive.
+install-built:
+	xcrun swift Support/publish-app.swift "$(BUILD_APP)" "$(INSTALLED_APP)"
+
+rollback:
+	xcrun swift Support/publish-app.swift --rollback "$(INSTALLED_APP)"
 
 # start the installed app normally (the accessibility permission belongs to this app).
 run: install
-	open $(INSTALLED_APP)
+	open "$(INSTALLED_APP)"
 
 # install and start with the settings window open.
 settings: install
-	open $(INSTALLED_APP) --args --settings
+	open "$(INSTALLED_APP)" --args --settings
 
 # run in the terminal in debug mode; raw touches are printed here. ctrl-c to quit.
 debug: install
-	$(INSTALLED_APP)/Contents/MacOS/$(APP_NAME) --debug
+	"$(INSTALLED_APP)/Contents/MacOS/$(APP_NAME)" --debug
 
 # follow the logs of an app started with `open`.
 logs:
@@ -36,6 +42,9 @@ logs:
 
 test:
 	swift test
+
+test-packaging:
+	zsh Tests/Packaging/package-update-tests.zsh
 
 # universal, developer id signed, notarized zip in build.noindex/ for a github release (see Support/release.sh).
 release:
@@ -49,7 +58,7 @@ strings:
 	xcrun xcstringstool sync Support/Localizable.xcstrings --stringsdata $(STRINGS_DIR)/*.stringsdata
 
 stop:
-	-pkill -x $(APP_NAME) 2>/dev/null; true
+	xcrun swift Support/publish-app.swift --quit "$(INSTALLED_APP)"
 
 clean:
 	rm -rf build.noindex build .build

@@ -23,7 +23,7 @@ if [[ -z ${SIGN_IDENTITY:-} ]]; then
 fi
 # RELEASE=1: universal binary, hardened runtime and a secure timestamp, as notarization needs.
 RELEASE=${RELEASE:-0}
-APP="$ROOT/build.noindex/BetterGestures.app"
+OUTPUT=${APP_BUILD_DIR:-$ROOT/build.noindex}
 
 if [[ $RELEASE == 1 ]]; then
     ARCH_FLAGS=(--arch arm64 --arch x86_64)
@@ -34,10 +34,14 @@ else
 fi
 
 cd "$ROOT"
+mkdir -p "$OUTPUT"
+OUTPUT=${OUTPUT:A}
 swift build -c "$CONFIG" $ARCH_FLAGS
 BIN_DIR=$(swift build -c "$CONFIG" $ARCH_FLAGS --show-bin-path)
 
-rm -rf "$APP"
+work=$(mktemp -d "$OUTPUT/.assemble.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+APP="$work/BetterGestures.app"
 mkdir -p "$APP/Contents/MacOS"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp "$BIN_DIR/BetterGestures" "$APP/Contents/MacOS/BetterGestures"
@@ -55,6 +59,6 @@ fi
 
 codesign --force $SIGN_FLAGS --sign "$SIGN_IDENTITY" "$APP"
 
-codesign --verify --strict --deep "$APP"
-echo "signed: $APP"
+xcrun swift "$ROOT/Support/publish-app.swift" "$APP" "$OUTPUT/BetterGestures.app"
+echo "signed: $OUTPUT/BetterGestures.app"
 codesign -d --requirements - "$APP" 2>/dev/null | sed -n 's/^designated => /  designated requirement: /p'

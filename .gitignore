@@ -1,5 +1,6 @@
 .build/
 build.noindex/
+rollbacks.noindex/
 build/
 .swiftpm/
 .DS_Store
