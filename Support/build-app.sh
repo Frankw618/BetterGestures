@@ -8,7 +8,19 @@ set -euo pipefail
 
 ROOT=${0:A:h:h}
 CONFIG=${CONFIG:-release}
-SIGN_IDENTITY=${SIGN_IDENTITY:-"Apple Development"}
+if [[ -z ${SIGN_IDENTITY:-} ]]; then
+    SIGN_IDENTITY="Apple Development"
+    # Renewed certificates can have the same name. codesign requires a fingerprint in that case.
+    # Leave the choice explicit when the keychain contains developers with different names.
+    fingerprint=$(security find-identity -v -p codesigning | awk -F'"' '
+        $2 ~ /^Apple Development:/ {
+            if (name && name != $2) ambiguous = 1
+            if (!name) { name = $2; split($1, fields, " "); hash = fields[2] }
+            count++
+        }
+        END { if (count > 1 && !ambiguous) print hash }')
+    if [[ -n $fingerprint ]]; then SIGN_IDENTITY=$fingerprint; fi
+fi
 # RELEASE=1: universal binary, hardened runtime and a secure timestamp, as notarization needs.
 RELEASE=${RELEASE:-0}
 APP="$ROOT/build.noindex/BetterGestures.app"

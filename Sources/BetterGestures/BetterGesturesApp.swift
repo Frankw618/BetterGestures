@@ -3,10 +3,11 @@ import SwiftUI
 @main
 struct BetterGesturesApp: App {
     @State private var state = AppState()
+    @NSApplicationDelegateAdaptor(ApplicationHotKeys.self) private var hotKeys
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(state: state)
+            MenuContent(state: state, hotKeys: hotKeys)
         } label: {
             Image(nsImage: state.isEnabled ? MenuBarIcon.enabled : MenuBarIcon.disabled)
         }
@@ -14,6 +15,7 @@ struct BetterGesturesApp: App {
 
         Window("BetterGestures", id: SettingsView.windowID) {
             SettingsView(state: state)
+                .environmentObject(hotKeys)
         }
         .defaultSize(width: 880, height: 640)
         .windowResizability(.contentMinSize)
@@ -24,12 +26,26 @@ struct BetterGesturesApp: App {
 
 private struct MenuContent: View {
     @Bindable var state: AppState
+    @ObservedObject var hotKeys: ApplicationHotKeys
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Toggle("Jestler etkin", isOn: $state.isEnabled)
         if !state.isAccessibilityTrusted {
             Button("⚠︎ Erişilebilirlik izni gerekli…") { openSettings() }
+        }
+        if hotKeys.bindings.contains(where: { $0.registrationError != nil }) || hotKeys.launchError != nil {
+            Menu("Uygulama kısayolları") {
+                ForEach(hotKeys.bindings) { binding in
+                    if let error = binding.registrationError {
+                        Text(verbatim: "\(binding.keys) · \(binding.appName) — \(error)")
+                    }
+                }
+                if let error = hotKeys.launchError { Text(verbatim: error) }
+                if hotKeys.bindings.contains(where: { $0.registrationError != nil }) {
+                    Button("Yeniden dene") { hotKeys.registerMissing() }
+                }
+            }
         }
         if let last = state.lastRecognized {
             Text("Son jest: \(last.gesture.title)")

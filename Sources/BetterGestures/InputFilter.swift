@@ -72,6 +72,10 @@ final class InputFilter: @unchecked Sendable {
 
     /// true if the event should be dropped.
     fileprivate func shouldDrop(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        // A synthesized Command-click is the output of a gesture, even if fingers are still down.
+        if event.getIntegerValueField(.eventSourceUserData) == ShortcutSender.commandClickEventTag {
+            return false
+        }
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             // the system found the tap too slow and disabled it; turn it back on.

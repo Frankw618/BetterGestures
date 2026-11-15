@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import GestureCore
 
@@ -41,16 +42,35 @@ struct KeyShortcutTests {
         #expect(KeyShortcut(modifiers: [], keyCode: 10).text == "keycode:10")
     }
 
-    @Test func defaultConfigResolvesWithoutWarnings() {
+    @Test func defaultConfigResolvesToTheThreeMultitouchActions() throws {
         let resolved = GestureConfig.default.resolve()
         #expect(resolved.warnings.isEmpty)
-        #expect(Set(resolved.bindings.keys) == [.fourFingerTap, .tipTapRight, .tipTapLeft])
+        let close = try KeyShortcut(parsing: "cmd+w")
+        let newTab = try KeyShortcut(parsing: "cmd+t")
+        #expect(resolved.bindings == [.threeFingerTap: .commandClick, .twoAnchorTipTapLeft: .focusedShortcut(close),
+                                      .twoAnchorTipTapRight: .focusedShortcut(newTab)])
+        let encoded = try JSONEncoder().encode(GestureConfig.default)
+        #expect(try JSONDecoder().decode(GestureConfig.self, from: encoded) == .default)
+    }
+
+    @Test func customizedActionsRoundTripThroughTheSettingsField() throws {
+        let focused = try GestureAction(parsing: " Focus + Cmd + W ")
+        #expect(try GestureAction(parsing: focused.text) == focused)
+        #expect(try GestureAction(parsing: "CMD + Click") == .commandClick)
+        #expect(throws: KeyShortcut.ParseError.empty) { try GestureAction(parsing: "focus+") }
+    }
+
+    @Test func upstreamConfigKeepsItsShortcutsAndHasNoExclusions() throws {
+        let json = #"{"gestures":{"fourFingerTap":"cmd+w"}}"#
+        let old = try JSONDecoder().decode(GestureConfig.self, from: Data(json.utf8))
+        #expect(old.excludedBundleIDs.isEmpty)
+        #expect(old.resolve().bindings == [.fourFingerTap: .shortcut(try KeyShortcut(parsing: "cmd+w"))])
     }
 
     @Test func configReportsBadEntriesAndKeepsGoodOnes() {
         let config = GestureConfig(gestures: ["fourFingerTap": "cmd+w", "bogus": "cmd+a", "tipTapLeft": "cmd+"])
         let resolved = config.resolve()
-        #expect(resolved.bindings == [.fourFingerTap: try! KeyShortcut(parsing: "cmd+w")])
+        #expect(resolved.bindings == [.fourFingerTap: .shortcut(try! KeyShortcut(parsing: "cmd+w"))])
         #expect(resolved.warnings.count == 2)
     }
 }

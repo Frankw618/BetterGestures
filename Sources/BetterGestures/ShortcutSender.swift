@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import GestureCore
@@ -14,7 +15,60 @@ enum ShortcutSender {
 
     private static let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.shortcuts", qos: .userInteractive)
 
-    private static func post(_ shortcut: KeyShortcut) {
+    static func sendToWindowUnderPointer(_ shortcut: KeyShortcut, excludedBundleIDs: Set<String>,
+                                         completion: @escaping @Sendable (Bool) -> Void) {
+        // Capture the point when the gesture fires. Core Graphics and AX hit testing both use
+        // global, top-left screen coordinates, including negative coordinates on secondary displays.
+        let point = CGEvent(source: nil)?.location
+        let deadline = DispatchTime.now() + .milliseconds(500)
+        queue.async {
+            guard Accessibility.isTrusted, let point, DispatchTime.now() < deadline,
+                  let window = PointerWindow(at: point, excluding: excludedBundleIDs),
+                  window.focus(until: deadline), DispatchTime.now() < deadline,
+                  post(shortcut, to: window.pid)
+            else { completion(false); return }
+            alignmentFeedback()
+            completion(true)
+        }
+    }
+
+    // Shared with the physical click filter so our generated press/release pass through together.
+    static let commandClickEventTag: Int64 = 0x4247_434C_4943_4B
+
+    static func commandClick(completion: @escaping @Sendable (Bool) -> Void) {
+        let point = CGEvent(source: nil)?.location
+        queue.async {
+            guard Accessibility.isTrusted, let point, let events = commandClickEvents(at: point)
+            else { completion(false); return }
+            for event in events { event.post(tap: .cghidEventTap) }
+            alignmentFeedback()
+            completion(true)
+        }
+    }
+
+    static func commandClickEvents(at point: CGPoint) -> [CGEvent]? {
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
+                                 mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
+                               mouseCursorPosition: point, mouseButton: .left) else { return nil }
+        let events = [down, up]
+        for event in events {
+            event.flags = .maskCommand
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.setIntegerValueField(.eventSourceUserData, value: commandClickEventTag)
+        }
+        return events
+    }
+
+    private static func alignmentFeedback() {
+        DispatchQueue.main.async {
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+    }
+
+    @discardableResult
+    private static func post(_ shortcut: KeyShortcut, to pid: pid_t? = nil) -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
         let modifiers = modifierKeys.filter { shortcut.modifiers.contains($0.modifier) }
         var flags: CGEventFlags = []
@@ -32,9 +86,14 @@ enum ShortcutSender {
             events.append(modifierEvent(source, m.keyCode, flags: flags))
         }
 
-        for event in events {
-            event?.post(tap: .cghidEventTap)
+        // Construct the whole sequence before posting anything, including modifier key-up.
+        let sequence = events.compactMap { $0 }
+        guard sequence.count == events.count else { return false }
+        for event in sequence {
+            if let pid { event.postToPid(pid) }
+            else { event.post(tap: .cghidEventTap) }
         }
+        return true
     }
 
     private static let modifierKeys: [(modifier: KeyShortcut.Modifiers, keyCode: CGKeyCode, flag: CGEventFlags)] = [

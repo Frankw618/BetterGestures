@@ -3,8 +3,8 @@ import GestureCore
 import SwiftUI
 
 /// shortcut box that starts recording when clicked. records the physical key; ⎋ cancels.
-struct ShortcutField: View {
-    let shortcut: KeyShortcut?
+private struct ShortcutField: View {
+    let action: GestureAction?
     let onChange: (KeyShortcut?) -> Void
 
     @State private var isRecording = false
@@ -13,12 +13,20 @@ struct ShortcutField: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(label)
-                .font(.system(.body, design: .rounded).weight(shortcut == nil && !isRecording ? .regular : .medium))
-                .foregroundStyle(shortcut == nil && !isRecording ? .secondary : .primary)
-                .lineLimit(1)
-                .frame(minWidth: 92)
-            if shortcut != nil, !isRecording {
+            Button {
+                isRecording ? stop() : start()
+            } label: {
+                Text(label)
+                    .font(.system(.body, design: .rounded).weight(action == nil && !isRecording ? .regular : .medium))
+                    .foregroundStyle(action == nil && !isRecording ? .secondary : .primary)
+                    .lineLimit(1)
+                    .frame(minWidth: 92, minHeight: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isRecording ? "Kısayol kaydediliyor" : "Kısayol: \(label)")
+            .help(isRecording ? "Kısayola basın · ⎋ iptal" : "Kısayol kaydetmek için tıklayın")
+            if action != nil, !isRecording {
                 Button {
                     onChange(nil)
                 } label: {
@@ -39,15 +47,9 @@ struct ShortcutField: View {
         .overlay(
             RoundedRectangle(cornerRadius: 7)
                 .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: isRecording ? 1.5 : 1)
+                .allowsHitTesting(false)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 7))
-        .onTapGesture { isRecording ? stop() : start() }
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(isRecording ? "Kısayol kaydediliyor" : "Kısayol: \(label)")
-        .accessibilityAction { isRecording ? stop() : start() }
         .onDisappear { stop() }
-        .help(isRecording ? "Kısayola basın · ⎋ iptal" : "Kısayol kaydetmek için tıklayın")
         .animation(.easeOut(duration: 0.15), value: isRecording)
     }
 
@@ -55,7 +57,7 @@ struct ShortcutField: View {
         if isRecording {
             return heldModifiers.isEmpty ? String(localized: "Tuşlara basın…") : KeyGlyphs.modifiers(heldModifiers) + "…"
         }
-        return shortcut.map(KeyGlyphs.display) ?? String(localized: "Kısayol ata")
+        return action.map(KeyGlyphs.display) ?? String(localized: "Kısayol ata")
     }
 
     private func start() {
@@ -105,27 +107,67 @@ struct ShortcutField: View {
     }
 }
 
-/// preset actions menu.
-struct PresetMenu: View {
-    let current: KeyShortcut?
-    let onSelect: (KeyShortcut?) -> Void
+struct GestureActionEditor: View {
+    let action: GestureAction?
+    let onChange: (GestureAction?) -> Void
+
+    private var shortcut: KeyShortcut? {
+        switch action {
+        case .shortcut(let shortcut), .focusedShortcut(let shortcut): shortcut
+        default: nil
+        }
+    }
+
+    private var focusesWindow: Bool {
+        if case .focusedShortcut = action { return true }
+        return false
+    }
 
     var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .trailing, spacing: 2) {
+                if let preset = ShortcutPreset.matching(shortcut) {
+                    Text(preset.name).font(.callout)
+                }
+                if focusesWindow {
+                    Text("İmlecin altındaki pencere").font(.caption)
+                }
+            }
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            ShortcutField(action: action, onChange: setShortcut)
+            menu
+        }
+    }
+
+    private func setShortcut(_ shortcut: KeyShortcut?) {
+        onChange(shortcut.map { focusesWindow ? .focusedShortcut($0) : .shortcut($0) })
+    }
+
+    private var menu: some View {
         Menu {
+            Button("⌘ + Tıklama") { onChange(.commandClick) }
+            if let shortcut {
+                Toggle("Önce imlecin altındaki pencereye odaklan", isOn: Binding(
+                    get: { focusesWindow },
+                    set: { onChange($0 ? .focusedShortcut(shortcut) : .shortcut(shortcut)) }
+                ))
+            }
+            Divider()
             ForEach(ShortcutPreset.groups) { group in
                 Menu(group.title) {
                     ForEach(group.presets) { preset in
                         Button {
-                            onSelect(preset.shortcut)
+                            setShortcut(preset.shortcut)
                         } label: {
                             Text(verbatim: "\(preset.name)   \(KeyGlyphs.display(preset.shortcut))")
                         }
                     }
                 }
             }
-            if current != nil {
+            if action != nil {
                 Divider()
-                Button("Kısayolu kaldır", role: .destructive) { onSelect(nil) }
+                Button("Kısayolu kaldır", role: .destructive) { onChange(nil) }
             }
         } label: {
             Image(systemName: "list.bullet")

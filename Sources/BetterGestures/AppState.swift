@@ -38,7 +38,7 @@ final class AppState {
     }
 
     private(set) var config = GestureConfig.default
-    private(set) var bindings: [Gesture: KeyShortcut] = [:]
+    private(set) var bindings: [Gesture: GestureAction] = [:]
     private(set) var configWarnings: [String] = []
     private(set) var configError: String?
     private(set) var lastError: String?
@@ -63,6 +63,7 @@ final class AppState {
     /// if the file failed to parse, back it up before the first save so a change in the ui doesn't
     /// silently wipe hand-written mappings.
     @ObservationIgnored private var backupBeforeSave = false
+    @ObservationIgnored private var frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
     init() {
         UserDefaults.standard.register(defaults: ["enabled": true, "debug": false, "blocksMultiFingerScroll": true])
@@ -78,6 +79,16 @@ final class AppState {
             }
         }
         source.observeDeviceChanges { [weak self] in self?.scheduleRescan() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let wasExcluded = self.isFrontmostExcluded
+                self.frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                if self.isFrontmostExcluded != wasExcluded { self.sync() }
+            }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -95,9 +106,9 @@ final class AppState {
 
     // MARK: - mappings and thresholds
 
-    /// set a shortcut from the ui, or remove it with `nil`. written to the config file right away.
-    func setShortcut(_ shortcut: KeyShortcut?, for gesture: Gesture) {
-        config.gestures[gesture.rawValue] = shortcut?.text
+    /// Set the gesture action from the UI, or remove it with `nil`.
+    func setAction(_ action: GestureAction?, for gesture: Gesture) {
+        config.gestures[gesture.rawValue] = action?.text
         applyConfig()
         saveConfig()
     }
@@ -218,12 +229,17 @@ final class AppState {
         if event.recognized { lastRecognized = entry }
     }
 
+    private var isFrontmostExcluded: Bool {
+        frontmostBundleID.map(config.excludedBundleIDs.contains) ?? false
+    }
+
     /// pass settings to the touch side and start or stop listening as needed.
     private func sync() {
-        pipeline.apply(.init(enabled: isEnabled, debug: isDebug, previewing: isSettingsKey,
-                             bindings: bindings, tuning: config.tuning))
-        syncInputFilter()
-        let shouldListen = isEnabled || isDebug || isSettingsOpen
+        let gesturesEnabled = isEnabled && !isFrontmostExcluded
+        pipeline.apply(.init(enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
+                             bindings: bindings, excludedBundleIDs: config.excludedBundleIDs, tuning: config.tuning))
+        syncInputFilter(enabled: gesturesEnabled)
+        let shouldListen = gesturesEnabled || isDebug || isSettingsOpen
         if shouldListen, !source.isListening {
             startListening()
         } else if !shouldListen, source.isListening {
@@ -233,9 +249,9 @@ final class AppState {
         }
     }
 
-    private func syncInputFilter() {
+    private func syncInputFilter(enabled: Bool) {
         // unmapped click gestures don't swallow the click anyway, so no separate setting.
-        let options = InputFilter.Options(blockScroll: isEnabled && blocksMultiFingerScroll, captureClicks: isEnabled)
+        let options = InputFilter.Options(blockScroll: enabled && blocksMultiFingerScroll, captureClicks: enabled)
         let wanted = options != InputFilter.Options()
         if wanted, !inputFilter.isInstalled, !inputFilter.install() {
             inputFilterError = String(localized: "Kaydırma ve tıklama yakalanamıyor: Erişilebilirlik izni gerekli.")

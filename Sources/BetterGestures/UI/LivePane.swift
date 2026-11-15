@@ -124,8 +124,8 @@ private struct HistoryRow: View {
 
     private var detail: String {
         guard entry.recognized else { return entry.detail }
-        guard let shortcut = try? KeyShortcut(parsing: entry.detail) else { return entry.detail }
-        let keys = KeyGlyphs.display(shortcut)
+        guard let action = try? GestureAction(parsing: entry.detail) else { return entry.detail }
+        let keys = KeyGlyphs.display(action)
         return entry.sent ? "→ \(keys)" : String(localized: "\(keys) · gönderilmedi")
     }
 }

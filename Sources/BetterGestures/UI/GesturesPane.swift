@@ -93,8 +93,6 @@ private struct GestureRow: View {
     @Bindable var state: AppState
     let highlighted: Bool
 
-    private var shortcut: KeyShortcut? { state.bindings[gesture] }
-
     var body: some View {
         HStack(spacing: 12) {
             GestureGlyph(gesture: gesture, highlighted: highlighted)
@@ -105,14 +103,9 @@ private struct GestureRow: View {
                 }
             }
             Spacer(minLength: 12)
-            if let preset = ShortcutPreset.matching(shortcut) {
-                Text(preset.name)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            GestureActionEditor(action: state.bindings[gesture]) {
+                state.setAction($0, for: gesture)
             }
-            ShortcutField(shortcut: shortcut) { state.setShortcut($0, for: gesture) }
-            PresetMenu(current: shortcut) { state.setShortcut($0, for: gesture) }
         }
         .padding(.vertical, 2)
     }

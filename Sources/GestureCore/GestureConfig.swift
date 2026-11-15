@@ -88,33 +88,64 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
     }
 }
 
+public enum GestureAction: Equatable, Sendable {
+    case shortcut(KeyShortcut)
+    case focusedShortcut(KeyShortcut)
+    case commandClick
+
+    public init(parsing text: String) throws(KeyShortcut.ParseError) {
+        let parts = text.split(separator: "+", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        let tokens = parts.map { $0.lowercased() }
+        if tokens == ["cmd", "click"] {
+            self = .commandClick
+        } else if tokens.first == "focus" {
+            self = .focusedShortcut(try KeyShortcut(parsing: parts.dropFirst().joined(separator: "+")))
+        } else {
+            self = .shortcut(try KeyShortcut(parsing: text))
+        }
+    }
+
+    public var text: String {
+        switch self {
+        case .shortcut(let shortcut): shortcut.text
+        case .focusedShortcut(let shortcut): "focus+" + shortcut.text
+        case .commandClick: "cmd+click"
+        }
+    }
+}
+
 /// contents of ~/.config/better-gestures/config.json.
 public struct GestureConfig: Sendable, Equatable, Codable {
-    /// gesture name → shortcut text (e.g. "cmd+shift+]").
+    /// gesture name → action text (e.g. "cmd+shift+]" or "focus+cmd+w").
     public var gestures: [String: String]
+    public var excludedBundleIDs: Set<String>
     /// recognition thresholds; defaults are used if missing from the file or incomplete.
     public var tuning: RecognizerTuning
 
-    public init(gestures: [String: String], tuning: RecognizerTuning = RecognizerTuning()) {
+    public init(gestures: [String: String], excludedBundleIDs: Set<String> = [],
+                tuning: RecognizerTuning = RecognizerTuning()) {
         self.gestures = gestures
+        self.excludedBundleIDs = excludedBundleIDs
         self.tuning = tuning
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         gestures = try c.decode([String: String].self, forKey: .gestures)
+        excludedBundleIDs = try c.decodeIfPresent(Set<String>.self, forKey: .excludedBundleIDs) ?? []
         tuning = try c.decodeIfPresent(RecognizerTuning.self, forKey: .tuning) ?? RecognizerTuning()
     }
 
     /// unmapped gestures are still recognized and show up in the debug log as "no mapping".
     public static let `default` = GestureConfig(gestures: [
-        Gesture.fourFingerTap.rawValue: "cmd+w",
-        Gesture.tipTapRight.rawValue: "ctrl+tab",
-        Gesture.tipTapLeft.rawValue: "ctrl+shift+tab",
-    ])
+        Gesture.threeFingerTap.rawValue: "cmd+click",
+        Gesture.twoAnchorTipTapLeft.rawValue: "focus+cmd+w",
+        Gesture.twoAnchorTipTapRight.rawValue: "focus+cmd+t",
+    ], excludedBundleIDs: ["com.example.ExcludedApp"])
 
     public struct Resolved: Sendable, Equatable {
-        public var bindings: [Gesture: KeyShortcut]
+        public var bindings: [Gesture: GestureAction]
         /// entries that couldn't be read; turned into text by the ui layer.
         public var warnings: [Warning]
     }
@@ -126,7 +157,7 @@ public struct GestureConfig: Sendable, Equatable, Codable {
 
     /// validates the texts and turns them into shortcuts; bad entries are skipped and returned as warnings.
     public func resolve() -> Resolved {
-        var bindings: [Gesture: KeyShortcut] = [:]
+        var bindings: [Gesture: GestureAction] = [:]
         var warnings: [Warning] = []
         for (name, text) in gestures.sorted(by: { $0.key < $1.key }) {
             guard let gesture = Gesture(rawValue: name) else {
@@ -134,7 +165,7 @@ public struct GestureConfig: Sendable, Equatable, Codable {
                 continue
             }
             do {
-                bindings[gesture] = try KeyShortcut(parsing: text)
+                bindings[gesture] = try GestureAction(parsing: text)
             } catch {
                 warnings.append(.invalidShortcut(gesture: name, error))
             }

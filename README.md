@@ -12,6 +12,20 @@ A small macOS menu bar app that turns multi-finger trackpad gestures into keyboa
 > [!WARNING]
 > Raw touches come from Apple's private `MultitouchSupport.framework`. It is not public API and may break with a macOS update. The app is not sandboxed and is not meant for the App Store.
 
+## Local Multitouch mappings
+
+Build this checkout with `make app` to produce `build.noindex/BetterGestures.app`. The first launch creates a config with these gesture bindings. Existing BetterGestures configs keep their saved bindings.
+
+| Input | Action |
+|---|---|
+| Two fingers resting, third finger taps to their left | Focus the window under the pointer and send ⌘W |
+| Two fingers resting, third finger taps to their right | Focus the window under the pointer and send ⌘T |
+| Three fingers tap together | Command-click at the pointer |
+| ⌥⇧Space | Open or activate ChatGPT |
+| ⌃⇧Space | Open or activate Terminal |
+
+The TipTaps skip the shortcut if the target window cannot be focused and verified. All three gesture actions give alignment haptic feedback. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit the gesture actions in **Settings → Gestures**. **Settings → General** shows whether macOS registered each application shortcut and lets you retry if a shortcut was already in use.
+
 ## Install
 
 1. Download `BetterGestures-<version>.zip` from [Releases](https://github.com/ozberkdicle/BetterGestures/releases/latest) and unzip it. Requires macOS 15 or later (Apple Silicon or Intel).
@@ -81,9 +95,9 @@ Mappings live in `~/.config/better-gestures/config.json`; the UI writes every ch
 ```json
 {
   "gestures": {
-    "fourFingerTap": "cmd+w",
-    "tipTapLeft": "ctrl+shift+tab",
-    "tipTapRight": "ctrl+tab"
+    "threeFingerTap": "cmd+click",
+    "twoAnchorTipTapLeft": "focus+cmd+w",
+    "twoAnchorTipTapRight": "focus+cmd+t"
   }
 }
 ```

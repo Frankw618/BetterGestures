@@ -20,5 +20,6 @@ let package = Package(
             dependencies: ["GestureCore", "MultitouchBridge"]
         ),
         .testTarget(name: "GestureCoreTests", dependencies: ["GestureCore"]),
+        .testTarget(name: "BetterGesturesTests", dependencies: ["BetterGestures"]),
     ]
 )

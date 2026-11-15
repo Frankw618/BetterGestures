@@ -12,7 +12,8 @@ final class TouchPipeline: @unchecked Sendable {
         /// while the settings window is in front: gestures are recognized and reported but no shortcut
         /// is sent, and unmapped double taps are awaited too so they show up while trying them.
         var previewing = false
-        var bindings: [Gesture: KeyShortcut] = [:]
+        var bindings: [Gesture: GestureAction] = [:]
+        var excludedBundleIDs: Set<String> = []
         var tuning = RecognizerTuning()
     }
 
@@ -146,21 +147,39 @@ final class TouchPipeline: @unchecked Sendable {
     /// call with `lock` held.
     private func deliver(_ results: [RecognitionEvent], _ current: Settings) {
         for result in results {
-            let event: Event
             switch result {
             case .recognized(let gesture):
-                let shortcut = current.bindings[gesture]
-                let send = current.enabled && !current.previewing && shortcut != nil
-                if send, let shortcut { ShortcutSender.send(shortcut) }
-                event = Event(gesture: gesture, recognized: true,
-                              detail: shortcut?.text ?? String(localized: "eşleme yok"), sent: send)
-                let line = "[gesture] \(gesture.rawValue) → \(event.detail)" + (send || shortcut == nil ? "" : " (not sent)")
-                if current.debug { logger.emit(line) } else { Self.log.notice("\(line, privacy: .public)") }
+                dispatch(gesture, current)
             case .rejected(let gesture, let reason):
-                event = Event(gesture: gesture, recognized: false, detail: reason.text, sent: false)
+                let event = Event(gesture: gesture, recognized: false, detail: reason.text, sent: false)
                 if current.debug { logger.emit("[gesture] \(gesture.rawValue) rejected: \(reason.text)") }
+                eventHandler.withLock { $0 }?(event)
             }
+        }
+    }
+
+    private func dispatch(_ gesture: Gesture, _ current: Settings) {
+        let action = current.bindings[gesture]
+        let report: @Sendable (Bool) -> Void = { [self] sent in
+            let detail = action?.text ?? String(localized: "eşleme yok")
+            let event = Event(gesture: gesture, recognized: true, detail: detail, sent: sent)
+            let line = "[gesture] \(gesture.rawValue) → \(detail)" + (sent || action == nil ? "" : " (not sent)")
+            if current.debug { logger.emit(line) } else { Self.log.notice("\(line, privacy: .public)") }
             eventHandler.withLock { $0 }?(event)
+        }
+        guard current.enabled, !current.previewing, let action else {
+            report(false)
+            return
+        }
+        switch action {
+        case .shortcut(let shortcut):
+            ShortcutSender.send(shortcut)
+            report(true)
+        case .focusedShortcut(let shortcut):
+            ShortcutSender.sendToWindowUnderPointer(shortcut, excludedBundleIDs: current.excludedBundleIDs,
+                                                    completion: report)
+        case .commandClick:
+            ShortcutSender.commandClick(completion: report)
         }
     }
 }

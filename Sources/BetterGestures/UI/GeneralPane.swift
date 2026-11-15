@@ -3,6 +3,7 @@ import SwiftUI
 
 struct GeneralPane: View {
     @Bindable var state: AppState
+    @EnvironmentObject private var hotKeys: ApplicationHotKeys
 
     var body: some View {
         Form {
@@ -27,6 +28,31 @@ struct GeneralPane: View {
                             Text(verbatim: "\(device.name) · \(Int(device.width))×\(Int(device.height)) mm")
                         }
                     }
+                }
+            }
+
+            Section("Uygulama kısayolları") {
+                ForEach(hotKeys.bindings) { binding in
+                    LabeledContent {
+                        HStack {
+                            Text(verbatim: binding.keys)
+                                .font(.system(.body, design: .rounded))
+                            if binding.isRegistered {
+                                Label("Etkin", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                            }
+                        }
+                    } label: {
+                        Text(binding.appName)
+                        if let error = binding.registrationError {
+                            Text(error).font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                if hotKeys.bindings.contains(where: { !$0.isRegistered }) {
+                    Button("Yeniden dene") { hotKeys.registerMissing() }
+                }
+                if let error = hotKeys.launchError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
 

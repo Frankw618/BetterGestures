@@ -5,6 +5,13 @@ import GestureCore
 /// layout, e.g. key 30 shows as "Ü" on the turkish layout.
 @MainActor
 enum KeyGlyphs {
+    static func display(_ action: GestureAction) -> String {
+        switch action {
+        case .shortcut(let shortcut), .focusedShortcut(let shortcut): display(shortcut)
+        case .commandClick: String(localized: "⌘ + Tıklama")
+        }
+    }
+
     static func display(_ shortcut: KeyShortcut) -> String {
         modifiers(shortcut.modifiers) + keyLabel(shortcut.keyCode)
     }
