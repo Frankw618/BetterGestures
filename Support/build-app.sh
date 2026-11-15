@@ -46,9 +46,17 @@ mkdir -p "$APP/Contents/MacOS"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp "$BIN_DIR/BetterGestures" "$APP/Contents/MacOS/BetterGestures"
 
-# translations: compile the string catalog into .lproj files (xcstringstool comes with xcode).
 RESOURCES="$APP/Contents/Resources"
 mkdir -p "$RESOURCES"
+# Compile the layered icon and its backwards-compatible ICNS from the same artwork.
+minimumSystem=$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")
+xcrun actool Support/BetterGestures.icon --compile "$RESOURCES" \
+    --platform macosx --target-device mac --minimum-deployment-target "$minimumSystem" \
+    --app-icon BetterGestures --standalone-icon-behavior all \
+    --output-partial-info-plist "$work/icon-info.plist" --output-format human-readable-text --warnings --errors
+(cd "$work" && /usr/libexec/PlistBuddy -c 'Merge icon-info.plist' "$APP/Contents/Info.plist")
+
+# Compile the string catalog into .lproj files (xcstringstool comes with Xcode).
 if xcrun --find xcstringstool >/dev/null 2>&1; then
     xcrun xcstringstool compile Support/Localizable.xcstrings --output-directory "$RESOURCES"
     # keys are turkish; without tr.lproj the system picks english for turkish users.

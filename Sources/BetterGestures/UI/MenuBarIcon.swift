@@ -1,6 +1,6 @@
 import AppKit
 
-/// menu bar icon: a rounded rect in trackpad proportions, dimmed while gestures are off.
+/// A trackpad with three fingertip contacts, dimmed while gestures are off.
 /// it's a template image, so it follows light/dark menu bars on its own.
 @MainActor
 enum MenuBarIcon {
@@ -16,6 +16,11 @@ enum MenuBarIcon {
             outline.lineWidth = 1.5
             color.setStroke()
             outline.stroke()
+            color.setFill()
+            for center in [NSPoint(x: 6.75, y: 7.5), NSPoint(x: 11, y: 9.5), NSPoint(x: 15.25, y: 7.5)] {
+                let dot = NSRect(x: center.x - 1.35, y: center.y - 1.35, width: 2.7, height: 2.7)
+                NSBezierPath(ovalIn: dot).fill()
+            }
             return true
         }
         image.isTemplate = true

@@ -37,6 +37,11 @@ chmod +x "$toolsDir"/{swift,codesign,xcrun}
 cd "$project"
 ./Support/build-app.sh >"$fixture/build.log" 2>&1 || { cat "$fixture/build.log"; exit 1; }
 live="$project/build.noindex/BetterGestures.app"
+iconName=$(plutil -extract CFBundleIconName raw "$live/Contents/Info.plist")
+iconFile=$(plutil -extract CFBundleIconFile raw "$live/Contents/Info.plist")
+[[ "$iconName" == BetterGestures && "${iconFile:r}" == "$iconName" ]]
+[[ -s "$live/Contents/Resources/Assets.car" && -s "$live/Contents/Resources/$iconName.icns" ]]
+print 'OK: the signed app references both the layered icon and its ICNS fallback'
 expected=$(shasum -a 256 "$live/Contents/MacOS/BetterGestures" | cut -d' ' -f1)
 if FAIL_SIGN=1 ./Support/build-app.sh >/dev/null 2>&1; then
     print -u2 'expected signing failure'; exit 1

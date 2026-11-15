@@ -28,7 +28,7 @@ The TipTaps skip the shortcut if the target window cannot be focused and verifie
 
 ## Install the personal build
 
-Use this checkout on an Apple Silicon Mac running macOS 15 or later. Building requires Xcode with Swift 6.2 or later and `xcstringstool`. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
+Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+, Icon Composer asset compilation, and the string catalog compiler. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
 
 1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
 2. Quit any running copy of BetterGestures from its menu. Run `make install-built` to copy that verified bundle into `~/Applications`.
@@ -46,13 +46,13 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 After replacing an existing installation, quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. This restores the previous installed bundle. Your saved gesture bindings live separately in `~/.config/better-gestures/config.json`.
 
-The first personally tested version, **1.1 (2)**, is also preserved in `rollbacks.noindex/bettergestures-personal-1.1-build-2-3a9506b.zip`. Its source is the local Git tag `personal/v1.1-build.2`. The archive and its adjacent SHA-256 file are local artifacts and survive `make clean`. Use the archive if there is no previous installed bundle. With BetterGestures closed, run the following from the repository:
+The last personally tested version before the icon update, **1.1.1 (3)**, is archived under `rollbacks.noindex/` and tagged `personal/v1.1.1-build.3`. The first tested version, **1.1 (2)**, is also archived there. Each ZIP has an adjacent SHA-256 file. These local backups survive `make clean`. To restore build 3 from its archive, quit BetterGestures and run the following from the repository:
 
 ```sh
-(cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1-build-2-3a9506b.zip.sha256) && (
+(cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1.1-build-3-b6ddd77.zip.sha256) && (
   restore_dir=$(mktemp -d) || exit 1
   trap 'rm -rf "$restore_dir"' EXIT
-  ditto -x -k rollbacks.noindex/bettergestures-personal-1.1-build-2-3a9506b.zip "$restore_dir" &&
+  ditto -x -k rollbacks.noindex/bettergestures-personal-1.1.1-build-3-b6ddd77.zip "$restore_dir" &&
     codesign --verify --strict --deep "$restore_dir/BetterGestures.app" &&
     make install-built APP_BUILD_DIR="$restore_dir"
 )
@@ -147,6 +147,7 @@ To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without
 - `Sources/GestureCore`: pure logic with no AppKit dependency: touch frame model, the gesture recognizer state machine (`GestureRecognizer`), config and shortcut parsing. Covered by `swift test`.
 - `Sources/MultitouchBridge`: a small C bridge to `MultitouchSupport.framework` (loaded with `dlopen`). It listens to every connected trackpad and rescans on plug/unplug and wake. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
 - `Sources/BetterGestures`: the menu bar app. Touch pipeline, shortcut sender (CGEvent), event tap that filters scrolls and clicks, SwiftUI settings window.
+- `Support/BetterGestures.icon`: editable Icon Composer document and vector layers for the Finder and Dock icon. The build compiles the layered asset and a fallback icon for earlier macOS releases. The monochrome status item is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
 - `Support/`: `Info.plist`, the string catalog `Localizable.xcstrings`, and `build-app.sh`, which assembles, localizes and signs the `.app`.
 
 ## Translations
