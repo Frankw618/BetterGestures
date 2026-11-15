@@ -147,7 +147,7 @@ To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without
 - `Sources/GestureCore`: pure logic with no AppKit dependency: touch frame model, the gesture recognizer state machine (`GestureRecognizer`), config and shortcut parsing. Covered by `swift test`.
 - `Sources/MultitouchBridge`: a small C bridge to `MultitouchSupport.framework` (loaded with `dlopen`). It listens to every connected trackpad and rescans on plug/unplug and wake. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
 - `Sources/BetterGestures`: the menu bar app. Touch pipeline, shortcut sender (CGEvent), event tap that filters scrolls and clicks, SwiftUI settings window.
-- `Support/BetterGestures.icon`: editable Icon Composer document and vector layers for the Finder and Dock icon. The build compiles the layered asset and a fallback icon for earlier macOS releases. The monochrome status item is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
+- `Support/BetterGestures.icon`: editable Icon Composer document with a flat vector swipe mark and appearance-specific colors for the Finder and Dock icon. The build compiles the layered asset and a fallback icon for earlier macOS releases. The monochrome status item is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
 - `Support/`: `Info.plist`, the string catalog `Localizable.xcstrings`, and `build-app.sh`, which assembles, localizes and signs the `.app`.
 
 ## Translations

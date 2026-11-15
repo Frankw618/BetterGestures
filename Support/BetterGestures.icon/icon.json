@@ -2,19 +2,13 @@
   "fill-specializations": [
     {
       "value": {
-        "linear-gradient": [
-          "srgb:0.14902,0.41569,0.95686,1.00000",
-          "srgb:0.14510,0.23529,0.69020,1.00000"
-        ]
+        "solid": "srgb:0.78824,0.27451,0.20784,1.00000"
       }
     },
     {
       "appearance": "dark",
       "value": {
-        "linear-gradient": [
-          "srgb:0.12157,0.20392,0.45882,1.00000",
-          "srgb:0.07451,0.13333,0.26667,1.00000"
-        ]
+        "solid": "srgb:0.18824,0.12941,0.13725,1.00000"
       }
     },
     {
@@ -24,212 +18,42 @@
   ],
   "groups": [
     {
-      "name": "Finger contacts",
+      "name": "Three-finger swipe",
       "layers": [
         {
-          "name": "Tap wave",
-          "image-name": "tap-wave.svg",
+          "name": "Gesture paths",
+          "image-name": "three-finger-swipe.svg",
           "glass": false,
           "fill-specializations": [
             {
               "value": {
-                "solid": "srgb:0.39216,0.96078,0.81176,1.00000"
+                "solid": "srgb:1.00000,0.95294,0.87451,1.00000"
               }
             },
             {
               "appearance": "dark",
               "value": {
-                "solid": "srgb:0.41569,0.98039,0.83922,1.00000"
+                "solid": "srgb:1.00000,0.61176,0.50196,1.00000"
               }
             },
             {
               "appearance": "tinted",
               "value": {
-                "solid": "extended-gray:0.94,1.00000"
+                "solid": "extended-gray:0.96,1.00000"
               }
             }
-          ],
-          "position": {
-            "scale": 1.12,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
-        },
-        {
-          "name": "Tapping finger",
-          "image-name": "tapping-finger.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.59216,1.00000,0.89412,1.00000",
-                  "srgb:0.23137,0.88627,0.78039,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.57255,0.98039,0.87059,1.00000",
-                  "srgb:0.14118,0.80000,0.70980,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "extended-gray:0.98,1.00000"
-              }
-            }
-          ],
-          "position": {
-            "scale": 1.12,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
-        },
-        {
-          "name": "Resting fingers",
-          "image-name": "resting-fingers.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.95686,0.97647,1.00000,1.00000",
-                  "srgb:0.85098,0.92157,1.00000,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.87843,0.92941,1.00000,1.00000",
-                  "srgb:0.67843,0.77647,0.91373,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "extended-gray:0.90,1.00000"
-              }
-            }
-          ],
-          "position": {
-            "scale": 1.12,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
+          ]
         }
       ],
       "lighting": "combined",
-      "specular": true,
+      "specular": false,
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.19
+        "opacity": 0
       },
       "translucency": {
         "enabled": false,
         "value": 0
-      }
-    },
-    {
-      "name": "Trackpad",
-      "layers": [
-        {
-          "name": "Touch surface",
-          "image-name": "trackpad-surface.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.32549,0.49412,0.80392,1.00000",
-                  "srgb:0.16078,0.26667,0.58039,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.21961,0.32157,0.48235,1.00000",
-                  "srgb:0.11765,0.19216,0.33333,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "extended-gray:0.36,1.00000"
-              }
-            }
-          ],
-          "position": {
-            "scale": 1.12,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
-        },
-        {
-          "name": "Machined edge",
-          "image-name": "trackpad-edge.svg",
-          "glass": false,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.72157,0.84706,1.00000,1.00000",
-                  "srgb:0.54118,0.68235,0.91765,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "dark",
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.47059,0.57255,0.72549,1.00000",
-                  "srgb:0.32157,0.43137,0.61176,1.00000"
-                ]
-              }
-            },
-            {
-              "appearance": "tinted",
-              "value": {
-                "solid": "extended-gray:0.57,1.00000"
-              }
-            }
-          ],
-          "position": {
-            "scale": 1.12,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
-        }
-      ],
-      "lighting": "combined",
-      "specular": true,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.24
-      },
-      "translucency": {
-        "enabled": true,
-        "value": 0.06
       }
     }
   ],

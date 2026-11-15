@@ -1,7 +1,6 @@
 import AppKit
 
-/// A trackpad with three fingertip contacts, dimmed while gestures are off.
-/// it's a template image, so it follows light/dark menu bars on its own.
+/// An optically simplified version of the app icon's three swipe paths.
 @MainActor
 enum MenuBarIcon {
     static let enabled = make(enabled: true)
@@ -9,23 +8,25 @@ enum MenuBarIcon {
 
     static func make(enabled: Bool) -> NSImage {
         let image = NSImage(size: NSSize(width: 22, height: 16), flipped: false) { _ in
-            let color = NSColor.black.withAlphaComponent(enabled ? 1 : 0.45)
-            // magic trackpad proportions (~156×110 mm).
-            let pad = NSRect(x: 1.5, y: 1.75, width: 19, height: 12.5)
-            let outline = NSBezierPath(roundedRect: pad, xRadius: 2.8, yRadius: 2.8)
-            outline.lineWidth = 1.5
-            color.setStroke()
-            outline.stroke()
-            color.setFill()
-            for center in [NSPoint(x: 6.75, y: 7.5), NSPoint(x: 11, y: 9.5), NSPoint(x: 15.25, y: 7.5)] {
-                let dot = NSRect(x: center.x - 1.35, y: center.y - 1.35, width: 2.7, height: 2.7)
-                NSBezierPath(ovalIn: dot).fill()
+            NSColor.black.withAlphaComponent(enabled ? 1 : 0.45).setStroke()
+            let paths = NSBezierPath()
+            paths.lineWidth = 1.9
+            paths.lineCapStyle = .round
+
+            // At menu bar size a single Bézier per finger keeps the gaps open.
+            for start in [NSPoint(x: 2, y: 8.4), NSPoint(x: 5.1, y: 5), NSPoint(x: 8.2, y: 1.6)] {
+                paths.move(to: start)
+                paths.curve(to: NSPoint(x: start.x + 11.8, y: start.y + 6),
+                            controlPoint1: NSPoint(x: start.x + 5.7, y: start.y),
+                            controlPoint2: NSPoint(x: start.x + 6.1, y: start.y + 6))
             }
+            paths.stroke()
             return true
         }
         image.isTemplate = true
         image.accessibilityDescription = enabled
-            ? String(localized: "BetterGestures (etkin)") : String(localized: "BetterGestures (kapalı)")
+            ? String(localized: "BetterGestures (etkin)")
+            : String(localized: "BetterGestures (kapalı)")
         return image
     }
 }
