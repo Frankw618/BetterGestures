@@ -23,8 +23,6 @@ final class TouchSource: @unchecked Sendable {
         self.handler = handler
     }
 
-    static var isSupported: Bool { MTBIsAvailable() }
-
     /// called on the main queue when a device is plugged or unplugged. set it once.
     func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) {
         let box = Unmanaged.passRetained(ChangeBox(onChange)).toOpaque()

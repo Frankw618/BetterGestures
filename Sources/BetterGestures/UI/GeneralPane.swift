@@ -110,7 +110,7 @@ struct GeneralPane: View {
             } header: {
                 Text("Config")
             } footer: {
-                Text("Arayüzdeki değişiklikler bu dosyaya yazılır. Dosyayı elle düzenlerseniz \"Yeniden yükle\"ye basın.")
+                Text("Jest eşlemeleri ve tanıma eşikleri bu dosyaya kaydedilir. Dosyayı elle düzenlerseniz \"Yeniden yükle\"ye basın.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 

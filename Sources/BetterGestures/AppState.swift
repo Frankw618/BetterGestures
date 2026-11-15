@@ -51,7 +51,6 @@ final class AppState {
     private(set) var history: [LogEntry] = []
     /// last recognized gesture, for the row highlight and the menu.
     private(set) var lastRecognized: LogEntry?
-    let isMultitouchSupported = TouchSource.isSupported
 
     @ObservationIgnored private let pipeline = TouchPipeline()
     @ObservationIgnored private lazy var source = TouchSource { [pipeline] in pipeline.handle($0) }

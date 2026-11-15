@@ -5,19 +5,23 @@ import GestureCore
 import os
 
 enum ShortcutSender {
-    /// sends the shortcut at the hid level like a real keyboard: modifiers go down, the key is pressed
-    /// and released, modifiers come up in reverse order. sending modifiers only as flags on the key event
-    /// can leave them "held" in the system (the dock stops showing, for one).
-    /// without the accessibility permission the events are silently dropped. events go out in order
-    /// on their own queue, so the caller (touch callback, event filter) doesn't wait.
-    static func send(_ shortcut: KeyShortcut) {
-        queue.async { post(shortcut) }
+    /// Completes after posting the input events, or with false if dispatch was skipped.
+    static func send(_ action: GestureAction, excludedBundleIDs: Set<String>,
+                     completion: @escaping @Sendable (Bool) -> Void) {
+        switch action {
+        case .shortcut(let shortcut):
+            queue.async { completion(Accessibility.isTrusted && post(shortcut)) }
+        case .focusedShortcut(let shortcut):
+            sendToWindowUnderPointer(shortcut, excludedBundleIDs: excludedBundleIDs, completion: completion)
+        case .commandClick:
+            commandClick(completion: completion)
+        }
     }
 
     private static let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.shortcuts", qos: .userInteractive)
 
-    static func sendToWindowUnderPointer(_ shortcut: KeyShortcut, excludedBundleIDs: Set<String>,
-                                         completion: @escaping @Sendable (Bool) -> Void) {
+    private static func sendToWindowUnderPointer(_ shortcut: KeyShortcut, excludedBundleIDs: Set<String>,
+                                                 completion: @escaping @Sendable (Bool) -> Void) {
         let deadline = DispatchTime.now() + .milliseconds(500)
         guard let point = CGEvent(source: nil)?.location else { completion(false); return }
         let windows = PendingWindowShortcut.windows(at: point)
@@ -57,7 +61,7 @@ enum ShortcutSender {
     // Shared with the physical click filter so our generated press/release pass through together.
     static let commandClickEventTag: Int64 = 0x4247_434C_4943_4B
 
-    static func commandClick(completion: @escaping @Sendable (Bool) -> Void) {
+    private static func commandClick(completion: @escaping @Sendable (Bool) -> Void) {
         let point = CGEvent(source: nil)?.location
         queue.async {
             guard Accessibility.isTrusted, let point, let events = commandClickEvents(at: point)
@@ -89,7 +93,7 @@ enum ShortcutSender {
         }
     }
 
-    @discardableResult
+    /// Release modifiers in reverse order so the system doesn't leave them held.
     private static func post(_ shortcut: KeyShortcut, to pid: pid_t? = nil) -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
         let modifiers = modifierKeys.filter { shortcut.modifiers.contains($0.modifier) }

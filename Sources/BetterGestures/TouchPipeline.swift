@@ -26,6 +26,8 @@ final class TouchPipeline: @unchecked Sendable {
         var sent: Bool
     }
 
+    typealias SendAction = @Sendable (GestureAction, Set<String>, @escaping @Sendable (Bool) -> Void) -> Void
+    private let sendAction: SendAction
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "gesture")
     private let frames = OSAllocatedUnfairLock(initialState: [UInt64: TouchFrame]())
     private let fingers = OSAllocatedUnfairLock(initialState: FingerState())
@@ -41,6 +43,10 @@ final class TouchPipeline: @unchecked Sendable {
     /// device clock → `systemUptime` offset; devices timestamp frames with their own clocks.
     private var clockOffsets: [UInt64: Double] = [:]
     private var scheduledDeadlines: [UInt64: Double] = [:]
+
+    init(sendAction: @escaping SendAction = ShortcutSender.send) {
+        self.sendAction = sendAction
+    }
 
     func apply(_ newValue: Settings) {
         lock.lock()
@@ -183,15 +189,6 @@ final class TouchPipeline: @unchecked Sendable {
             report(false)
             return
         }
-        switch action {
-        case .shortcut(let shortcut):
-            ShortcutSender.send(shortcut)
-            report(true)
-        case .focusedShortcut(let shortcut):
-            ShortcutSender.sendToWindowUnderPointer(shortcut, excludedBundleIDs: current.excludedBundleIDs,
-                                                    completion: report)
-        case .commandClick:
-            ShortcutSender.commandClick(completion: report)
-        }
+        sendAction(action, current.excludedBundleIDs, report)
     }
 }

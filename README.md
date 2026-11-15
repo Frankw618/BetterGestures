@@ -2,7 +2,7 @@
 
 This personal build of BetterGestures adds window-focused TipTap shortcuts, Command-click, and two application hotkeys. It supports the built-in trackpad and Magic Trackpad. Build from the `personal/multitouch-mappings` branch for the mappings below.
 
-![BetterGestures settings window](docs/settings.png)
+![Upstream Gestures pane with example bindings](docs/settings.png)
 
 - Assign a shortcut by recording it or by picking one of ~75 presets (tabs, browser, editing, windows, Spaces, screenshots…).
 - A live view draws your fingers and lists every recognized or rejected gesture with the reason, so you can tune thresholds.
@@ -24,22 +24,22 @@ The first launch creates these gesture bindings if the configuration file is mis
 | ⌥⇧Space | Open or activate ChatGPT |
 | ⌃⇧Space | Open or activate Terminal |
 
-The TipTaps skip the shortcut if the target window cannot be focused and verified. All three gesture actions give alignment haptic feedback. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit the gesture actions in **Settings → Gestures**. **Settings → General** shows whether macOS registered each application shortcut and lets you retry if a shortcut was already in use.
+The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. The three default gesture actions give alignment haptic feedback when sent. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
 
 ## Install the personal build
 
 Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+, Icon Composer asset compilation, and the string catalog compiler. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
 
 1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
-2. Quit any running copy of BetterGestures from its menu. Run `make install-built` to copy that verified bundle into `~/Applications`.
-3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The app appears in the menu bar. **Settings → General** shows whether each application hotkey registered.
+2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to copy the verified bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
+3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The menu bar icon is visible by default.
 
 The [original author's releases](https://github.com/ozberkdicle/BetterGestures/releases) distribute the upstream edition. Both editions use the same configuration path. Keep a copy of your personal config before switching editions.
 
 ## Update the personal build
 
 1. From the personal branch, check for upstream changes as described in [AGENTS.md](AGENTS.md). Compare relevant changes with the local implementation and select the commits or parts needed for the task.
-2. After changing the source, run `make test` and `make app`. For build or installation changes, also run `make test-packaging`. Use `make app APP_BUILD_DIR=/absolute/path/to/output` to build beside an active copy. Set the version and build number in `Support/Info.plist` before building an update. Use a new build number for a changed executable.
+2. For an update that changes the executable or bundled resources, increment the build number in `Support/Info.plist` before building. Run `make test` and `make app`. For build or installation changes, also run `make test-packaging`. Use `make app APP_BUILD_DIR=/absolute/path/to/output` to build beside an active copy.
 3. Quit the currently running BetterGestures and run `make install-built` to install the exact bundle you just verified. If you specified `APP_BUILD_DIR` in step 2, pass the same directory here. Launch the installed copy. Confirm that each TipTap acts on the window under the pointer, that a three-finger tap Command-clicks, and that each application hotkey opens the expected application. Keep the known-good rollback until the new version passes this check.
 
 ## Roll back
@@ -65,8 +65,10 @@ The last personally tested version before the icon update, **1.1.1 (3)**, is arc
 | `make test` | Run the regression tests |
 | `make test-packaging` | Exercise failed builds, installation and rollback in a temporary directory |
 | `make app` | Build and sign the local app bundle |
+| `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
 | `make run` / `make settings` | Install and launch the app, optionally opening Settings |
 | `make debug` / `make logs` | Print raw touch frames in Terminal or follow the app's unified logs |
+| `make clean` | Delete the project's `.build/`, `build/` and `build.noindex/` directories. The installed app and local ZIP archives are retained. |
 | `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
 ## Gestures
@@ -88,22 +90,22 @@ Only contacts in the `making`/`touching` phase count as fingers; hovering finger
 
 ## Settings window
 
-Menu bar icon → **Settings…** (⌘,):
+Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
-- **Gestures**: grouped by gesture type; groups without a shortcut start closed and open by themselves when you try one of their gestures. Click a shortcut field and press the keys (the physical key is recorded, independent of the keyboard layout), or pick a preset from the ☰ menu. The row of a recognized gesture lights up.
+- **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
 - **Live**: fingers on each trackpad, and the gesture history with reasons for rejections.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General**: menu bar visibility, permission, scroll blocking, launch at login, devices, config file, debug logging.
 
-The menu bar icon is visible by default. Enable **Settings → General → Hide menu bar icon** to hide it while gestures and application shortcuts continue running. Open BetterGestures from Applications to return to Settings and show the icon again. The preference persists after quitting, and launching at login stays in the background.
+Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
-While the settings window is in front no shortcuts are sent, so you can try gestures safely (⌘W won't close the window); gestures are only highlighted.
+While Settings is in front, recognized trackpad gestures highlight their rows. Leaving the preview discards pending taps and waits for fingers still touching the trackpad to lift. The two global keyboard shortcuts remain active.
 
 **Block scrolling with 3 or more fingers** (on by default): with the system's three-finger gestures turned off, macOS turns three fingers into a scroll. This option swallows every scroll event of a touch that had three or more fingers on the trackpad, including the scroll that starts while fingers lift and the momentum. Two-finger scrolling and mouse wheels are not affected.
 
 ## Config
 
-Mappings live in `~/.config/better-gestures/config.json`; the UI writes every change there. A missing file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a UI change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
+Gesture bindings, recognition thresholds, and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. Menu bar visibility, gesture enablement, scroll blocking, and debug logging are saved in macOS user preferences. A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 
 ```json
 {

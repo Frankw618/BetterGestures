@@ -4,14 +4,32 @@ import Testing
 import os
 @testable import BetterGestures
 
-/// Observe the same gesture decisions as the Live pane. All single taps here are unbound,
-/// so even a regression that dispatches a stale tap cannot send a mouse or keyboard event.
+/// Observe the same gesture decisions as the Live pane without sending system input.
 struct TouchPipelineModeTests {
     private func frame(_ time: Double, device: UInt64, fingers: Int) -> TouchFrame {
         let touches = (0..<fingers).map {
             TouchPoint(id: $0, phase: .touching, x: 0.2 + 0.1 * Double($0), y: 0.5)
         }
         return TouchFrame(timestamp: time, deviceID: device, touches: touches)
+    }
+
+    @Test(arguments: [false, true])
+    func liveWaitsForTheShortcutSenderToReportItsResult(sent: Bool) throws {
+        let shortcut = GestureAction.shortcut(try KeyShortcut(parsing: "cmd+t"))
+        let pending = OSAllocatedUnfairLock<(@Sendable (Bool) -> Void)?>(initialState: nil)
+        let reported = OSAllocatedUnfairLock(initialState: [Bool]())
+        let pipeline = TouchPipeline { action, _, completion in
+            #expect(action == shortcut)
+            pending.withLock { $0 = completion }
+        }
+        pipeline.setEventHandler { event in reported.withLock { $0.append(event.sent) } }
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: shortcut]))
+        pipeline.handle(frame(10, device: 1, fingers: 3))
+        pipeline.handle(frame(10.05, device: 1, fingers: 0))
+        #expect(reported.withLock { $0 }.isEmpty)
+        let finish = try #require(pending.withLock { $0 })
+        finish(sent)
+        #expect(reported.withLock { $0 } == [sent])
     }
 
     @Test func leavingPreviewDiscardsAnAlreadyLiftedTapBeforeTheTimerFires() {
