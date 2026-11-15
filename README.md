@@ -1,6 +1,6 @@
 # BetterGestures
 
-A small macOS menu bar app that turns multi-finger trackpad gestures into keyboard shortcuts: taps, double taps, holds, clicks and swipes with 3, 4 or 5 fingers, plus TipTap. It works with the built-in trackpad and the Magic Trackpad at the same time.
+This personal build of BetterGestures adds window-focused TipTap shortcuts, Command-click, and two application hotkeys. It supports the built-in trackpad and Magic Trackpad. Build from the `personal/multitouch-mappings` branch for the mappings below.
 
 ![BetterGestures settings window](docs/settings.png)
 
@@ -14,7 +14,7 @@ A small macOS menu bar app that turns multi-finger trackpad gestures into keyboa
 
 ## Local Multitouch mappings
 
-Build this checkout with `make app` to produce `build.noindex/BetterGestures.app`. The first launch creates a config with these gesture bindings. Existing BetterGestures configs keep their saved bindings.
+The first launch creates these gesture bindings if the configuration file is missing. Existing configurations keep their saved bindings. The two application hotkeys register independently.
 
 | Input | Action |
 |---|---|
@@ -26,37 +26,48 @@ Build this checkout with `make app` to produce `build.noindex/BetterGestures.app
 
 The TipTaps skip the shortcut if the target window cannot be focused and verified. All three gesture actions give alignment haptic feedback. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit the gesture actions in **Settings → Gestures**. **Settings → General** shows whether macOS registered each application shortcut and lets you retry if a shortcut was already in use.
 
-## Install
+## Install the personal build
 
-1. Download `BetterGestures-<version>.zip` from [Releases](https://github.com/ozberkdicle/BetterGestures/releases/latest) and unzip it. Requires macOS 15 or later (Apple Silicon or Intel).
-2. Move `BetterGestures.app` to Applications and open it. It lives in the menu bar, not the Dock.
-3. Allow it in System Settings → Privacy & Security → **Accessibility** when asked. It's needed to send shortcuts and to filter scroll and click events.
-4. In System Settings → Trackpad, turn off the system's own gestures for the finger counts you map (for example four-finger swipes for Mission Control and Spaces), otherwise both will fire.
-5. Open **Settings…** from the menu bar icon and assign shortcuts.
+Use this checkout on an Apple Silicon Mac running macOS 15 or later. Building requires Xcode with Swift 6.2 or later and `xcstringstool`. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
 
-The release is signed with a Developer ID and notarized by Apple.
+1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
+2. Quit any running copy of BetterGestures from its menu. Run `make install-built` to copy that verified bundle into `~/Applications`.
+3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The app appears in the menu bar. **Settings → General** shows whether each application hotkey registered.
 
-## Build from source
+The [original author's releases](https://github.com/ozberkdicle/BetterGestures/releases) distribute the upstream edition. Both editions use the same configuration path. Keep a copy of your personal config before switching editions.
 
-Requirements:
+## Update the personal build
 
-- macOS 15 or later
-- Xcode 26 (Swift 6.2; `xcstringstool` for translations)
-- An Apple Development signing certificate is recommended (see [Signing](#signing-and-accessibility-permission))
+1. From the personal branch, check for upstream changes as described in [AGENTS.md](AGENTS.md). Compare relevant changes with the local implementation and select the commits or parts needed for the task.
+2. After changing the source, run `make test` and `make app`. For build or installation changes, also run `make test-packaging`. Use `make app APP_BUILD_DIR=/absolute/path/to/output` to build beside an active copy. Set the version and build number in `Support/Info.plist` before building an update. Use a new build number for a changed executable.
+3. Quit the currently running BetterGestures and run `make install-built` to install the exact bundle you just verified. If you specified `APP_BUILD_DIR` in step 2, pass the same directory here. Launch the installed copy. Confirm that each TipTap acts on the window under the pointer, that a three-finger tap Command-clicks, and that each application hotkey opens the expected application. Keep the known-good rollback until the new version passes this check.
 
-```bash
-make run       # build, install to ~/Applications and launch
-make settings  # same, with the settings window open
-make debug     # run in the terminal with --debug; raw touches are printed (Ctrl-C to quit)
-make logs      # stream the logs of an app started with `open`
-make test      # unit tests
+## Roll back
+
+After replacing an existing installation, quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. This restores the previous installed bundle. Your saved gesture bindings live separately in `~/.config/better-gestures/config.json`.
+
+The first personally tested version, **1.1 (2)**, is also preserved in `rollbacks.noindex/bettergestures-personal-1.1-build-2-3a9506b.zip`. Its source is the local Git tag `personal/v1.1-build.2`. The archive and its adjacent SHA-256 file are local artifacts and survive `make clean`. Use the archive if there is no previous installed bundle. With BetterGestures closed, run the following from the repository:
+
+```sh
+(cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1-build-2-3a9506b.zip.sha256) && (
+  restore_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf "$restore_dir"' EXIT
+  ditto -x -k rollbacks.noindex/bettergestures-personal-1.1-build-2-3a9506b.zip "$restore_dir" &&
+    codesign --verify --strict --deep "$restore_dir/BetterGestures.app" &&
+    make install-built APP_BUILD_DIR="$restore_dir"
+)
 ```
 
-`make install` copies the app to `~/Applications/BetterGestures.app`. The Accessibility permission and "Launch at login" belong to that copy.
+## Development commands
 
-On first launch macOS asks for the **Accessibility** permission; reading touches works without it, sending shortcuts doesn't.
-
-`make release` builds the universal, Developer ID signed and notarized zip for a release (one-time setup is described in `Support/release.sh`).
+| Command | Effect |
+|---|---|
+| `make test` | Run the regression tests |
+| `make test-packaging` | Exercise failed builds, installation and rollback in a temporary directory |
+| `make app` | Build and sign the local app bundle |
+| `make run` / `make settings` | Install and launch the app, optionally opening Settings |
+| `make debug` / `make logs` | Print raw touch frames in Terminal or follow the app's unified logs |
+| `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
 ## Gestures
 
@@ -90,7 +101,7 @@ While the settings window is in front no shortcuts are sent, so you can try gest
 
 ## Config
 
-Mappings live in `~/.config/better-gestures/config.json`; the UI writes every change there. A default file is created on first launch. After editing it by hand press **Reload** in General. If the file cannot be parsed, it is copied to `config.json.bak` before the app writes to it again.
+Mappings live in `~/.config/better-gestures/config.json`; the UI writes every change there. A missing file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a UI change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 
 ```json
 {
@@ -98,7 +109,8 @@ Mappings live in `~/.config/better-gestures/config.json`; the UI writes every ch
     "threeFingerTap": "cmd+click",
     "twoAnchorTipTapLeft": "focus+cmd+w",
     "twoAnchorTipTapRight": "focus+cmd+t"
-  }
+  },
+  "excludedBundleIDs": ["com.example.ExcludedApp"]
 }
 ```
 
