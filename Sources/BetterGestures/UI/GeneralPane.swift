@@ -4,12 +4,18 @@ import SwiftUI
 struct GeneralPane: View {
     @Bindable var state: AppState
     @EnvironmentObject private var hotKeys: ApplicationHotKeys
+    @AppStorage(MenuBarPreference.showIconKey) private var showsMenuBarIcon = true
 
     var body: some View {
         Form {
             Section("Durum") {
                 Toggle("Jestler etkin", isOn: $state.isEnabled)
                     .toggleStyle(.switch)
+                Toggle(isOn: Binding(get: { !showsMenuBarIcon }, set: { showsMenuBarIcon = !$0 })) {
+                    Text("Menü çubuğu simgesini gizle")
+                    Text("Ayarları yeniden açmak için Uygulamalar klasöründen BetterGestures’ı açın.")
+                }
+                .toggleStyle(.switch)
                 LabeledContent("Erişilebilirlik izni") {
                     if state.isAccessibilityTrusted {
                         Label("Verildi", systemImage: "checkmark.circle.fill")

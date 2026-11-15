@@ -4,7 +4,7 @@ import Combine
 
 /// Registers only the two application shortcuts, independently of the trackpad.
 @MainActor
-final class ApplicationHotKeys: NSObject, NSApplicationDelegate, ObservableObject {
+final class ApplicationHotKeys: ObservableObject {
     struct Binding: Identifiable {
         let id: UInt32
         let appName: String
@@ -29,11 +29,7 @@ final class ApplicationHotKeys: NSObject, NSApplicationDelegate, ObservableObjec
     private var registered: [UInt32: EventHotKeyRef] = [:]
     private var held: Set<UInt32> = []
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        registerMissing()
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
+    func unregister() {
         for hotKey in registered.values { UnregisterEventHotKey(hotKey) }
         registered.removeAll()
         held.removeAll()

@@ -1627,6 +1627,46 @@
         }
       }
     },
+    "Ayarları yeniden açmak için Uygulamalar klasöründen BetterGestures’ı açın." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um die Einstellungen erneut zu öffnen, öffne BetterGestures im Ordner „Programme“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To reopen settings, open BetterGestures from the Applications folder."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para volver a abrir los ajustes, abre BetterGestures desde la carpeta Aplicaciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour rouvrir les réglages, ouvrez BetterGestures depuis le dossier Applications."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定をもう一度開くには、「アプリケーション」フォルダから BetterGestures を開いてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要再次打开设置，请从“应用程序”文件夹打开 BetterGestures。"
+          }
+        }
+      }
+    },
     "Ayarlar…" : {
       "localizations" : {
         "de" : {
@@ -5143,6 +5183,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示桌面"
+          }
+        }
+      }
+    },
+    "Menü çubuğu simgesini gizle" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menüleistensymbol ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide menu bar icon"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar el icono de la barra de menús"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer l’icône de la barre des menus"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メニューバーのアイコンを非表示にする"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏菜单栏图标"
           }
         }
       }

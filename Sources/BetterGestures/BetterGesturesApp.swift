@@ -3,24 +3,31 @@ import SwiftUI
 @main
 struct BetterGesturesApp: App {
     @State private var state = AppState()
-    @NSApplicationDelegateAdaptor(ApplicationHotKeys.self) private var hotKeys
+    @AppStorage(MenuBarPreference.showIconKey) private var showsMenuBarIcon = true
+    @NSApplicationDelegateAdaptor(ApplicationDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuContent(state: state, hotKeys: hotKeys)
-        } label: {
-            Image(nsImage: state.isEnabled && state.hasUsableConfig ? MenuBarIcon.enabled : MenuBarIcon.disabled)
+        let _ = appDelegate.connectSettingsWindow { [openWindow] in
+            openWindow(id: SettingsView.windowID)
+            NSApp.activate()
         }
-        .menuBarExtraStyle(.menu)
 
         Window("BetterGestures", id: SettingsView.windowID) {
             SettingsView(state: state)
-                .environmentObject(hotKeys)
+                .environmentObject(appDelegate.hotKeys)
         }
         .defaultSize(width: 880, height: 640)
         .windowResizability(.contentMinSize)
         // starting with `--settings` opens the window (make settings).
         .defaultLaunchBehavior(ProcessInfo.processInfo.arguments.contains("--settings") ? .presented : .suppressed)
+
+        MenuBarExtra(isInserted: $showsMenuBarIcon) {
+            MenuContent(state: state, hotKeys: appDelegate.hotKeys)
+        } label: {
+            Image(nsImage: state.isEnabled && state.hasUsableConfig ? MenuBarIcon.enabled : MenuBarIcon.disabled)
+        }
+        .menuBarExtraStyle(.menu)
     }
 }
 

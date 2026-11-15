@@ -93,7 +93,9 @@ Menu bar icon → **Settings…** (⌘,):
 - **Gestures**: grouped by gesture type; groups without a shortcut start closed and open by themselves when you try one of their gestures. Click a shortcut field and press the keys (the physical key is recorded, independent of the keyboard layout), or pick a preset from the ☰ menu. The row of a recognized gesture lights up.
 - **Live**: fingers on each trackpad, and the gesture history with reasons for rejections.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
-- **General**: permission, scroll blocking, launch at login, devices, config file, debug logging.
+- **General**: menu bar visibility, permission, scroll blocking, launch at login, devices, config file, debug logging.
+
+The menu bar icon is visible by default. Enable **Settings → General → Hide menu bar icon** to hide it while gestures and application shortcuts continue running. Open BetterGestures from Applications to return to Settings and show the icon again. The preference persists after quitting, and launching at login stays in the background.
 
 While the settings window is in front no shortcuts are sent, so you can try gestures safely (⌘W won't close the window); gestures are only highlighted.
 
