@@ -27,21 +27,31 @@ final class TouchPipeline: @unchecked Sendable {
     }
 
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "gesture")
-    private let settings = OSAllocatedUnfairLock(initialState: Settings())
     private let frames = OSAllocatedUnfairLock(initialState: [UInt64: TouchFrame]())
     private let fingers = OSAllocatedUnfairLock(initialState: FingerState())
     private let eventHandler = OSAllocatedUnfairLock<(@Sendable (Event) -> Void)?>(initialState: nil)
     private let timerQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.flush")
 
     private let lock = NSLock()
+    // Mode changes, frames and scheduled tap delivery share one ordering.
+    private var settings = Settings()
     private let logger = DebugLogger()
     private var recognizer = GestureRecognizer()
+    private var awaitingLift: Set<UInt64> = []
     /// device clock → `systemUptime` offset; devices timestamp frames with their own clocks.
     private var clockOffsets: [UInt64: Double] = [:]
     private var scheduledDeadlines: [UInt64: Double] = [:]
 
     func apply(_ newValue: Settings) {
-        settings.withLock { $0 = newValue }
+        lock.lock()
+        defer { lock.unlock() }
+        if settings.previewing != newValue.previewing || settings.enabled != newValue.enabled {
+            recognizer.reset()
+            scheduledDeadlines.removeAll()
+            // Frames from a still-held contact must not start a fresh gesture in the new mode.
+            awaitingLift = fingers.withLock { Set($0.counts.filter { $0.value > 0 }.keys) }
+        }
+        settings = newValue
     }
 
     /// gesture decisions go to this closure (on the touch side's thread).
@@ -69,7 +79,8 @@ final class TouchPipeline: @unchecked Sendable {
     }
 
     func handle(_ frame: TouchFrame) {
-        let current = settings.withLock { $0 }
+        lock.lock()
+        defer { lock.unlock() }
         frames.withLock { $0[frame.deviceID] = frame }
         let pressed = frame.touches.count { $0.phase == .making || $0.phase == .touching }
         fingers.withLock { state in
@@ -77,25 +88,26 @@ final class TouchPipeline: @unchecked Sendable {
             state.counts[frame.deviceID] = pressed
         }
 
-        lock.lock()
-        defer { lock.unlock() }
-        if current.debug { logger.log(frame) }
+        if settings.debug { logger.log(frame) }
+        if awaitingLift.contains(frame.deviceID) {
+            if pressed == 0 { awaitingLift.remove(frame.deviceID) }
+            return
+        }
         clockOffsets[frame.deviceID] = ProcessInfo.processInfo.systemUptime - frame.timestamp
-        configure(current)
-        deliver(recognizer.process(frame), current)
+        configure(settings)
+        deliver(recognizer.process(frame), settings)
         scheduleFlushes()
     }
 
     /// trackpad was clicked (from the event filter's thread). true if the click was recognized as a
     /// gesture and its shortcut sent, or shown in the settings window: the click should be swallowed.
     func click() -> Bool {
-        let current = settings.withLock { $0 }
         lock.lock()
         defer { lock.unlock() }
         let results = recognizer.click()
-        deliver(results, current)
+        deliver(results, settings)
         guard case .recognized(let gesture)? = results.last else { return false }
-        return current.enabled && (current.previewing || current.bindings[gesture] != nil)
+        return settings.enabled && (settings.previewing || settings.bindings[gesture] != nil)
     }
 
     /// when listening stops or devices are rescanned: fingers left "down" on a device that stopped
@@ -104,6 +116,7 @@ final class TouchPipeline: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         recognizer.reset()
+        awaitingLift.removeAll()
         clockOffsets = [:]
         scheduledDeadlines = [:]
         frames.withLock { $0 = [:] }
@@ -112,16 +125,13 @@ final class TouchPipeline: @unchecked Sendable {
 
     /// if the second tap never comes the trackpad sends no frames; the pending single tap is
     /// released from here when its time is up.
-    private func flushDue() {
-        let current = settings.withLock { $0 }
+    private func flushDue(on device: UInt64, deadline: Double) {
         lock.lock()
         defer { lock.unlock() }
-        configure(current)
-        let now = ProcessInfo.processInfo.systemUptime
-        for (device, offset) in clockOffsets {
-            deliver(recognizer.flush(deviceID: device, time: now - offset), current)
-        }
-        scheduledDeadlines = [:]
+        guard scheduledDeadlines[device] == deadline, let offset = clockOffsets[device] else { return }
+        scheduledDeadlines[device] = nil
+        configure(settings)
+        deliver(recognizer.flush(deviceID: device, time: ProcessInfo.processInfo.systemUptime - offset), settings)
         scheduleFlushes()
     }
 
@@ -140,7 +150,9 @@ final class TouchPipeline: @unchecked Sendable {
             scheduledDeadlines[device] = deadline
             let wall = deadline + (clockOffsets[device] ?? 0)
             let delay = max(0, wall - ProcessInfo.processInfo.systemUptime) + 0.005
-            timerQueue.asyncAfter(deadline: .now() + delay) { [weak self] in self?.flushDue() }
+            timerQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.flushDue(on: device, deadline: deadline)
+            }
         }
     }
 
