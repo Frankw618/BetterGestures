@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import GestureCore
+import os
 
 enum ShortcutSender {
     /// sends the shortcut at the hid level like a real keyboard: modifiers go down, the key is pressed
@@ -17,18 +18,39 @@ enum ShortcutSender {
 
     static func sendToWindowUnderPointer(_ shortcut: KeyShortcut, excludedBundleIDs: Set<String>,
                                          completion: @escaping @Sendable (Bool) -> Void) {
-        // Capture the point when the gesture fires. Core Graphics and AX hit testing both use
-        // global, top-left screen coordinates, including negative coordinates on secondary displays.
-        let point = CGEvent(source: nil)?.location
         let deadline = DispatchTime.now() + .milliseconds(500)
+        guard let point = CGEvent(source: nil)?.location else { completion(false); return }
+        let windows = PendingWindowShortcut.windows(at: point)
+        guard !windows.isEmpty else { completion(false); return }
+
+        // Pin AppKit's exact hit as soon as the main thread is available, independently of
+        // earlier AX work. Never wait for the main thread while holding the touch callback lock.
+        let selection = OSAllocatedUnfairLock<CGWindowID?>(initialState: nil)
+        let capture = DispatchGroup()
+        DispatchQueue.main.async(group: capture) {
+            guard DispatchTime.now() < deadline else { return }
+            let id = PendingWindowShortcut.interactiveWindow(at: point)
+            selection.withLock { $0 = id }
+        }
         queue.async {
-            guard Accessibility.isTrusted, let point, DispatchTime.now() < deadline,
-                  let window = PointerWindow(at: point, excluding: excludedBundleIDs),
-                  window.focus(until: deadline), DispatchTime.now() < deadline,
-                  post(shortcut, to: window.pid)
-            else { completion(false); return }
-            alignmentFeedback()
-            completion(true)
+            guard Accessibility.isTrusted, capture.wait(timeout: deadline) == .success,
+                  let id = selection.withLock({ $0 }) else { completion(false); return }
+            let pending = PendingWindowShortcut(windows: windows, deadline: deadline, intendedWindow: id)
+            let sent = pending.perform(
+                currentWindows: PendingWindowShortcut.windows(at: point),
+                hitWindow: { PendingWindowShortcut.hitWindow(at: point) },
+                focus: { target -> PointerWindow? in
+                    guard let window = PointerWindow(at: point, owner: target.pid, excluding: excludedBundleIDs),
+                          PendingWindowShortcut.hitWindow(at: point) == target.id,
+                          window.focus(until: deadline) else { return nil }
+                    return window
+                },
+                post: { window in
+                    window.isFocused && DispatchTime.now() < deadline && post(shortcut, to: window.pid)
+                }
+            )
+            if sent { alignmentFeedback() }
+            completion(sent)
         }
     }
 
