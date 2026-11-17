@@ -56,11 +56,13 @@ enum ShortcutSender {
 
     // Shared with the physical click filter so our generated press/release pass through together.
     static let commandClickEventTag: Int64 = 0x4247_434C_4943_4B
+    private static let commandKey: CGKeyCode = 55
 
     private static func commandClick(completion: @escaping @Sendable (Bool) -> Void) {
         let point = CGEvent(source: nil)?.location
         queue.async {
-            guard Accessibility.isTrusted, let point, let events = commandClickEvents(at: point)
+            guard Accessibility.isTrusted, let point,
+                  let events = commandClickEvents(at: point, heldFlags: CGEventSource.flagsState(.combinedSessionState))
             else { completion(false); return }
             for event in events { event.post(tap: .cghidEventTap) }
             alignmentFeedback()
@@ -68,17 +70,26 @@ enum ShortcutSender {
         }
     }
 
-    static func commandClickEvents(at point: CGPoint) -> [CGEvent]? {
-        guard let source = CGEventSource(stateID: .privateState),
-              let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
-                                 mouseCursorPosition: point, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
-                               mouseCursorPosition: point, mouseButton: .left) else { return nil }
-        let events = [down, up]
-        for event in events {
+    static func commandClickEvents(at point: CGPoint, heldFlags: CGEventFlags) -> [CGEvent]? {
+        guard let source = CGEventSource(stateID: .privateState) else { return nil }
+        var events: [CGEvent] = []
+        // Some click handlers track Command via keyboard events. Only release it if we pressed it.
+        let needsCommand = !heldFlags.contains(.maskCommand)
+        if needsCommand {
+            guard let press = modifierEvent(source, commandKey, flags: heldFlags.union(.maskCommand)) else { return nil }
+            events.append(press)
+        }
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                      mouseCursorPosition: point, mouseButton: .left) else { return nil }
             event.flags = .maskCommand
             event.setIntegerValueField(.mouseEventClickState, value: 1)
             event.setIntegerValueField(.eventSourceUserData, value: commandClickEventTag)
+            events.append(event)
+        }
+        if needsCommand {
+            guard let release = modifierEvent(source, commandKey, flags: heldFlags) else { return nil }
+            events.append(release)
         }
         return events
     }
@@ -122,7 +133,7 @@ enum ShortcutSender {
         (.control, 59, .maskControl),
         (.option, 58, .maskAlternate),
         (.shift, 56, .maskShift),
-        (.command, 55, .maskCommand),
+        (.command, commandKey, .maskCommand),
         (.function, 63, .maskSecondaryFn),
     ]
 

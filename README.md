@@ -26,6 +26,8 @@ The first launch creates these gesture bindings if the configuration file is mis
 
 The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each window-focused shortcut keeps its own 500 ms deadline through queueing, window matching and the final focus check.
 
+Command-click sends the Command key press before the mouse click and releases it afterward so apps that track the keyboard can recognize the modifier. If Command is already held, the gesture sends just the click and leaves the key held.
+
 The three default gesture actions give alignment haptic feedback when sent. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
 
 ## Install the personal build
@@ -46,7 +48,7 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 16, 2026 update installed **1.1.5 (build 10)** from local tag `personal/v1.1.5-build.10`. Its rollback copy was **1.1.4 (build 9)**. Later updates can replace that copy. To check which build is available before rolling back, run:
+The November 17, 2026 update installed **1.1.6 (build 11)** from local tag `personal/v1.1.6-build.11`. Its rollback copy was **1.1.5 (build 10)**. Later updates can replace that copy. To check which build is available before rolling back, run:
 
 ```sh
 plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
