@@ -1,6 +1,23 @@
 import AppKit
 import ApplicationServices
+import Darwin
 import os
+
+/// A stalled system query can finish on its own queue. Its caller only waits through the action budget.
+func captureBeforeDeadline<Value: Sendable>(on queue: DispatchQueue, until deadline: DispatchTime,
+                                            read: @escaping @Sendable () -> Value?) -> @Sendable () -> Value? {
+    let result = OSAllocatedUnfairLock<Value?>(initialState: nil)
+    let done = DispatchGroup()
+    queue.async(group: done) {
+        guard DispatchTime.now() < deadline else { return }
+        let value = read()
+        result.withLock { $0 = value }
+    }
+    return {
+        guard done.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return nil }
+        return result.withLock { $0 }
+    }
+}
 
 /// At gesture time remember the WindowServer windows covering the point, in front-to-back order.
 /// A transparent or click-through overlay can cover the point without receiving the mouse event.
@@ -54,16 +71,8 @@ struct PendingWindowShortcut: Sendable {
     static func captureOnMain<Value: Sendable>(until deadline: DispatchTime,
                                                read: @escaping @MainActor @Sendable () -> Value?)
         -> @Sendable () -> Value? {
-        let result = OSAllocatedUnfairLock<Value?>(initialState: nil)
-        let done = DispatchGroup()
-        DispatchQueue.main.async(group: done) {
-            guard DispatchTime.now() < deadline else { return }
-            let value = read()
-            result.withLock { $0 = value }
-        }
-        return {
-            guard done.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return nil }
-            return result.withLock { $0 }
+        captureBeforeDeadline(on: .main, until: deadline) {
+            MainActor.assumeIsolated { read() }
         }
     }
 
@@ -83,11 +92,13 @@ struct PointerClickTarget: Equatable, Sendable {
     let foregroundPID: pid_t?
     let foregroundBundleID: String?
 
-    static func capture(at point: CGPoint, until deadline: DispatchTime) -> @Sendable () -> Self? {
+    static func capture(at point: CGPoint, until deadline: DispatchTime,
+                        accepting: @escaping @MainActor @Sendable (Self) -> Bool = { _ in true }) -> @Sendable () -> Self? {
         PendingWindowShortcut.captureOnMain(until: deadline) {
             let foreground = NSWorkspace.shared.frontmostApplication
-            return Self(window: PendingWindowShortcut.interactiveWindow(at: point),
-                        foregroundPID: foreground?.processIdentifier, foregroundBundleID: foreground?.bundleIdentifier)
+            let target = Self(window: PendingWindowShortcut.interactiveWindow(at: point),
+                              foregroundPID: foreground?.processIdentifier, foregroundBundleID: foreground?.bundleIdentifier)
+            return accepting(target) ? target : nil
         }
     }
 
@@ -104,6 +115,14 @@ struct PointerClickTarget: Equatable, Sendable {
 struct WindowGeometry {
     let window: PendingWindowShortcut.Window
     let frame: CGRect
+
+    /// A reported CG window number is authoritative, including a conflicting number for a sibling.
+    static func identifies(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: CGWindowID?,
+                           geometryMatches: () -> Bool) -> Bool {
+        guard ownerPID == target.pid else { return false }
+        if let windowNumber { return windowNumber == target.id }
+        return geometryMatches()
+    }
 
     static func uniqueAXWindow<T>(for target: PendingWindowShortcut.Window, in windows: [Self],
                                   canContinue: () -> Bool, axWindows: () -> [T]?,
@@ -143,9 +162,32 @@ private final class WindowLookup {
     let deadline: DispatchTime
     private static let messageLimit: Float = 0.15
     private var batchImplemented = true
+    // Optional HIServices export. An unavailable getter never weakens the public geometry proof.
+    private typealias GetWindowNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let getWindowNumber: GetWindowNumber? = {
+        guard let image = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(image) }
+        guard let symbol = dlsym(image, "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: GetWindowNumber.self)
+    }()
+
+    func identifies(_ window: AXUIElement, as target: PendingWindowShortcut.Window, geometryMatches: () -> Bool) -> Bool {
+        var owner: pid_t = 0
+        guard prepare(window), AXUIElementGetPid(window, &owner) == .success else { return false }
+        var number = kCGNullWindowID
+        let hasNumber = Self.getWindowNumber?(window, &number) == .success && number != kCGNullWindowID
+        return isCurrent && WindowGeometry.identifies(target, ownerPID: owner, windowNumber: hasNumber ? number : nil,
+                                                      geometryMatches: geometryMatches)
+    }
 
     init(until deadline: DispatchTime) {
         self.deadline = deadline
+    }
+
+    func limited(to limit: DispatchTime) -> WindowLookup {
+        let short = WindowLookup(until: min(deadline, limit))
+        short.batchImplemented = batchImplemented
+        return short
     }
 
     var isCurrent: Bool { DispatchTime.now() < deadline }
@@ -249,62 +291,75 @@ struct PointerWindow {
     let pid: pid_t
     private let app: AXUIElement
     private let window: AXUIElement
-    private let geometryTarget: PendingWindowShortcut.Window?
+    private let target: PendingWindowShortcut.Window
     private let lookup: WindowLookup
 
-    init?(at point: CGPoint, target: PendingWindowShortcut.Window, excluding bundleIDs: Set<String>,
-          until deadline: DispatchTime) {
+    enum LookupError: Error { case unavailable, identityMismatch }
+
+    init(at point: CGPoint, target: PendingWindowShortcut.Window, excluding bundleIDs: Set<String>,
+          until deadline: DispatchTime) throws(LookupError) {
         guard DispatchTime.now() < deadline, target.pid > 0,
               let owner = NSRunningApplication(processIdentifier: target.pid),
-              let bundleID = owner.bundleIdentifier, !bundleIDs.contains(bundleID) else { return nil }
+              let bundleID = owner.bundleIdentifier, !bundleIDs.contains(bundleID) else { throw .unavailable }
         pid = target.pid
+        self.target = target
         app = AXUIElementCreateApplication(target.pid)
         lookup = WindowLookup(until: deadline)
         var hit: AXUIElement?
+        let geometryAlreadyMatched: Bool
         switch lookup.hit(at: point, result: &hit) {
         case .success:
-            guard let hit else { return nil }
+            guard let hit else { throw .unavailable }
             if lookup.attribute(hit, kAXRoleAttribute) as? String == kAXWindowRole {
                 window = hit
             } else {
-                guard let enclosing = lookup.elementAttribute(hit, kAXWindowAttribute) else { return nil }
+                guard let enclosing = lookup.elementAttribute(hit, kAXWindowAttribute) else { throw .unavailable }
                 window = enclosing
             }
-            geometryTarget = nil
+            geometryAlreadyMatched = false
         case .notImplemented:
             // Some apps expose their windows but do not implement lookup by pointer position.
-            guard let match = lookup.uniqueWindow(in: app, matching: target) else { return nil }
+            guard let match = lookup.uniqueWindow(in: app, matching: target) else { throw .unavailable }
             window = match
-            geometryTarget = target
+            geometryAlreadyMatched = true
         default:
-            return nil
+            throw .unavailable
         }
-        var ownerPID: pid_t = 0
-        guard lookup.isCurrent, AXUIElementGetPid(window, &ownerPID) == .success, ownerPID == target.pid else { return nil }
+        guard lookup.identifies(window, as: target, geometryMatches: { geometryAlreadyMatched || geometryMatchesTarget })
+        else { throw .identityMismatch }
     }
 
     /// Wait for the exact AX window in the frontmost app before sending a focused shortcut.
-    func focus() -> Bool {
-        if hasFocus { return true }
-        guard stillMatchesTarget, lookup.prepare(window) else { return false }
+    func focus(while isCurrent: () -> Bool, permitsInput: () -> Bool) -> Bool {
+        if hasFocus { return isCurrent() }
+        guard stillMatchesTarget, lookup.prepare(window), permitsInput() else { return false }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        guard lookup.prepare(app) else { return false }
+        guard lookup.prepare(app), permitsInput() else { return false }
         AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        guard lookup.prepare(window) else { return false }
+        guard lookup.prepare(window), permitsInput() else { return false }
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        while lookup.isCurrent {
+        while lookup.isCurrent, isCurrent() {
             if hasFocus { return true }
             lookup.waitForFocusPoll()
         }
         return false
     }
 
-    var isFocused: Bool {
-        stillMatchesTarget && hasFocus
+    var verificationFailure: GestureOutcome? {
+        guard stillMatchesTarget else { return .targetChanged }
+        return hasFocus ? nil : .focusFailed
     }
 
     var hasFocus: Bool {
-        lookup.pair(app, kAXFrontmostAttribute, kAXFocusedWindowAttribute) { frontmost, focused in
+        hasFocus(using: lookup)
+    }
+
+    func hasFocus(until deadline: DispatchTime) -> Bool {
+        hasFocus(using: lookup.limited(to: deadline))
+    }
+
+    private func hasFocus(using reader: WindowLookup) -> Bool {
+        reader.pair(app, kAXFrontmostAttribute, kAXFocusedWindowAttribute) { frontmost, focused in
             guard let frontmost = frontmost as? Bool else { return nil }
             if !frontmost { return false }
             guard CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
@@ -313,8 +368,11 @@ struct PointerWindow {
     }
 
     private var stillMatchesTarget: Bool {
-        guard let geometryTarget else { return true }
-        guard let match = lookup.uniqueWindow(in: app, matching: geometryTarget) else { return false }
+        lookup.identifies(window, as: target) { geometryMatchesTarget }
+    }
+
+    private var geometryMatchesTarget: Bool {
+        guard let match = lookup.uniqueWindow(in: app, matching: target) else { return false }
         return CFEqual(match, window)
     }
 }

@@ -1,6 +1,646 @@
 {
   "sourceLanguage" : "tr",
   "strings" : {
+    "Sırada" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Queued"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In Warteschlange"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En cola"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En attente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機中"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待发送"
+          }
+        }
+      }
+    },
+    "Gönderildi" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sent"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesendet"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enviado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoyé"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信済み"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已发送"
+          }
+        }
+      }
+    },
+    "Ayarlar önizlemesi" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings preview"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einstellungsvorschau"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vista previa de ajustes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aperçu des réglages"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定プレビュー"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置预览"
+          }
+        }
+      }
+    },
+    "Jestler kapalı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestures disabled"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesten deaktiviert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestos desactivados"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestes désactivés"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ジェスチャが無効"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手势已停用"
+          }
+        }
+      }
+    },
+    "Süre doldu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Timed out"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeitlimit erreicht"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se agotó el tiempo"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Délai dépassé"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タイムアウト"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已超时"
+          }
+        }
+      }
+    },
+    "İptal edildi" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelled"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abgebrochen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annulé"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセル済み"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已取消"
+          }
+        }
+      }
+    },
+    "Hedef değişti" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target changed"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ziel hat sich geändert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El destino cambió"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La cible a changé"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対象が変わりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标已改变"
+          }
+        }
+      }
+    },
+    "Hedef doğrulanamadı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target could not be verified"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ziel konnte nicht bestätigt werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo verificar el destino"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de vérifier la cible"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対象を確認できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认目标"
+          }
+        }
+      }
+    },
+    "Pencere odaklanamadı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window could not be focused"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fenster konnte nicht fokussiert werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo enfocar la ventana"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’activer la fenêtre"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ウインドウをアクティブにできません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法聚焦窗口"
+          }
+        }
+      }
+    },
+    "Giriş olayı oluşturulamadı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not create input event"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingabeereignis konnte nicht erstellt werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo crear el evento de entrada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer l’événement de saisie"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力イベントを作成できません"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法创建输入事件"
+          }
+        }
+      }
+    },
+    "Uygulama hariç tutuldu" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Excluded application"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgeschlossene App"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplicación excluida"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Application exclue"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対象外のアプリ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已排除的应用"
+          }
+        }
+      }
+    },
+    "Tanıma" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognition"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erkennung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconocimiento"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconnaissance"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "認識"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别"
+          }
+        }
+      }
+    },
+    "Hedef tespiti" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target capture"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zielerfassung"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura del destino"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Identification de la cible"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対象の特定"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认目标"
+          }
+        }
+      }
+    },
+    "Sıra" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Queue"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warteschlange"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cola"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File d’attente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待機"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排队"
+          }
+        }
+      }
+    },
+    "Gönderim" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dispatch"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgabe"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envío"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Envoi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送"
+          }
+        }
+      }
+    },
+    "Giriş filtresi başlatılamadı. Yeniden denenecek." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The input filter could not start. It will retry automatically."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Eingabefilter konnte nicht gestartet werden. Der Start wird automatisch erneut versucht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El filtro de entrada no se pudo iniciar. Se volverá a intentar automáticamente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le filtre d’entrée n’a pas pu démarrer. Une nouvelle tentative aura lieu automatiquement."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入力フィルタを開始できませんでした。自動的に再試行します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入过滤器未能启动，稍后会自动重试。"
+          }
+        }
+      }
+    },
     "%@ açılamadı: %@" : {
       "localizations" : {
         "de" : {
@@ -37,46 +677,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法打开%1$@：%2$@"
-          }
-        }
-      }
-    },
-    "%@ · gönderilmedi" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · nicht gesendet"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · not sent"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · no enviado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · non envoyé"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · 未送信"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ · 未发送"
           }
         }
       }
@@ -223,46 +823,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "三指/四指/五指轻点"
-          }
-        }
-      }
-    },
-    "3 parmak" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3 Finger"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3 fingers"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3 dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3 doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本指"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "三指"
           }
         }
       }
@@ -667,46 +1227,6 @@
         }
       }
     },
-    "4 parmak" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4 Finger"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4 fingers"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4 dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4 doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4本指"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四指"
-          }
-        }
-      }
-    },
     "4 parmak aşağı kaydır" : {
       "localizations" : {
         "de" : {
@@ -1063,46 +1583,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "四指轻点两下"
-          }
-        }
-      }
-    },
-    "5 parmak" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5 Finger"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5 fingers"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5 dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5 doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5本指"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "五指"
           }
         }
       }
@@ -2667,6 +3147,46 @@
         }
       }
     },
+    "Dosyada da değiştirilen alan korundu: %@. Değişikliği yeniden uygulayabilirsiniz." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Feld %@ wurde auch extern geändert. Die Dateiversion wurde beibehalten. Sie können Ihre Änderung erneut anwenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The field %@ also changed on disk. The file’s version was kept. You can apply your change again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El campo %@ también se modificó en el archivo. Se conservó la versión del archivo. Puedes volver a aplicar el cambio."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le champ %@ a également été modifié dans le fichier. Sa version a été conservée. Vous pouvez réappliquer votre modification."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルでも項目 %@ が変更されていたため、ファイルの内容を保持しました。変更は再度適用できます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "字段 %@ 也在文件中被修改。已保留文件里的版本，你可以重新应用这次修改。"
+          }
+        }
+      }
+    },
     "Config okunamadı: %@" : {
       "localizations" : {
         "de" : {
@@ -2947,42 +3467,42 @@
         }
       }
     },
-    "Dokunma sırasında. Fazlası iki parmak kaydırma sayılır." : {
+    "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Während des Tippens. Mehr Bewegung gilt als Scrollen mit zwei Fingern."
+            "value" : "So weit dürfen sich die aufliegenden Finger vor und während des Tippens bewegen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "During the tap. More than this counts as two-finger scrolling."
+            "value" : "How far the resting fingers may move before and during the tap."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Durante el toque. Si es mayor, cuenta como desplazamiento con dos dedos."
+            "value" : "Cuánto pueden moverse los dedos apoyados antes del toque y durante este."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pendant le toucher. Au-delà, le mouvement compte comme un défilement à deux doigts."
+            "value" : "Déplacement maximal des doigts posés avant et pendant le toucher."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "タップ中の移動量。これを超えると2本指スクロールとみなされます。"
+            "value" : "タップの前とタップ中に、置いた指が動いてもよい距離です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在轻点期间。超出则视为双指滚动。"
+            "value" : "轻点前和轻点过程中，允许固定手指移动的最大距离。"
           }
         }
       }
@@ -4627,46 +5147,6 @@
         }
       }
     },
-    "Kaydırma ve tıklama yakalanamıyor: Erişilebilirlik izni gerekli." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scrollen und Klicken können nicht abgefangen werden: Zugriff auf Bedienungshilfen erforderlich."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Can’t intercept scrolling and clicks: Accessibility permission required."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pueden capturar desplazamientos ni clics: se necesita permiso de accesibilidad."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible d’intercepter le défilement et les clics : l’autorisation d’accessibilité est requise."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スクロールとクリックを捕捉できません: アクセシビリティのアクセス権が必要です。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法拦截滚动和点按：需要辅助功能权限。"
-          }
-        }
-      }
-    },
     "Kenar çubuğunu aç/kapat" : {
       "localizations" : {
         "de" : {
@@ -5227,82 +5707,82 @@
         }
       }
     },
-    "Mesafeler trackpad genişliğine oranla verilir." : {
+    "Mesafeler her eksendeki trackpad boyutuna oranla verilir." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abstände sind relativ zur Trackpadbreite angegeben."
+            "value" : "Abstände sind relativ zur Breite bzw. Höhe des Trackpads angegeben."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Distances are relative to the trackpad’s width."
+            "value" : "Distances are relative to the width or height of the trackpad along each axis."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Las distancias se indican en proporción al ancho del trackpad."
+            "value" : "Las distancias son relativas al ancho o a la altura del trackpad según el eje."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les distances sont relatives à la largeur du trackpad."
+            "value" : "Les distances sont rapportées à la largeur ou à la hauteur du trackpad selon l’axe."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "距離はトラックパッドの幅に対する割合で表されます。"
+            "value" : "距離は各軸に沿ったトラックパッドの幅または高さに対する割合です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "距离以占触控板宽度的比例表示。"
+            "value" : "水平距离按触控板宽度计算，垂直距离按高度计算。"
           }
         }
       }
     },
-    "Mesafeler trackpad genişliğine oranla verilir; mm değerleri %@ içindir." : {
+    "Yatay (↔) ve dikey (↕) mesafeler ayrı gösterilir. Milimetre değerleri %@ içindir." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abstände sind relativ zur Trackpadbreite angegeben; mm-Werte gelten für %@."
+            "value" : "Horizontale (↔) und vertikale (↕) Abstände werden getrennt angezeigt. Die Millimeterangaben gelten für %@."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Distances are relative to the trackpad’s width; mm values are for %@."
+            "value" : "Horizontal (↔) and vertical (↕) distances are shown separately. Millimeters are for %@."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Las distancias se indican en proporción al ancho del trackpad; los valores en mm son para: %@."
+            "value" : "Se muestran por separado las distancias horizontales (↔) y verticales (↕). Los milímetros corresponden a %@."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Les distances sont relatives à la largeur du trackpad ; les valeurs en mm s’appliquent à : %@."
+            "value" : "Les distances horizontales (↔) et verticales (↕) sont indiquées séparément. Les valeurs en millimètres correspondent à %@."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "距離はトラックパッドの幅に対する割合で表されます。mm値は%@の場合です。"
+            "value" : "水平（↔）と垂直（↕）の距離を別々に表示します。ミリメートルの値は%@用です。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "距离以占触控板宽度的比例表示；毫米值适用于%@。"
+            "value" : "↔ 表示水平距离，↕ 表示垂直距离。毫米数按%@的尺寸计算。"
           }
         }
       }
@@ -9943,42 +10423,42 @@
         }
       }
     },
-    "İkinci parmak inmeden önce ilki en az bu kadar basılı olmalı. İki parmakla birlikte dokunmayı (sağ tık) ayırt eder." : {
+    "Diğer parmaklar dokunmadan önce sabit parmaklar en az bu süre boyunca yerinde kalmalı." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der erste Finger muss mindestens so lange aufliegen, bevor der zweite aufsetzt. Grenzt gegen gleichzeitiges Tippen mit zwei Fingern (Sekundärklick) ab."
+            "value" : "Die aufliegenden Finger müssen mindestens so lange ruhig bleiben, bevor die anderen Finger aufsetzen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The first finger must be down at least this long before the second lands. Distinguishes TipTap from a two-finger tap (secondary click)."
+            "value" : "The resting fingers must stay still for at least this long before the tapping fingers land."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El primer dedo debe estar apoyado al menos este tiempo antes de que se apoye el segundo. Así se distingue del toque simultáneo con dos dedos (clic secundario)."
+            "value" : "Los dedos apoyados deben permanecer quietos al menos este tiempo antes de que los demás toquen el trackpad."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le premier doigt doit rester posé au moins ce délai avant que le second ne se pose. Permet de distinguer un toucher simultané à deux doigts (clic secondaire)."
+            "value" : "Les doigts posés doivent rester immobiles au moins cette durée avant que les autres doigts touchent le pavé tactile."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "2本目の指が触れる前に、1本目の指がこの時間以上触れている必要があります。2本指の同時タップ(副ボタンのクリック)と区別するためです。"
+            "value" : "タップする指が触れる前に、先に置いた指をこの時間以上静止させます。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "第二个手指落下前，第一个手指须至少已按住此时长。用于区分双指同时轻点（辅助点按）。"
+            "value" : "轻点的手指落下之前，固定手指至少要保持稳定这么久。"
           }
         }
       }

@@ -49,8 +49,8 @@ struct GesturesPane: View {
             }
         }
         .formStyle(.grouped)
-        .onChange(of: state.lastRecognized) { _, entry in
-            guard let gesture = entry?.gesture else { return }
+        .onChange(of: state.lastRecognized?.id) {
+            guard let gesture = state.lastRecognized?.gesture else { return }
             // the window promises the row lights up, so a closed group has to open for it.
             if let group = GestureGroup.allCases.first(where: { $0.gestures.contains(gesture) }) {
                 expanded.insert(group)
@@ -108,7 +108,7 @@ private struct GestureRow: View {
                 }
             }
             Spacer(minLength: 12)
-            GestureActionEditor(action: state.bindings[gesture]) {
+            GestureActionEditor(gesture: gesture, action: state.bindings[gesture]) {
                 state.setAction($0, for: gesture)
             }
         }

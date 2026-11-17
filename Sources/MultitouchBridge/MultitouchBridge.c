@@ -68,42 +68,63 @@ static void loadFramework(void) {
 #define MAX_DEVICES 8
 #define MAX_TOUCHES 32
 
-// `lock` guards the handler, the device table and callback calls.
+// Protect only bookkeeping. Swift recognition and action preparation run outside this lock.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t progress = PTHREAD_COND_INITIALIZER;
+static uint64_t nextFrame, nextToRecognize;
+static unsigned inFlight;
 static MTBFrameHandler frameHandler;
+static MTBCompleteFrame completeFrame;
 static void *frameContext;
 static CFMutableArrayRef deviceList;  // holds the MTDeviceRefs
 static MTDeviceRef devices[MAX_DEVICES];
 static MTBDeviceInfo infos[MAX_DEVICES];
+static bool active[MAX_DEVICES];
 static int deviceCount;
 
 static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, double timestamp, int frame) {
     pthread_mutex_lock(&lock);
-    for (int index = 0; frameHandler && index < deviceCount; index++) {
-        // A late callback from a removed device does not belong to the current listener.
-        if (devices[index] != device) continue;
-        MTBTouch out[MAX_TOUCHES];
-        int n = count < 0 ? 0 : (count < MAX_TOUCHES ? count : MAX_TOUCHES);
-        for (int i = 0; i < n; i++) {
-            const MTTouch *t = &touches[i];
-            out[i] = (MTBTouch){
-                .identifier = t->identifier,
-                .state = t->state,
-                .x = t->normalizedPosition.position.x,
-                .y = t->normalizedPosition.position.y,
-                .vx = t->normalizedPosition.velocity.x,
-                .vy = t->normalizedPosition.velocity.y,
-                .pressure = t->pressure,
-                .majorAxis = t->majorAxis,
-                .minorAxis = t->minorAxis,
-                .angle = t->angle,
-                .total = t->total,
-                .density = t->density,
-            };
-        }
-        frameHandler(frameContext, infos[index].deviceID, out, n, timestamp, frame);
-        break;
+    int index = 0;
+    while (index < deviceCount && (devices[index] != device || !active[index])) index++;
+    if (index == deviceCount || !frameHandler) { pthread_mutex_unlock(&lock); return; }
+    uint64_t id = infos[index].deviceID, ticket = nextFrame++;
+    MTBFrameHandler handler = frameHandler;
+    MTBCompleteFrame complete = completeFrame;
+    void *context = frameContext;
+    inFlight++;
+    while (ticket != nextToRecognize) pthread_cond_wait(&progress, &lock);
+    pthread_mutex_unlock(&lock);
+
+    MTBTouch out[MAX_TOUCHES];
+    int n = !touches || count < 0 ? 0 : (count < MAX_TOUCHES ? count : MAX_TOUCHES);
+    for (int i = 0; i < n; i++) {
+        const MTTouch *t = &touches[i];
+        out[i] = (MTBTouch){
+            .identifier = t->identifier,
+            .state = t->state,
+            .x = t->normalizedPosition.position.x,
+            .y = t->normalizedPosition.position.y,
+            .vx = t->normalizedPosition.velocity.x,
+            .vy = t->normalizedPosition.velocity.y,
+            .pressure = t->pressure,
+            .majorAxis = t->majorAxis,
+            .minorAxis = t->minorAxis,
+            .angle = t->angle,
+            .total = t->total,
+            .density = t->density,
+        };
     }
+    void *item = handler(context, id, out, n, timestamp, frame);
+    pthread_mutex_lock(&lock);
+    nextToRecognize++;
+    if (!item) inFlight--;
+    pthread_cond_broadcast(&progress);
+    pthread_mutex_unlock(&lock);
+    if (!item) return;
+    complete(item);
+
+    pthread_mutex_lock(&lock);
+    if (--inFlight == 0) pthread_cond_broadcast(&progress);
     pthread_mutex_unlock(&lock);
 }
 
@@ -120,12 +141,13 @@ void MTBStop(void) {
     pthread_mutex_lock(&lock);
     CFMutableArrayRef list = deviceList;
     MTDeviceRef stopping[MAX_DEVICES];
-    int n = deviceCount;
-    for (int i = 0; i < n; i++) stopping[i] = devices[i];
+    int n = 0;
+    for (int i = 0; i < deviceCount; i++) if (active[i]) stopping[n++] = devices[i];
     deviceList = NULL;
     deviceCount = 0;
     frameHandler = NULL;
     frameContext = NULL;
+    while (inFlight) pthread_cond_wait(&progress, &lock);
     pthread_mutex_unlock(&lock);
 
     for (int i = 0; i < n; i++) {
@@ -135,9 +157,36 @@ void MTBStop(void) {
     if (list) CFRelease(list);
 }
 
-int MTBStart(MTBFrameHandler handler, void *context) {
+// All start/stop/retry operations are owned by the main thread.
+void MTBRetryFailedDevices(void) {
+    for (int i = 0; i < deviceCount; i++) {
+        pthread_mutex_lock(&lock);
+        bool start = !active[i];
+        active[i] = true; // accept the first frame, even if it arrives inside MT.start
+        pthread_mutex_unlock(&lock);
+        if (!start) continue;
+        MTDeviceRef d = devices[i];
+        MT.registerCallback(d, contactCallback);
+        if (MT.start(d, 0) == 0) continue;
+        pthread_mutex_lock(&lock);
+        active[i] = false;
+        pthread_mutex_unlock(&lock);
+        MT.unregisterCallback(d, contactCallback);
+    }
+}
+
+int MTBFailedDeviceCount(void) {
+    pthread_mutex_lock(&lock);
+    int count = 0;
+    for (int i = 0; i < deviceCount; i++) if (!active[i]) count++;
+    pthread_mutex_unlock(&lock);
+    return count;
+}
+
+int MTBStart(MTBFrameHandler handler, MTBCompleteFrame complete, void *context) {
     if (!MTBIsAvailable()) return 0;
     MTBStop();
+    if (!handler || !complete) return 0;
 
     CFMutableArrayRef list = MT.createList();
     if (!list) return 0;
@@ -149,7 +198,7 @@ int MTBStart(MTBFrameHandler handler, void *context) {
     for (int i = 0; i < total && n < MAX_DEVICES; i++) {
         MTDeviceRef d = (MTDeviceRef)CFArrayGetValueAtIndex(list, i);
         MTBDeviceInfo info = {0};
-        if (MT.getDeviceID) MT.getDeviceID(d, &info.deviceID);
+        if (!MT.getDeviceID || MT.getDeviceID(d, &info.deviceID) != 0) info.deviceID = 0;
         if (MT.getFamilyID) MT.getFamilyID(d, &info.familyID);
         // a magic mouse is a multitouch device too; fingers resting on it shouldn't count as trackpad gestures.
         if (info.familyID == 112 || info.familyID == 113) continue;
@@ -157,24 +206,42 @@ int MTBStart(MTBFrameHandler handler, void *context) {
         if (MT.getSurfaceDimensions) MT.getSurfaceDimensions(d, &info.surfaceWidth, &info.surfaceHeight);
         devices[n] = d;
         infos[n] = info;
+        active[n] = false;
         n++;
+    }
+    // Never merge recognizers for devices with missing or duplicate IDs. Reserve
+    // all genuine IDs first; ambiguous IDs must not claim clicks from either device.
+    bool synthetic[MAX_DEVICES] = {false};
+    for (int i = 0; i < n; i++) {
+        synthetic[i] = !infos[i].deviceID;
+        for (int j = 0; j < n; j++) {
+            if (i != j && infos[i].deviceID == infos[j].deviceID) synthetic[i] = true;
+        }
+    }
+    uint64_t fallback = UINT64_MAX;
+    for (int i = 0; i < n; i++) if (synthetic[i]) {
+        for (int j = 0; j < n; j++) {
+            if (fallback == infos[j].deviceID) { fallback--; j = -1; }
+        }
+        infos[i].deviceID = fallback--;
     }
     deviceCount = n;
     frameHandler = handler;
+    completeFrame = complete;
     frameContext = context;
     pthread_mutex_unlock(&lock);
 
-    for (int i = 0; i < n; i++) {
-        MT.registerCallback(devices[i], contactCallback);
-        MT.start(devices[i], 0);
-    }
-    return n;
+    MTBRetryFailedDevices();
+    return n - MTBFailedDeviceCount();
 }
 
 int MTBGetDevices(MTBDeviceInfo *out, int capacity) {
     pthread_mutex_lock(&lock);
-    int n = deviceCount;
-    for (int i = 0; i < n && i < capacity; i++) out[i] = infos[i];
+    int n = 0;
+    for (int i = 0; i < deviceCount; i++) if (active[i]) {
+        if (n < capacity && out) out[n] = infos[i];
+        n++;
+    }
     pthread_mutex_unlock(&lock);
     return n;
 }
@@ -201,17 +268,18 @@ void MTBObserveDeviceChanges(MTBDevicesChangedHandler handler, void *context) {
         changedHandler = handler;
         changedContext = context;
         IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
+        if (!port) return;
         IONotificationPortSetDispatchQueue(port, dispatch_get_main_queue());
 
-        io_iterator_t added, removed;
+        io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL;
         // refcon is NULL on the first drain: no handler call for devices already present.
         IOServiceAddMatchingNotification(port, kIOFirstMatchNotification,
                                          IOServiceMatching("AppleMultitouchDevice"),
                                          serviceCallback, (void *)1, &added);
-        serviceCallback(NULL, added);
+        if (added) serviceCallback(NULL, added);
         IOServiceAddMatchingNotification(port, kIOTerminatedNotification,
                                          IOServiceMatching("AppleMultitouchDevice"),
                                          serviceCallback, (void *)1, &removed);
-        serviceCallback(NULL, removed);
+        if (removed) serviceCallback(NULL, removed);
     });
 }

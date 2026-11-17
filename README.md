@@ -24,7 +24,13 @@ The first launch creates these gesture bindings if the configuration file is mis
 | ⌥⇧Space | Open or activate ChatGPT |
 | ⌃⇧Space | Open or activate Terminal |
 
-The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each window-focused shortcut keeps its own 500 ms deadline through queueing, window matching and the final focus check.
+For TipTap, the resting fingers must settle before the tapping finger lands. After scrolling, you can pause with both fingers still down and resume left or right TipTaps. A tap between the resting fingers cancels that attempt and leaves you free to tap again. Lifting all fingers after that rejected attempt skips the three-finger Command-click.
+
+The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each gesture action has its own 500 ms deadline, including time spent in the queue.
+
+When Accessibility returns a window, BetterGestures checks its owner and window number against the original pointer target. It looks up the optional system function `_AXUIElementGetWindow` at runtime. If the function is unavailable or cannot supply a window number, the public AX and WindowServer geometry checks establish the match. A different window from the same application cancels the shortcut.
+
+Immediately before posting a shortcut's main key, BetterGestures checks the live recipient. Window-focused shortcuts also check focus and the pointer hit at the original point. If BetterGestures has already pressed a modifier, it gives this last check up to 35 ms within the original deadline, then releases any modifiers it owns.
 
 Command-click presses Command 80 ms before sending the mouse click and releases it immediately afterward. This timing lets a three-finger tap open a Bilibili recommendation in a new Safari tab while the original video keeps playing. If Command is already held, the gesture sends the click immediately and leaves the key held.
 
@@ -50,7 +56,11 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 17, 2026 update installed **1.1.8 (build 13)** from local tag `personal/v1.1.8-build.13` after a physical three-finger tap on a Bilibili recommendation in Safari opened one new tab and kept the original video playing. Its rollback copy was **1.1.7 (build 12)**. Build 10 is also archived under `rollbacks.noindex/bettergestures-personal-1.1.5-build-10-ad7e0e3.zip` with an adjacent SHA-256 file. Later updates can replace the rollback slot. To check which build is available before rolling back, run:
+The November 17, 2026 update installed **1.1.11 (build 16)**, tagged `personal/v1.1.11-build.16`. Its rollback copy is **1.1.10 (build 15)**. The installed and staged apps matched, the build 15 executable matched its pre-update checksum, and the personal JSON config kept its original checksum.
+
+Build 16 passed 181 Swift tests, the C touch-bridge tests, and the isolated packaging, rollback and release-recovery tests. On macOS 27.3, a temporary AppKit window received one ⌘W, one ⌘T and one paired Command-click from the installed process when the three default gestures were performed on the built-in trackpad. The fixture consumed these inputs in its own window. The Safari/Bilibili playback check was last performed with build 13 (`personal/v1.1.8-build.13`).
+
+Build 10 is also archived under `rollbacks.noindex/bettergestures-personal-1.1.5-build-10-ad7e0e3.zip` with an adjacent SHA-256 file. Later updates can replace the rollback slot. To check which build is available before rolling back, run:
 
 ```sh
 plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
@@ -83,6 +93,8 @@ The last personally tested version before the icon update, **1.1.1 (3)**, is arc
 | `make clean` | Delete the project's `.build/`, `build/` and `build.noindex/` directories. The installed app and local ZIP archives are retained. |
 | `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
+A successful release puts the signed app, matching ZIP and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The versioned ZIP in `build.noindex/` links to that release. A retry checks the executable and build inputs before restoring the link. Changed contents require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
+
 ## Gestures
 
 | Config key | Gesture |
@@ -100,20 +112,22 @@ Unmapped gestures add no delay: a single tap waits for a possible second tap onl
 
 Only contacts in the `making`/`touching` phase count as fingers; hovering fingers and palm edges do not. Each trackpad is tracked separately. A Magic Mouse is ignored.
 
+A hold requires the fingers to remain inside the movement tolerance throughout the hold. A two-finger TipTap requires a frame where both tapping fingers are down. Physical clicks are attributed to their trackpad using the event's sending HID service; a mouse or an unidentified press passes through.
+
 ## Settings window
 
 Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
-- **Live** shows finger positions and recent gestures. A rejected gesture includes the recognition reason. A recognized gesture with a mapped shortcut shows the keys and “not sent” if delivery was skipped, including during Settings preview. An arrow beside the keys means BetterGestures posted the shortcut.
+- **Live** shows finger positions and orders gestures by recognition time. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General**: menu bar visibility, permission, scroll blocking, launch at login, devices, config file, debug logging.
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
-While Settings is in front, recognized trackpad gestures highlight their rows. Leaving the preview discards pending taps and waits for fingers still touching the trackpad to lift. The two global keyboard shortcuts remain active.
+While Settings is in front, recognized trackpad gestures highlight their rows. Leaving preview discards pending taps and waits for fingers still touching the trackpad to lift. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts and any lifted tap still waiting for a possible double tap. The two global application hotkeys remain active.
 
-**Block scrolling with 3 or more fingers** (on by default): with the system's three-finger gestures turned off, macOS turns three fingers into a scroll. This option swallows every scroll event of a touch that had three or more fingers on the trackpad, including the scroll that starts while fingers lift and the momentum. Two-finger scrolling and mouse wheels are not affected.
+**Block scrolling with 3 or more fingers** is on by default. With the system's three-finger gestures turned off, macOS can turn three fingers into a scroll. BetterGestures remembers when a touch reaches three fingers and suppresses its scroll, even if the first event arrives as the fingers lift. It also suppresses the associated momentum. A new two-finger touch and ordinary mouse-wheel steps pass through. Continuous scrolling passes through while two trackpads have fingers down, or when the event identifies another trackpad as its source.
 
 ## Config
 
@@ -132,7 +146,9 @@ Gesture bindings, recognition thresholds, and excluded application bundle IDs li
 
 Modifiers: `cmd`, `shift`, `alt`/`opt`, `ctrl`, `fn`. Keys are physical ANSI positions (for example `]` is the key where `]` is on a US keyboard); `keycode:30` gives a raw key code. On non-US layouts prefer layout-independent keys such as `tab`, arrows and letters. Arrow and function keys are sent with the same `fn` flag a real keyboard sets, so system shortcuts like `ctrl+right` (move one Space) match.
 
-The optional `tuning` section overrides thresholds; missing fields keep their defaults. Distances are normalized (trackpad width = 1), times are in seconds.
+When saving from Settings, BetterGestures reads the current file and merges edits to different fields. If an external editor changed the same field, Settings keeps the value on disk and identifies the conflict. You can then reapply the change. Recording a shortcut transfers keyboard capture to that field; leaving the window ends recording.
+
+The optional `tuning` section overrides thresholds; missing fields keep their defaults. Times are in seconds. Horizontal distances are fractions of the trackpad width, and vertical distances are fractions of its height. Tuning shows both physical distances for the selected reference device. Invalid thresholds produce a configuration error that identifies the field.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -141,8 +157,8 @@ The optional `tuning` section overrides thresholds; missing fields keep their de
 | `doubleTapWindow` | 0.25 | Double tap: maximum gap between the two taps |
 | `holdDuration` | 0.5 | Hold: time to stay still |
 | `holdMaxMovement` | 0.03 | Hold: maximum movement of any finger |
-| `tipTapAnchorMinHold` | 0.15 | TipTap: the resting finger must be down this long before the tap (tells it apart from a two-finger tap) |
-| `tipTapAnchorMaxMovement` | 0.02 | TipTap: maximum movement of the resting finger |
+| `tipTapAnchorMinHold` | 0.15 | Time the resting fingers must stay within the movement tolerance before a TipTap |
+| `tipTapAnchorMaxMovement` | 0.02 | Movement tolerance for each resting finger before and during a TipTap |
 | `tipTapMaxDuration` | 0.30 | TipTap: maximum time the tapping finger stays down |
 | `tipTapMaxMovement` | 0.03 | TipTap: maximum movement of the tapping finger |
 | `tipTapPairWindow` | 0.08 | Two-finger TipTap: the second tapping finger must land within this time |

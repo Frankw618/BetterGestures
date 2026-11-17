@@ -5,8 +5,6 @@ INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
-STRINGS_DIR := .build/stringsdata
-
 .PHONY: app install install-built rollback run settings debug logs test test-packaging clean stop strings release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
@@ -42,6 +40,9 @@ logs:
 
 test:
 	swift test
+	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
+	    xcrun clang -fblocks -I Sources/MultitouchBridge/include Tests/MultitouchBridge/bridge-tests.c \
+	        -framework CoreFoundation -framework IOKit -o "$$fixture/bridge-tests"; "$$fixture/bridge-tests"
 
 test-packaging:
 	zsh Tests/Packaging/package-update-tests.zsh
@@ -53,9 +54,12 @@ release:
 # add ui strings from the code to Support/Localizable.xcstrings (new keys in, stale ones marked).
 # translate them in xcode or by editing the json.
 strings:
-	rm -rf $(STRINGS_DIR)
-	swift build --product $(APP_NAME) -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc $(STRINGS_DIR)
-	xcrun xcstringstool sync Support/Localizable.xcstrings --stringsdata $(STRINGS_DIR)/*.stringsdata
+	@set -e; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
+	    mkdir "$$work/strings"; \
+	    swift build --build-system native --scratch-path "$$work/build" --product "$(APP_NAME)" \
+	        -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$$work/strings"; \
+	    set -- "$$work"/strings/*.stringsdata; test -f "$$1"; \
+	    xcrun xcstringstool sync Support/Localizable.xcstrings --stringsdata "$$@"
 
 stop:
 	xcrun swift Support/publish-app.swift --quit "$(INSTALLED_APP)"

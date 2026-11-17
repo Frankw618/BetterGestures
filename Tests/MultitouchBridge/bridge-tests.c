@@ -1,0 +1,78 @@
+// Exercise the production callback and device lifecycle with inert MT devices.
+#include "../../Sources/MultitouchBridge/MultitouchBridge.c"
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+
+static int handles[4], starts[4], stops[4];
+static int deviceIndex(MTDeviceRef d) { return (int)((int *)d - handles); }
+static CFMutableArrayRef listDevices(void) {
+    CFMutableArrayRef list = CFArrayCreateMutable(NULL, 4, NULL);
+    for (int i = 0; i < 4; i++) CFArrayAppendValue(list, handles + i);
+    return list;
+}
+static int getID(MTDeviceRef d, uint64_t *id) {
+    int i = deviceIndex(d);
+    *id = i == 1 ? 12 : 99;
+    return i == 2 ? -1 : 0; // #0/#3 duplicate; #2 unknown; #1 is reliable
+}
+static void reg(MTDeviceRef d, MTContactCallback callback) {}
+static int fakeStart(MTDeviceRef d, int mode) {
+    int i = deviceIndex(d);
+    return ++starts[i] == 1 && i == 1 ? -1 : 0;
+}
+static int fakeStop(MTDeviceRef d) { stops[deviceIndex(d)]++; return 0; }
+static dispatch_semaphore_t preparingAction, otherDeviceProcessed, releaseAction, drainFinished;
+static atomic_int decisions;
+static void *recognize(void *ctx, uint64_t id, const MTBTouch *touches, int count, double time, int frame) {
+    assert(ctx == handles);
+    atomic_fetch_add(&decisions, 1);
+    if (frame == 1) return handles;
+    assert(frame == 2);
+    dispatch_semaphore_signal(otherDeviceProcessed);
+    return NULL;
+}
+static void captureAction(void *work) {
+    assert(work == handles);
+    // Access to the device table and other touch frames remains available during a capture.
+    assert(MTBGetDevices(NULL, 0) == 4);
+    dispatch_semaphore_signal(preparingAction);
+    assert(dispatch_semaphore_wait(releaseAction, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) == 0);
+}
+static void waitFor(dispatch_semaphore_t sem) {
+    assert(dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) == 0);
+}
+int main(void) {
+    loadFramework();
+    MT = (typeof(MT)){.loaded = true, .createList = listDevices, .registerCallback = reg,
+                      .unregisterCallback = reg, .start = fakeStart, .stop = fakeStop, .getDeviceID = getID};
+    assert(MTBStart(recognize, captureAction, handles) == 3);
+    assert(MTBFailedDeviceCount() == 1);
+    MTBDeviceInfo advertised[4];
+    assert(MTBGetDevices(advertised, 4) == 3);
+    MTBRetryFailedDevices();
+    assert(starts[0] == 1 && starts[1] == 2 && stops[0] == 0);
+    assert(MTBGetDevices(advertised, 4) == 4 && MTBFailedDeviceCount() == 0);
+    assert(advertised[1].deviceID == 12);
+    for (int i = 0; i < 4; i++) {
+        assert(advertised[i].deviceID != 0 && advertised[i].deviceID != 99);
+        for (int j = 0; j < i; j++) assert(advertised[i].deviceID != advertised[j].deviceID);
+    }
+    preparingAction = dispatch_semaphore_create(0);
+    otherDeviceProcessed = dispatch_semaphore_create(0);
+    releaseAction = dispatch_semaphore_create(0);
+    drainFinished = dispatch_semaphore_create(0);
+    dispatch_queue_t workers = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    dispatch_async(workers, ^{ contactCallback(handles, NULL, 0, 0, 1); });
+    waitFor(preparingAction);
+    dispatch_async(workers, ^{ contactCallback(handles + 1, NULL, 0, 0.01, 2); });
+    waitFor(otherDeviceProcessed);
+    dispatch_async(workers, ^{ MTBStop(); dispatch_semaphore_signal(drainFinished); });
+    assert(dispatch_semaphore_wait(drainFinished, dispatch_time(DISPATCH_TIME_NOW, 10*NSEC_PER_MSEC)) != 0);
+    dispatch_semaphore_signal(releaseAction);
+    waitFor(drainFinished);
+    contactCallback(handles, NULL, 0, 0.02, 3);
+    assert(atomic_load(&decisions) == 2 && MTBGetDevices(NULL, 0) == 0);
+    for (int i = 0; i < 4; i++) assert(stops[i] == 1);
+    puts("Hardware bridge: isolated device retry, unique IDs, ordered recognition, concurrent capture and drain passed");
+}

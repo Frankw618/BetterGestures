@@ -20,14 +20,24 @@ private func run(_ command: String, _ arguments: [String], quiet: Bool = false) 
     return process.terminationStatus
 }
 
-private func verify(_ bundle: URL) throws {
+private func requireIdentity(_ bundle: URL) throws {
+    let kind = try bundle.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    guard kind.isDirectory == true, kind.isSymbolicLink != true else {
+        throw PublishError("Unrecognized item at \(bundle.path)")
+    }
     let infoData = try Data(contentsOf: bundle.appendingPathComponent("Contents/Info.plist"))
     let info = try PropertyListSerialization.propertyList(from: infoData, format: nil) as? [String: Any]
     guard info?["CFBundleIdentifier"] as? String == "dev.ozberk.BetterGestures",
           info?["CFBundlePackageType"] as? String == "APPL",
-          info?["CFBundleExecutable"] as? String == "BetterGestures",
-          files.isExecutableFile(atPath: bundle.appendingPathComponent("Contents/MacOS/BetterGestures").path)
+          info?["CFBundleExecutable"] as? String == "BetterGestures"
     else { throw PublishError("Expected a BetterGestures application bundle at \(bundle.path)") }
+}
+
+private func verify(_ bundle: URL) throws {
+    try requireIdentity(bundle)
+    guard files.isExecutableFile(atPath: bundle.appendingPathComponent("Contents/MacOS/BetterGestures").path) else {
+        throw PublishError("Missing executable at \(bundle.path)")
+    }
     guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle.path]) == 0 else {
         throw PublishError("Signature verification failed for \(bundle.path)")
     }
@@ -71,6 +81,11 @@ private struct Publisher {
     var staged: URL { transaction.appendingPathComponent("BetterGestures.app") }
     var journal: URL { transaction.appendingPathComponent("previous-inode") }
 
+    private func requireAvailableRollbackSlot() throws {
+        if files.fileExists(atPath: previous.path) { try requireIdentity(previous) }
+        try requireStopped(previous)
+    }
+
     // Before the swap, staged is the new app. Afterwards it holds the old target's inode.
     // This distinction also recovers a process interrupted between publishing and saving the backup.
     func finishTransaction() throws {
@@ -78,7 +93,7 @@ private struct Publisher {
         if files.fileExists(atPath: journal.path), files.fileExists(atPath: staged.path) {
             let oldNumber = try String(contentsOf: journal, encoding: .utf8)
             if try fileNumber(staged) == oldNumber {
-                try requireStopped(previous)
+                try requireAvailableRollbackSlot()
                 try moveOrExchange(staged, previous)
             }
         }
@@ -93,6 +108,7 @@ private struct Publisher {
             }
             try verify(staged)
             if files.fileExists(atPath: target.path) {
+                try requireIdentity(target)
                 let healthy = (try? verify(target)) != nil
                 // A retry of an identical build must preserve the last distinct rollback copy.
                 if healthy, try run("/usr/bin/diff", ["-qr", staged.path, target.path], quiet: true) == 0 {
@@ -103,7 +119,7 @@ private struct Publisher {
                 // A damaged installation can be repaired from a known-good archive. Keep
                 // its existing rollback instead of rotating the damaged bundle into that slot.
                 if healthy {
-                    try requireStopped(previous)
+                    try requireAvailableRollbackSlot()
                     try fileNumber(target).write(to: journal, atomically: true, encoding: .utf8)
                 }
             }

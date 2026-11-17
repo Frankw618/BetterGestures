@@ -1,4 +1,5 @@
 import Dispatch
+import CoreGraphics
 import GestureCore
 import Testing
 import os
@@ -13,23 +14,132 @@ struct TouchPipelineModeTests {
         return TouchFrame(timestamp: time, deviceID: device, touches: touches)
     }
 
+    enum QueuedChange: CaseIterable {
+        case none, disableAndEnable, enterAndLeavePreview, enterAndLeaveExcludedApp, removeAndRestoreBinding
+        case changeForeground, changeForegroundAndReturn, revokeAndRestorePermission, resetDevices
+        case freshForegroundDiffers, freshPermissionDenied, freshForegroundExcluded, deadlineExpired
+    }
+
+    @Test(arguments: QueuedChange.allCases)
+    func ordinaryShortcutChecksItsOriginalContextOnTheSendingQueue(change: QueuedChange) throws {
+        let chord = try KeyShortcut(parsing: "cmd+w")
+        let finished = DispatchSemaphore(value: 0)
+        let keys = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let outcomes = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
+        let livePID: pid_t = change == .freshForegroundDiffers ? 20 : 10
+        let pipeline = TouchPipeline { _, context, deadline in
+            {
+                ShortcutSender.postPlainShortcut(chord, context: context, until: deadline,
+                    trusted: { change != .freshPermissionDenied }, foreground: {
+                        (livePID, change == .freshForegroundExcluded ? "excluded" : "allowed")
+                    }, postEvent: { event in
+                        let type = event.type
+                        keys.withLock { $0.append(type) }
+                    })
+            }
+        }
+        pipeline.setEventHandler { event in
+            if event.outcome != .pending {
+                outcomes.withLock { $0.append(event.outcome) }
+                finished.signal()
+            }
+        }
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: .shortcut(chord)],
+                                              excludedBundleIDs: ["excluded"], frontmostPID: 10)
+        pipeline.apply(settings)
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        let capture = try #require(pipeline.prepare(frame(1.05, device: 1, fingers: 0)))
+        let original = settings
+        switch change {
+        case .disableAndEnable: settings.enabled = false
+        case .enterAndLeavePreview: settings.previewing = true
+        case .enterAndLeaveExcludedApp:
+            settings.frontmostPID = 20
+            settings.enabled = false
+        case .changeForeground, .changeForegroundAndReturn:
+            pipeline.updateFrontmostPID(20)
+            if change == .changeForeground { settings.frontmostPID = 20 }
+        case .revokeAndRestorePermission: settings.accessibilityTrusted = false
+        case .removeAndRestoreBinding: settings.bindings.removeAll()
+        case .resetDevices: pipeline.reset()
+        default: break
+        }
+        pipeline.apply(settings)
+        if change != .changeForeground { pipeline.apply(original) }
+        if change != .deadlineExpired { capture() }
+        try #require(finished.wait(timeout: .now() + 4) == .success)
+        if change == .deadlineExpired { capture() }
+        let expected: GestureOutcome
+        switch change {
+        case .none: expected = .sent
+        case .freshPermissionDenied: expected = .permissionDenied
+        case .freshForegroundDiffers: expected = .targetChanged
+        case .freshForegroundExcluded: expected = .excludedApplication
+        case .deadlineExpired: expected = .timedOut
+        default: expected = .cancelled
+        }
+        #expect(outcomes.withLock { $0 } == [expected])
+        #expect(keys.withLock { $0.contains(.keyDown) } == (change == .none))
+    }
+
+    @Test func focusMayActivateOriginalBackgroundWindowButCannotOutlivePreviewOrExclusion() throws {
+        let saved = OSAllocatedUnfairLock<ActionContext?>(initialState: nil)
+        let pipeline = TouchPipeline { _, context, _ in
+            saved.withLock { $0 = context }
+            return { .sent }
+        }
+        var settings = TouchPipeline.Settings(enabled: true,
+                                              bindings: [.threeFingerTap: try .init(parsing: "focus+cmd+w")],
+                                              excludedBundleIDs: ["excluded"], frontmostPID: 10)
+        pipeline.apply(settings)
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        pipeline.handle(frame(1.05, device: 1, fingers: 0))
+        let context = try #require(saved.withLock { $0 })
+        settings.frontmostPID = 20
+        pipeline.apply(settings)
+        #expect(context.denial(trusted: { true }, foreground: { (20, "original.target") }) == nil)
+        #expect(context.denial(trusted: { true }, foreground: { (30, "excluded") }) == .excludedApplication)
+        #expect(context.denial(trusted: { true }, foreground: {
+            settings.previewing = true
+            pipeline.apply(settings)
+            return (20, "original.target")
+        }) == .cancelled)
+        settings.previewing = false
+        pipeline.apply(settings)
+        #expect(!context.isCurrent())
+    }
+
     @Test(arguments: [false, true])
     func liveWaitsForTheShortcutSenderToReportItsResult(sent: Bool) throws {
         let shortcut = GestureAction.shortcut(try KeyShortcut(parsing: "cmd+t"))
-        let pending = OSAllocatedUnfairLock<(@Sendable (Bool) -> Void)?>(initialState: nil)
-        let reported = OSAllocatedUnfairLock(initialState: [Bool]())
-        let pipeline = TouchPipeline { action, _, completion in
+        let release = DispatchSemaphore(value: 0)
+        let observed = DispatchSemaphore(value: 0)
+        let reported = OSAllocatedUnfairLock(initialState: [TouchPipeline.Event]())
+        let pipeline = TouchPipeline { action, _, _ in
             #expect(action == shortcut)
-            pending.withLock { $0 = completion }
+            return {
+                _ = release.wait(timeout: .now() + 3)
+                return sent ? .sent : .targetChanged
+            }
         }
-        pipeline.setEventHandler { event in reported.withLock { $0.append(event.sent) } }
+        pipeline.setEventHandler { event in
+            reported.withLock { $0.append(event) }
+            observed.signal()
+        }
         pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: shortcut]))
         pipeline.handle(frame(10, device: 1, fingers: 3))
         pipeline.handle(frame(10.05, device: 1, fingers: 0))
-        #expect(reported.withLock { $0 }.isEmpty)
-        let finish = try #require(pending.withLock { $0 })
-        finish(sent)
-        #expect(reported.withLock { $0 } == [sent])
+        try #require(observed.wait(timeout: .now() + 3) == .success)
+        #expect(reported.withLock { $0.map(\.outcome) } == [.pending])
+        release.signal()
+        try #require(observed.wait(timeout: .now() + 3) == .success)
+        let events = reported.withLock { $0 }
+        try #require(events.count == 2)
+        #expect(events.map(\.outcome) == [.pending, sent ? .sent : .targetChanged])
+        #expect(events[1].id == events[0].id)
+        #expect(events[1].date == events[0].date)
+        #expect(events[1].action == shortcut)
+        #expect(events[1].timing.capture != nil && events[1].timing.queue != nil && events[1].timing.dispatch != nil)
     }
 
     @Test func leavingPreviewDiscardsAnAlreadyLiftedTapBeforeTheTimerFires() {
@@ -57,6 +167,66 @@ struct TouchPipelineModeTests {
         #expect(decisions.withLock { $0 } == [.fourFingerTap])
     }
 
+    @Test func slowCaptureAllowsOtherFramesAndKeepsRecognitionOrderAndOriginalTargets() throws {
+        let slowStarted = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let originalTargets = OSAllocatedUnfairLock(initialState: [String]())
+        let pointer = OSAllocatedUnfairLock(initialState: "first")
+        let finished = DispatchSemaphore(value: 0)
+        let first: GestureAction = try .init(parsing: "focus+cmd+w")
+        let second: GestureAction = try .init(parsing: "focus+cmd+t")
+        let pipeline = TouchPipeline(actionLifetime: .seconds(5)) { action, _, _ in
+            let captured = pointer.withLock { $0 }
+            if action == first {
+                slowStarted.signal()
+                _ = resume.wait(timeout: .now() + 5)
+            }
+            return {
+                originalTargets.withLock { $0.append(captured) }
+                return .sent
+            }
+        }
+        pipeline.setEventHandler { event in if event.outcome == .sent { finished.signal() } }
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: first, .fourFingerTap: second]))
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        let firstCapture = try #require(pipeline.prepare(frame(1.05, device: 1, fingers: 0)))
+        DispatchQueue.global().async(execute: firstCapture)
+        try #require(slowStarted.wait(timeout: .now() + 2) == .success)
+
+        pointer.withLock { $0 = "second" }
+        pipeline.handle(frame(2, device: 2, fingers: 4))
+        pipeline.handle(frame(2.05, device: 2, fingers: 0))
+        #expect(pipeline.latestFrames()[2]?.timestamp == 2.05)
+        #expect(originalTargets.withLock { $0.isEmpty })
+        pointer.withLock { $0 = "replacement" }
+        resume.signal()
+        for _ in 0..<2 { try #require(finished.wait(timeout: .now() + 2) == .success) }
+        #expect(originalTargets.withLock { $0 } == ["first", "second"])
+    }
+
+    @Test func noMappingPreviewAndDisabledHaveDistinctTerminalEvents() throws {
+        let results = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
+        let received = DispatchSemaphore(value: 0)
+        let pipeline = TouchPipeline { _, _, _ in
+            Issue.record("These decisions should never capture a target")
+            return { .sent }
+        }
+        pipeline.setEventHandler { event in
+            results.withLock { $0.append(event.outcome) }
+            received.signal()
+        }
+        let modes = [TouchPipeline.Settings(enabled: true), .init(enabled: true, previewing: true),
+                     .init(enabled: false), .init(enabled: false, frontmostExcluded: true)]
+        for settings in modes {
+            pipeline.apply(settings)
+            pipeline.handle(frame(1, device: 1, fingers: 3))
+            pipeline.handle(frame(1.05, device: 1, fingers: 0))
+            try #require(received.wait(timeout: .now() + 2) == .success)
+        }
+        #expect(results.withLock { $0 } == [.unmapped, .preview, .disabled, .excludedApplication])
+    }
+
     @Test func shorteningTheDoubleTapWindowReschedulesALiftedTapWithoutAnotherFrame() {
         let pipeline = TouchPipeline()
         let released = DispatchSemaphore(value: 0)
@@ -75,11 +245,43 @@ struct TouchPipelineModeTests {
         #expect(released.wait(timeout: .now() + 2) == .success)
     }
 
-    @Test func fingersHeldAcrossPreviewExitMustLiftBeforeTheyCanTriggerAgain() {
+    @Test(arguments: [false, true])
+    func liftedTapAwaitingDoubleDoesNotSurviveForegroundOrPermissionChange(changePermission: Bool) throws {
+        let pipeline = TouchPipeline { _, _, _ in
+            Issue.record("A completed tap migrated to a new delivery context")
+            return { .sent }
+        }
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [
+            .threeFingerTap: .commandClick, .threeFingerDoubleTap: .commandClick
+        ], frontmostPID: 10)
+        settings.tuning.doubleTapWindow = 5
+        pipeline.apply(settings)
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        pipeline.handle(frame(1.05, device: 1, fingers: 0))
+        #expect(pipeline.latestEventID() == 0)
+        if changePermission {
+            settings.accessibilityTrusted = false
+            pipeline.apply(settings)
+            settings.accessibilityTrusted = true
+            pipeline.apply(settings)
+        } else {
+            pipeline.updateFrontmostPID(20)
+            pipeline.updateFrontmostPID(10)
+        }
+        pipeline.handle(frame(9, device: 1, fingers: 4))
+        pipeline.handle(frame(9.05, device: 1, fingers: 0))
+        #expect(pipeline.latestEventID() == 1) // only the unrelated, unmapped four-finger tap
+    }
+
+    @Test func fingersHeldAcrossPreviewExitMustLiftBeforeTheyCanTriggerAgain() throws {
         let pipeline = TouchPipeline()
         let decisions = OSAllocatedUnfairLock(initialState: [GestureCore.Gesture]())
+        let reported = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
-            if event.recognized { decisions.withLock { $0.append(event.gesture) } }
+            if event.recognized {
+                decisions.withLock { $0.append(event.gesture) }
+                reported.signal()
+            }
         }
         pipeline.apply(.init(enabled: true, previewing: true))
         pipeline.handle(frame(10, device: 1, fingers: 3))
@@ -88,10 +290,12 @@ struct TouchPipelineModeTests {
         pipeline.handle(frame(20, device: 2, fingers: 3))
         pipeline.handle(frame(20.04, device: 2, fingers: 0))
         pipeline.handle(frame(10.05, device: 1, fingers: 0))
+        try #require(reported.wait(timeout: .now() + 3) == .success)
         #expect(decisions.withLock { $0 } == [.threeFingerTap])
 
         pipeline.handle(frame(11, device: 1, fingers: 3))
         pipeline.handle(frame(11.05, device: 1, fingers: 0))
+        try #require(reported.wait(timeout: .now() + 3) == .success)
         #expect(decisions.withLock { $0 } == [.threeFingerTap, .threeFingerTap])
     }
 }

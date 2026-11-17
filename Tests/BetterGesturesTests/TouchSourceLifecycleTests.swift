@@ -1,4 +1,6 @@
 import GestureCore
+import Dispatch
+import os
 import Testing
 @testable import BetterGestures
 
@@ -13,7 +15,7 @@ struct TouchSourceLifecycleTests {
             })
         }
 
-        let source = TouchSource(handler: pipeline.handle, reset: pipeline.reset, startDevices: { _ in
+        let source = TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset, startDevices: { _ in
             #expect(pipeline.fingerState().counts.isEmpty)
             starts += 1
             if starts == 2 { return [] }
@@ -39,5 +41,37 @@ struct TouchSourceLifecycleTests {
         #expect(drains == 3)
         #expect(!source.isListening)
         #expect(pipeline.fingerState().counts.isEmpty)
+    }
+
+    @Test func rescanCancelsQueuedActionsBeforeWaitingForCallbacks() throws {
+        let captured = OSAllocatedUnfairLock(initialState: 0)
+        let cancelled = DispatchSemaphore(value: 0)
+        let pipeline = TouchPipeline { _, _, _ in
+            captured.withLock { $0 += 1 }
+            return { .sent }
+        }
+        pipeline.setEventHandler { if $0.outcome == .cancelled { cancelled.signal() } }
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: .commandClick]))
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+        func frame(_ time: Double, _ contacts: [TouchPoint]) -> TouchFrame {
+            .init(timestamp: time, deviceID: 1, touches: contacts)
+        }
+        var queued: TouchPipeline.Work?
+        let source = TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset,
+            startDevices: { _ in [] }, stopDevices: {
+                queued?()
+                #expect(cancelled.wait(timeout: .now() + 2) == .success)
+                pipeline.handle(frame(2, fingers))
+                #expect(pipeline.fingerState().counts.isEmpty)
+                #expect(!pipeline.click(deviceID: 1))
+                #expect(pipeline.prepare(frame(2.05, [])) == nil)
+            })
+        _ = source.start()
+        pipeline.handle(frame(1, fingers))
+        let capture: TouchPipeline.Work = try #require(pipeline.prepare(frame(1.05, [])))
+        queued = capture
+        source.stop()
+        #expect(captured.withLock { $0 } == 0)
+        #expect(pipeline.latestEventID() == 1)
     }
 }

@@ -43,12 +43,27 @@ public struct TouchFrame: Sendable, Equatable {
     public var frameID: Int
     /// the device that produced the frame (built-in trackpad, magic trackpad…).
     public var deviceID: UInt64
-    public var touches: [TouchPoint]
+    public var touches: [TouchPoint] {
+        didSet { pressedTouches = Self.pressed(in: touches) }
+    }
+    /// Recognition, input filtering and the Live view all read the same phase classification.
+    public private(set) var pressedTouches: [TouchPoint]
 
     public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, touches: [TouchPoint]) {
         self.timestamp = timestamp
         self.frameID = frameID
         self.deviceID = deviceID
         self.touches = touches
+        pressedTouches = Self.pressed(in: touches)
+    }
+
+    private static func pressed(in touches: [TouchPoint]) -> [TouchPoint] {
+        // The common all-pressed (or empty) frame shares the original array's storage.
+        guard let firstLifted = touches.firstIndex(where: { !$0.phase.isPressed }) else { return touches }
+        var pressed = Array(touches[..<firstLifted])
+        for touch in touches[(firstLifted + 1)...] where touch.phase.isPressed {
+            pressed.append(touch)
+        }
+        return pressed
     }
 }

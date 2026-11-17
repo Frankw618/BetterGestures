@@ -44,16 +44,14 @@ extension Gesture {
 
     /// name inside its group, where the group's title says the rest.
     var rowTitle: String {
-        switch self {
-        case .threeFingerTap, .threeFingerDoubleTap, .threeFingerHold, .threeFingerClick: String(localized: "3 parmak")
-        case .fourFingerTap, .fourFingerDoubleTap, .fourFingerHold, .fourFingerClick: String(localized: "4 parmak")
-        case .fiveFingerTap, .fiveFingerDoubleTap, .fiveFingerHold, .fiveFingerClick: String(localized: "5 parmak")
-        case .threeFingerSwipeLeft, .fourFingerSwipeLeft, .fiveFingerSwipeLeft: String(localized: "Sola kaydır")
-        case .threeFingerSwipeRight, .fourFingerSwipeRight, .fiveFingerSwipeRight: String(localized: "Sağa kaydır")
-        case .threeFingerSwipeUp, .fourFingerSwipeUp, .fiveFingerSwipeUp: String(localized: "Yukarı kaydır")
-        case .threeFingerSwipeDown, .fourFingerSwipeDown, .fiveFingerSwipeDown: String(localized: "Aşağı kaydır")
-        case .tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight,
-             .twoFingerTipTapLeft, .twoFingerTipTapRight: title
+        switch kind {
+        case .tap(let fingers), .doubleTap(let fingers), .hold(let fingers), .click(let fingers):
+            String(localized: "\(fingers) parmak")
+        case .swipe(_, .left): String(localized: "Sola kaydır")
+        case .swipe(_, .right): String(localized: "Sağa kaydır")
+        case .swipe(_, .up): String(localized: "Yukarı kaydır")
+        case .swipe(_, .down): String(localized: "Aşağı kaydır")
+        case .tipTap: title
         }
     }
 
@@ -103,30 +101,30 @@ enum GestureGroup: CaseIterable, Identifiable {
     }
 
     var gestures: [Gesture] {
+        let kinds: [Gesture.Kind]
         switch self {
-        case .taps: [.threeFingerTap, .fourFingerTap, .fiveFingerTap]
-        case .doubleTaps: Gesture.doubleTaps
-        case .holds: [.threeFingerHold, .fourFingerHold, .fiveFingerHold]
-        case .clicks: [.threeFingerClick, .fourFingerClick, .fiveFingerClick]
-        case .threeFingerSwipes: [.threeFingerSwipeLeft, .threeFingerSwipeRight, .threeFingerSwipeUp, .threeFingerSwipeDown]
-        case .fourFingerSwipes: [.fourFingerSwipeLeft, .fourFingerSwipeRight, .fourFingerSwipeUp, .fourFingerSwipeDown]
-        case .fiveFingerSwipes: [.fiveFingerSwipeLeft, .fiveFingerSwipeRight, .fiveFingerSwipeUp, .fiveFingerSwipeDown]
-        case .tipTap: [.tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight,
-                       .twoFingerTipTapLeft, .twoFingerTipTapRight]
+        case .taps: kinds = (3...5).map(Gesture.Kind.tap)
+        case .doubleTaps: kinds = (3...5).map(Gesture.Kind.doubleTap)
+        case .holds: kinds = (3...5).map(Gesture.Kind.hold)
+        case .clicks: kinds = (3...5).map(Gesture.Kind.click)
+        case .threeFingerSwipes: kinds = Gesture.SwipeDirection.allCases.map { .swipe(3, $0) }
+        case .fourFingerSwipes: kinds = Gesture.SwipeDirection.allCases.map { .swipe(4, $0) }
+        case .fiveFingerSwipes: kinds = Gesture.SwipeDirection.allCases.map { .swipe(5, $0) }
+        case .tipTap: kinds = Gesture.TipTapLayout.allCases.flatMap { [.tipTap($0, right: false), .tipTap($0, right: true)] }
         }
+        return kinds.compactMap(Gesture.matching)
     }
 }
 
 /// preset actions. no symbol keys ([, ] …) so they also work on non-us layouts.
 struct ShortcutPreset: Identifiable {
     let name: String
-    let shortcut: KeyShortcut
+    let shortcut: KeyShortcut?
     var id: String { name }
 
     init(_ name: LocalizedStringResource, _ text: String) {
         self.name = String(localized: name)
-        // fixed list; tests make sure every entry parses.
-        self.shortcut = try! KeyShortcut(parsing: text)
+        self.shortcut = try? KeyShortcut(parsing: text)
     }
 
     struct Group: Identifiable {
@@ -234,6 +232,6 @@ struct ShortcutPreset: Identifiable {
 
     static func matching(_ shortcut: KeyShortcut?) -> ShortcutPreset? {
         guard let shortcut else { return nil }
-        return groups.lazy.flatMap(\.presets).first { $0.shortcut.sameKeys(as: shortcut) }
+        return groups.lazy.flatMap(\.presets).first { $0.shortcut?.sameKeys(as: shortcut) == true }
     }
 }

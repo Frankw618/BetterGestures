@@ -10,6 +10,8 @@ project="$fixture/test project"
 toolsDir="$fixture/tools"
 mkdir -p "$project" "$toolsDir" "$fixture/bin"
 cp -R "$repo/Support" "$project/Support"
+cp -R "$repo/Sources" "$project/Sources"
+cp "$repo/Package.swift" "$project/Package.swift"
 cp "$repo/Makefile" "$project/Makefile"
 export FIXTURE_BIN="$fixture/bin"
 export PATH="$toolsDir:$PATH"
@@ -28,12 +30,16 @@ STUB
 cat > "$toolsDir/xcrun" <<'STUB'
 #!/bin/zsh
 case $1 in
-    notarytool) print 'status: Invalid'; exit 0 ;;
-    stapler) exit 1 ;;
+    notarytool) print "status: ${MOCK_NOTARY_STATUS:-Invalid}"; exit 0 ;;
+    stapler) [[ ${MOCK_NOTARY_STATUS:-} == Accepted ]]; exit ;;
 esac
 exec /usr/bin/xcrun "$@"
 STUB
-chmod +x "$toolsDir"/{swift,codesign,xcrun}
+cat > "$toolsDir/spctl" <<'STUB'
+#!/bin/zsh
+[[ ${MOCK_NOTARY_STATUS:-} == Accepted ]]
+STUB
+chmod +x "$toolsDir"/{swift,codesign,xcrun,spctl}
 cd "$project"
 ./Support/build-app.sh >"$fixture/build.log" 2>&1 || { cat "$fixture/build.log"; exit 1; }
 live="$project/build.noindex/BetterGestures.app"
@@ -94,6 +100,31 @@ rollback_fixture
 [[ $(version "$target") == 2 && $(version "$previous") == 1 ]]
 print 'OK: failed copies and bad signatures preserve both versions; rollback exchanges them'
 
+# A signed, unrelated app and a plain directory at the destination both keep their contents.
+mv "$target" "$fixture/known.app"
+for kind in foreign directory symlink; do
+    case $kind in
+        foreign) ditto "$wrong" "$target" ;;
+        directory) mkdir "$target"; print 'unrelated' > "$target/keep" ;;
+        symlink) ln -s "$fixture/known.app" "$target" ;;
+    esac
+    beforePrevious=$(version "$previous")
+    for operation in install-built rollback; do
+        if make -s "$operation" APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$installed" >"$fixture/refused.log" 2>&1; then
+            print -u2 "Unexpected $operation over $kind"; exit 1
+        fi
+        case $kind in
+            foreign) diff -qr "$wrong" "$target" ;;
+            directory) [[ $(cat "$target/keep") == unrelated ]] ;;
+            symlink) [[ -L "$target" && $(readlink "$target") == "$fixture/known.app" ]] ;;
+        esac
+        [[ $(version "$previous") == "$beforePrevious" ]]
+    done
+    mv "$target" "$fixture/preserved-$kind"
+done
+mv "$fixture/known.app" "$target"
+print 'OK: install and rollback preserve unrelated destinations'
+
 # Both publishers must finish. Each complete version appears exactly once in the final pair.
 install_fixture "$fixture/build-1" parallel-first & firstPID=$!
 install_fixture "$fixture/build-3" parallel-third & thirdPID=$!
@@ -129,6 +160,33 @@ fi
 grep -q 'notarization failed' "$fixture/release.log"
 [[ $(cat "$archive") == 'archived version' && $(version "$releaseDir/BetterGestures.app") == 1 ]]
 print 'OK: notarization rejection preserves both the existing app and archive'
+
+APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/accepted.log" 2>&1 ||
+    { cat "$fixture/accepted.log"; exit 1; }
+releasePair="$releaseDir/releases/$releaseVersion-build-3"
+[[ -L "$archive" && $(version "$releasePair/BetterGestures.app") == 3 && $(version "$releaseDir/BetterGestures.app") == 1 ]]
+ditto -x -k "$archive" "$fixture/unpacked"
+diff -qr "$fixture/unpacked/BetterGestures.app" "$releasePair/BetterGestures.app"
+archiveHash=$(shasum -a 256 "$archive")
+unlink "$archive"
+APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/retry-release.log" 2>&1 ||
+    { cat "$fixture/retry-release.log"; exit 1; }
+[[ -L "$archive" && $(shasum -a 256 "$archive") == "$archiveHash" ]]
+# Reusing a build number for different code must not silently return an older signed release.
+cp /usr/bin/false "$FIXTURE_BIN/BetterGestures"
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/conflicting-release.log" 2>&1; then
+    print -u2 'a different executable was reported as the previously published release'; exit 1
+fi
+grep -q 'different or unverifiable build inputs' "$fixture/conflicting-release.log"
+cp /usr/bin/true "$FIXTURE_BIN/BetterGestures"
+/usr/libexec/PlistBuddy -c 'Set CFBundleDisplayName ChangedFixture' Support/Info.plist
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/conflicting-resources.log" 2>&1; then
+    print -u2 'different bundle metadata was accepted as the same release'; exit 1
+fi
+grep -q 'different or unverifiable build inputs' "$fixture/conflicting-resources.log"
+[[ $(shasum -a 256 "$archive") == "$archiveHash" ]]
+diff -qr "$fixture/unpacked/BetterGestures.app" "$releasePair/BetterGestures.app"
+print 'OK: the released app and its ZIP are published together, independently of local builds'
 
 mkdir -p rollbacks.noindex
 print 'retained' > rollbacks.noindex/fixture

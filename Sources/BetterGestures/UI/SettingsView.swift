@@ -5,6 +5,7 @@ struct SettingsView: View {
 
     @Bindable var state: AppState
     @State private var pane: Pane? = .gestures
+    @State private var recorder = ShortcutRecorder()
     /// kept here so the groups stay as they were when coming back from another pane.
     @State private var expandedGroups: Set<GestureGroup> = []
     @Environment(\.controlActiveState) private var activeState
@@ -47,6 +48,8 @@ struct SettingsView: View {
             case .general: GeneralPane(state: state).navigationTitle(Pane.general.title)
             }
         }
+        .environment(recorder)
+        .onChange(of: pane) { recorder.cancel() }
         .frame(minWidth: 780, minHeight: 540)
         .onAppear {
             // groups with a shortcut start open; empty ones stay out of the way.
@@ -59,12 +62,14 @@ struct SettingsView: View {
             NSApp.activate()
         }
         .onDisappear {
+            recorder.cancel()
             state.isSettingsOpen = false
             state.isSettingsKey = false
             NSApp.setActivationPolicy(.accessory)
         }
         .onChange(of: activeState, initial: true) { _, newValue in
             state.isSettingsKey = newValue == .key
+            if newValue != .key { recorder.cancel() }
         }
     }
 }

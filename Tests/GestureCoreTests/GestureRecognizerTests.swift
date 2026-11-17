@@ -45,6 +45,19 @@ private func touch(_ id: Int, _ x: Double, _ y: Double, _ phase: TouchPoint.Phas
 private let fourFingers = [touch(1, 0.2, 0.5), touch(2, 0.4, 0.6), touch(3, 0.6, 0.6), touch(4, 0.8, 0.5)]
 private let fiveFingers = fourFingers + [touch(5, 0.5, 0.1)]
 
+@Test func pressedContactsStayInFrameOrderWhenRawTouchesChange() {
+    let making = touch(1, 0.2, 0.5, .making), touching = touch(2, 0.3, 0.5)
+    let hover = touch(3, 0.4, 0.5, .hovering), lifted = touch(4, 0.5, 0.5, .breaking)
+    var frame = TouchFrame(timestamp: 10, touches: [making, hover, touching, lifted])
+    #expect(frame.pressedTouches == [making, touching])
+    let original = frame
+    frame.touches[0].phase = .leaving
+    #expect(frame.pressedTouches == [touching])
+    #expect(original.pressedTouches == [making, touching])
+    frame.touches = []
+    #expect(frame.pressedTouches.isEmpty)
+}
+
 struct FourFingerTapTests {
     @Test func quickStationaryTapIsRecognized() {
         var s = Script()
@@ -214,6 +227,29 @@ struct TipTapTests {
         #expect(s.recognized.isEmpty)
         // the session reached 3 fingers but lasted long because of the resting finger: the 3-finger tap is rejected too.
         #expect(s.rejected == [.tipTapRight, .threeFingerTap])
+    }
+
+    @Test(arguments: [0.1, 0.15])
+    func lateThirdFingerCannotFallBackToQuickThreeFingerTap(minHold: Double) {
+        var s = Script()
+        s.recognizer.tuning.tipTapAnchorMinHold = minHold
+        let second = touch(2, 0.7, 0.5), third = touch(3, 0.8, 0.5)
+        s.hold(0.165, anchor)
+        s.hold(0.09, anchor, second)
+        s.frame([anchor, second, third])
+        s.liftAll()
+        #expect(s.events == [.rejected(.tipTapRight, reason: .extraFingerLanded)])
+    }
+
+    @Test func twoContactRejectionDoesNotDisqualifyLaterThreeFingerTap() {
+        var s = Script()
+        let second = touch(2, 0.7, 0.5)
+        s.hold(0.165, anchor)
+        s.frame([anchor, second])
+        s.frame([second]) // first anchor lifted; the third finger was never involved
+        s.frame([second, touch(3, 0.8, 0.5), touch(4, 0.9, 0.5)])
+        s.liftAll()
+        #expect(s.events == [.rejected(.tipTapRight, reason: .anchorLifted), .recognized(.threeFingerTap)])
     }
 
     @Test func devicesAreTrackedSeparately() {
@@ -428,14 +464,86 @@ struct TipTapVariantTests {
         #expect(s.events == expected)
     }
 
-    @Test func tapBetweenAnchorsIsRejected() {
+    @Test(arguments: [0.1, 0.15])
+    func ambiguousTipTapCannotFallBackToThreeFingerTap(minHold: Double) {
         var s = Script()
+        s.recognizer.tuning.tipTapAnchorMinHold = minHold
         let a = touch(1, 0.3, 0.5), b = touch(2, 0.7, 0.5)
-        s.hold(0.3, a, b)
-        s.hold(0.1, a, b, touch(3, 0.5, 0.6))
-        s.hold(0.1, a, b)
+        s.hold(0.18, a, b)
+        s.frame([a, b, touch(3, 0.55, 0.6)])
+        s.frame([a, b])
+        s.liftAll()
+        #expect(s.events == [.rejected(.twoAnchorTipTapRight, reason: .tappersOnBothSides)])
+
+        s.frame([a])
+        s.frame([a, b])
+        s.frame([a, b, touch(3, 0.55, 0.6)])
+        s.liftAll()
+        #expect(s.recognized == [.threeFingerTap])
+    }
+
+    @Test(arguments: [0.1, 0.15])
+    func continuousScrollCannotTriggerTipTapButSettledAnchorsCan(minHold: Double) {
+        var s = Script()
+        s.recognizer.tuning.tipTapAnchorMinHold = minHold
+        func anchors(_ step: Int) -> [TouchPoint] {
+            let y = 0.2 + Double(step) * 0.01
+            return [touch(1, 0.4, y), touch(2, 0.5, y)]
+        }
+        let tapLeft = touch(3, 0.2, 0.4), tapRight = touch(3, 0.7, 0.4)
+        for i in 0...20 { s.frame(anchors(i)) }
+        s.frame(anchors(21) + [tapLeft])
+        let settled = anchors(22)
+        s.frame(settled)
         #expect(s.recognized.isEmpty)
+
+        s.hold(minHold + 0.03, settled[0], settled[1])
+        s.frame(settled + [tapLeft])
+        s.frame(settled)
+        s.frame(settled + [tapRight])
+        s.frame(settled)
+        s.liftAll()
+        #expect(s.recognized == [.twoAnchorTipTapLeft, .twoAnchorTipTapRight])
+    }
+
+    @Test(arguments: [0.1, 0.15], [0.0, 0.0125])
+    func recentMovementBetweenTheTwoTolerancesCannotTriggerEitherAction(minHold: Double, offset: Double) {
+        var s = Script()
+        s.recognizer.tuning.tipTapAnchorMinHold = minHold
+        s.frame([left, right])
+        s.hold(0.18, touch(1, left.x, left.y - offset), right)
+        let shifted = touch(1, left.x, left.y - offset + 0.025)
+        s.frame([shifted, right])
+        s.frame([shifted, right, touch(3, 0.2, 0.5)])
+        s.frame([shifted, right])
+        s.liftAll()
+        #expect(s.recognized.isEmpty)
+    }
+
+    @Test func rejectedTipTapAllowsAnotherTipTapWithoutLiftingAnchors() {
+        var s = Script()
+        s.hold(0.18, left, right)
+        s.frame([left, right, touch(3, 0.45, 0.5)])
+        s.frame([left, right])
+        // Slight anchor jitter stays within the configured movement tolerance.
+        let adjusted = touch(1, left.x, left.y + 0.005)
+        s.frame([adjusted, right, touch(3, 0.2, 0.5)])
+        s.frame([adjusted, right])
+        s.liftAll()
         #expect(s.rejected.count == 1)
+        #expect(s.recognized == [.twoAnchorTipTapLeft])
+    }
+
+    @Test func rejectedTipTapCanStillBecomeAThreeFingerSwipe() {
+        var s = Script()
+        s.hold(0.18, left, right)
+        let fingers = [left, right, touch(3, 0.7, 0.5)]
+        s.frame(fingers)
+        s.frame(fingers.map { touch($0.id, $0.x + 0.04, $0.y) })
+        s.frame(fingers.map { touch($0.id, $0.x + 0.14, $0.y) })
+        s.liftAll()
+        #expect(s.rejected == [.twoAnchorTipTapRight])
+        #expect(s.recognized == [.threeFingerSwipeRight])
     }
 
     @Test func quickTwoAnchorTapIsNotAlsoAThreeFingerTap() {
@@ -462,6 +570,17 @@ struct TipTapVariantTests {
         s.hold(0.1, left, touch(2, 0.2, 0.5), touch(3, 0.1, 0.5))
         s.hold(0.1, left)
         #expect(s.recognized == [.twoFingerTipTapLeft])
+    }
+
+    @Test func twoTappersThatNeverOverlapRemainIndependentTipTaps() {
+        var s = Script()
+        s.hold(0.18, left)
+        s.frame([left, touch(2, 0.7, 0.5)])
+        s.frame([left, touch(3, 0.8, 0.5)]) // finger 2 has already lifted
+        #expect(s.recognized == [.tipTapRight])
+        s.frame([left])
+        s.liftAll()
+        #expect(s.events == [.recognized(.tipTapRight), .recognized(.tipTapRight)])
     }
 
     @Test func tappersOnBothSidesAreRejected() {
@@ -537,6 +656,17 @@ struct HoldTests {
         s.liftAll()
         #expect(!s.recognized.contains(.threeFingerHold))
     }
+
+    @Test func holdTracksPeakMovementUntilThoseFingersLift() {
+        var s = Script()
+        s.frame(three)
+        s.frame([touch(1, three[0].x + 0.06, three[0].y), three[1], three[2]])
+        s.hold(0.65, three[0], three[1], three[2])
+        #expect(s.recognized.isEmpty)
+        s.liftAll()
+        s.hold(0.6, three[0], three[1], three[2])
+        #expect(s.recognized == [.threeFingerHold])
+    }
 }
 
 struct ClickTests {
@@ -545,7 +675,7 @@ struct ClickTests {
     @Test func threeFingerClickReplacesTap() {
         var s = Script()
         s.hold(0.1, three[0], three[1], three[2])
-        #expect(s.recognizer.click() == [.recognized(.threeFingerClick)])
+        #expect(s.recognizer.click(deviceID: s.device) == [.recognized(.threeFingerClick)])
         s.hold(0.1, three[0], three[1], three[2])
         s.liftAll()
         #expect(s.events.isEmpty)  // same session doesn't count as a 3-finger tap
@@ -554,47 +684,62 @@ struct ClickTests {
     @Test func fourFingerClick() {
         var s = Script()
         s.hold(0.1, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
-        #expect(s.recognizer.click() == [.recognized(.fourFingerClick)])
+        #expect(s.recognizer.click(deviceID: s.device) == [.recognized(.fourFingerClick)])
     }
 
     @Test func fiveFingerClick() {
         var s = Script()
         s.hold(0.1, fiveFingers[0], fiveFingers[1], fiveFingers[2], fiveFingers[3], fiveFingers[4])
-        #expect(s.recognizer.click() == [.recognized(.fiveFingerClick)])
+        #expect(s.recognizer.click(deviceID: s.device) == [.recognized(.fiveFingerClick)])
     }
 
     @Test func otherFingerCountsAreNormalClicks() {
         var s = Script()
-        #expect(s.recognizer.click().isEmpty)
+        #expect(s.recognizer.click(deviceID: s.device).isEmpty)
         s.hold(0.1, three[0], three[1])
-        #expect(s.recognizer.click().isEmpty)
+        #expect(s.recognizer.click(deviceID: s.device).isEmpty)
         s.hold(0.1, fiveFingers[0], fiveFingers[1], fiveFingers[2], fiveFingers[3], fiveFingers[4], touch(6, 0.9, 0.1))
-        #expect(s.recognizer.click().isEmpty)
+        #expect(s.recognizer.click(deviceID: s.device).isEmpty)
     }
 
     @Test func clickPreventsLaterHold() {
         var s = Script()
         s.hold(0.1, three[0], three[1], three[2])
-        _ = s.recognizer.click()
+        _ = s.recognizer.click(deviceID: s.device)
         s.hold(0.8, three[0], three[1], three[2])
         s.liftAll()
         #expect(s.events.isEmpty)
     }
 
-    @Test func clickUsesDeviceWithFingers() {
+    @Test func clickOnlyConsumesTheIdentifiedTrackpadsContacts() {
         var s = Script()
         s.device = 2
         s.hold(0.1, touch(1, 0.5, 0.5))
         s.device = 1
         s.hold(0.1, three[0], three[1], three[2])
-        #expect(s.recognizer.click() == [.recognized(.threeFingerClick)])
+        #expect(s.recognizer.click(deviceID: 2).isEmpty)
+        #expect(s.recognizer.click(deviceID: 3).isEmpty)
+        s.liftAll()
+        #expect(s.recognized == [.threeFingerTap])
+    }
+
+    @Test func physicalClickDoesNotChooseTheTrackpadWithMoreFingers() {
+        var s = Script()
+        s.frame(three)
+        s.device = 2
+        s.frame(fiveFingers)
+        #expect(s.recognizer.click(deviceID: 1) == [.recognized(.threeFingerClick)])
+        s.liftAll()
+        s.device = 1
+        s.liftAll()
+        #expect(s.recognized == [.fiveFingerTap])
     }
 
     @Test func clickCancelsTipTapCandidate() {
         var s = Script()
         s.hold(0.3, three[0], three[1])
         s.frame([three[0], three[1], three[2]])  // two resting + one tapping: tiptap candidate
-        _ = s.recognizer.click()
+        _ = s.recognizer.click(deviceID: s.device)
         s.frame([three[0], three[1]])
         s.liftAll()
         #expect(s.events.isEmpty)
@@ -706,7 +851,7 @@ struct DoubleTapTests {
         s.liftAll()
         s.time += 0.1
         s.frame(three)
-        #expect(s.recognizer.click() == [.recognized(.threeFingerTap), .recognized(.threeFingerClick)])
+        #expect(s.recognizer.click(deviceID: s.device) == [.recognized(.threeFingerTap), .recognized(.threeFingerClick)])
     }
 
     @Test func notAwaitedMeansNoDelay() {

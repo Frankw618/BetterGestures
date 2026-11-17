@@ -32,7 +32,7 @@ private struct TrackpadView: View {
     let frame: TouchFrame?
 
     private var touches: [TouchPoint] { frame?.touches ?? [] }
-    private var fingerCount: Int { touches.count(where: \.phase.isPressed) }
+    private var fingerCount: Int { frame?.pressedTouches.count ?? 0 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -68,7 +68,7 @@ private struct TrackpadView: View {
                                  at: p)
                 }
             }
-            .aspectRatio(device.width / max(device.height, 1), contentMode: .fit)
+            .aspectRatio(device.previewAspectRatio, contentMode: .fit)
         }
         .frame(maxWidth: 360)
     }
@@ -104,7 +104,7 @@ private struct HistoryView: View {
 }
 
 private struct HistoryRow: View {
-    let entry: AppState.LogEntry
+    let entry: TouchPipeline.Event
 
     var body: some View {
         HStack(spacing: 10) {
@@ -112,9 +112,10 @@ private struct HistoryRow: View {
                 .foregroundStyle(entry.recognized ? .green : .orange)
             Text(entry.gesture.title)
                 .frame(width: 150, alignment: .leading)
-            Text(detail)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(detail).foregroundStyle(.secondary)
+                Text(entry.timing.summary).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            }
             Spacer()
             Text(entry.date, format: .dateTime.hour().minute().second())
                 .monospacedDigit()
@@ -123,9 +124,19 @@ private struct HistoryRow: View {
     }
 
     private var detail: String {
-        guard entry.recognized else { return entry.detail }
-        guard let action = try? GestureAction(parsing: entry.detail) else { return entry.detail }
+        guard entry.recognized, let action = entry.action else { return entry.outcome.label }
         let keys = KeyGlyphs.display(action)
-        return entry.sent ? "→ \(keys)" : String(localized: "\(keys) · gönderilmedi")
+        return entry.sent ? "→ \(keys)" : "\(keys) · \(entry.outcome.label)"
+    }
+}
+
+private extension GestureTiming {
+    var summary: String {
+        func stage(_ name: String, _ seconds: Double?) -> String? {
+            seconds.map { "\(name) \(($0 * 1000).formatted(.number.precision(.fractionLength(0...2)))) ms" }
+        }
+        return [stage(String(localized: "Tanıma"), recognition), stage(String(localized: "Hedef tespiti"), capture),
+                stage(String(localized: "Sıra"), queue), stage(String(localized: "Gönderim"), dispatch)]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 }

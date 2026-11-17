@@ -8,15 +8,6 @@ import ServiceManagement
 final class AppState {
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "app")
 
-    /// one row of the gesture history in the ui.
-    struct LogEntry: Identifiable, Equatable {
-        let id = UUID()
-        let date: Date
-        let gesture: Gesture
-        let recognized: Bool
-        let detail: String
-        let sent: Bool
-    }
 
     var isEnabled: Bool {
         didSet { UserDefaults.standard.set(isEnabled, forKey: "enabled"); sync() }
@@ -52,19 +43,22 @@ final class AppState {
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var devices: [TouchSource.Device] = []
-    private(set) var history: [LogEntry] = []
-    /// last recognized gesture, for the row highlight and the menu.
-    private(set) var lastRecognized: LogEntry?
+    private var gestureHistory = GestureHistory()
+    var history: [TouchPipeline.Event] { gestureHistory.entries }
+    var lastRecognized: TouchPipeline.Event? { gestureHistory.lastRecognized }
 
     @ObservationIgnored private let pipeline = TouchPipeline()
-    @ObservationIgnored private lazy var source = TouchSource(handler: pipeline.handle, reset: pipeline.reset)
+    @ObservationIgnored private lazy var source = TouchSource(prepare: pipeline.prepare,
+        beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset)
     @ObservationIgnored private lazy var inputFilter = InputFilter(
         fingerState: { [pipeline] in pipeline.fingerState() },
-        onClick: { [pipeline] in pipeline.click() })
+        onClick: { [pipeline] device in pipeline.click(deviceID: device) })
     @ObservationIgnored private let logger = DebugLogger()
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var rescanWork: DispatchWorkItem?
-    @ObservationIgnored private var frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    @ObservationIgnored private var deviceRetry = RetryDelay()
+    @ObservationIgnored private var filterRetry = RetryDelay()
+    @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
     init() {
         UserDefaults.standard.register(defaults: ["enabled": true, "debug": false, "blocksMultiFingerScroll": true])
@@ -76,18 +70,24 @@ final class AppState {
 
         pipeline.setEventHandler { [weak self] event in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.receive(event) }
+                MainActor.assumeIsolated { self?.gestureHistory.record(event) }
             }
         }
         source.observeDeviceChanges { [weak self] in self?.scheduleRescan() }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] notification in
+            let activated = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // Process each activation in order, including a brief trip through an excluded app.
                 let wasExcluded = self.isFrontmostExcluded
-                self.frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-                if self.isFrontmostExcluded != wasExcluded { self.sync() }
+                self.frontmostApp = activated ?? NSWorkspace.shared.frontmostApplication
+                if self.isFrontmostExcluded != wasExcluded {
+                    self.sync()
+                } else {
+                    self.pipeline.updateFrontmostPID(self.frontmostApp?.processIdentifier)
+                }
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -111,7 +111,6 @@ final class AppState {
     func setAction(_ action: GestureAction?, for gesture: Gesture) {
         guard hasUsableConfig else { return }
         configStore.config?.gestures[gesture.rawValue] = action?.text
-        applyConfig()
         saveConfig()
     }
 
@@ -131,8 +130,9 @@ final class AppState {
             try configStore.save()
             configError = nil
         } catch {
-            configError = String(localized: "Config yazılamadı: \(error.localizedDescription)")
+            configError = String(localized: "Config yazılamadı: \(Self.configErrorDetail(error))")
         }
+        applyConfig()
     }
 
     func reloadConfig() {
@@ -140,7 +140,7 @@ final class AppState {
             try configStore.reload()
             configError = nil
         } catch {
-            configError = String(localized: "Config okunamadı: \(error.localizedDescription)")
+            configError = String(localized: "Config okunamadı: \(Self.configErrorDetail(error))")
         }
         applyConfig()
         let summary = "\(bindings.count) gestures loaded"
@@ -148,6 +148,14 @@ final class AppState {
             print("[config] \(line)")
             Self.log.notice("\(line, privacy: .public)")
         }
+    }
+
+    private static func configErrorDetail(_ error: any Error) -> String {
+        if case DecodingError.dataCorrupted(let context) = error, !context.codingPath.isEmpty {
+            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+            return "\(path) · \(error.localizedDescription)"
+        }
+        return error.localizedDescription
     }
 
     func revealConfig() {
@@ -200,6 +208,16 @@ final class AppState {
         if trusted != isAccessibilityTrusted {
             isAccessibilityTrusted = trusted
             sync()  // install the event filter if the permission was just granted
+        } else if trusted, isEnabled, hasUsableConfig, !isFrontmostExcluded,
+                  !inputFilter.isInstalled, filterRetry.canAttempt {
+            syncInputFilter(enabled: true)
+        }
+        if source.isListening, deviceRetry.isDue {
+            if source.hasFailedDevices {
+                recordDevices(source.retryFailedDevices())
+            } else if devices.isEmpty {
+                startListening()
+            }
         }
         if isSettingsOpen { refreshLoginItemStatus() }
     }
@@ -217,19 +235,11 @@ final class AppState {
     }
 
     func clearHistory() {
-        history = []
-    }
-
-    private func receive(_ event: TouchPipeline.Event) {
-        let entry = LogEntry(date: .now, gesture: event.gesture, recognized: event.recognized,
-                             detail: event.detail, sent: event.sent)
-        history.insert(entry, at: 0)
-        if history.count > 80 { history.removeLast(history.count - 80) }
-        if event.recognized { lastRecognized = entry }
+        gestureHistory.clear(through: pipeline.latestEventID())
     }
 
     private var isFrontmostExcluded: Bool {
-        guard let frontmostBundleID else { return false }
+        guard let frontmostBundleID = frontmostApp?.bundleIdentifier else { return false }
         return configStore.config?.excludedBundleIDs.contains(frontmostBundleID) == true
     }
 
@@ -237,14 +247,17 @@ final class AppState {
     private func sync() {
         let gesturesEnabled = isEnabled && hasUsableConfig && !isFrontmostExcluded
         pipeline.apply(.init(enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
-                             bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning))
-        syncInputFilter(enabled: gesturesEnabled)
+                             bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning,
+                             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
+                             frontmostExcluded: isFrontmostExcluded))
+        syncInputFilter(enabled: gesturesEnabled && isAccessibilityTrusted)
         let shouldListen = gesturesEnabled || isDebug || isSettingsOpen
         if shouldListen, !source.isListening {
             startListening()
         } else if !shouldListen, source.isListening {
             source.stop()
             devices = []
+            deviceRetry.reset()
         }
     }
 
@@ -252,16 +265,23 @@ final class AppState {
         // unmapped click gestures don't swallow the click anyway, so no separate setting.
         let options = InputFilter.Options(blockScroll: enabled && blocksMultiFingerScroll, captureClicks: enabled)
         let wanted = options != InputFilter.Options()
-        if wanted, !inputFilter.isInstalled, !inputFilter.install() {
-            inputFilterError = String(localized: "Kaydırma ve tıklama yakalanamıyor: Erişilebilirlik izni gerekli.")
-        } else if inputFilter.isInstalled || !wanted {
+        if !wanted || inputFilter.isInstalled {
             inputFilterError = nil
+            filterRetry.reset()
+        } else if let installed = filterRetry.attemptIfDue(inputFilter.install) {
+            inputFilterError = installed ? nil : String(localized: "Giriş filtresi başlatılamadı. Yeniden denenecek.")
         }
         inputFilter.setOptions(options)
     }
 
     private func startListening() {
-        devices = source.start()
+        recordDevices(source.start())
+    }
+
+    private func recordDevices(_ active: [TouchSource.Device]) {
+        devices = active
+        if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed() } else { deviceRetry.reset() }
+        inputFilter.setClickDevices(TrackpadClickSource.deviceMap(listeningTo: Set(devices.map(\.id))))
         for d in devices {
             logger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),
                                d.builtIn ? "built-in" : "external", d.familyID, d.width, d.height))
@@ -282,4 +302,27 @@ final class AppState {
         rescanWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
+}
+
+/// The permission poll also drives retries. A healthy component never schedules work.
+struct RetryDelay {
+    private var delay: TimeInterval = 2
+    private var deadline: TimeInterval?
+
+    var isDue: Bool { isDue(at: ProcessInfo.processInfo.systemUptime) }
+    var canAttempt: Bool { deadline == nil || isDue }
+    func isDue(at now: TimeInterval) -> Bool { deadline.map { now >= $0 } ?? false }
+    /// The same deadline governs polling and settings-driven syncs such as repeated slider updates.
+    mutating func attemptIfDue(at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                               _ attempt: () -> Bool) -> Bool? {
+        guard deadline == nil || isDue(at: now) else { return nil }
+        let succeeded = attempt()
+        if succeeded { reset() } else { failed(at: now) }
+        return succeeded
+    }
+    mutating func failed(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        deadline = now + delay
+        delay = min(delay * 2, 60)
+    }
+    mutating func reset() { self = Self() }
 }

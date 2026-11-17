@@ -39,54 +39,57 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
 
     public var id: String { rawValue }
 
+    public enum SwipeDirection: CaseIterable, Hashable, Sendable { case left, right, up, down }
+    public enum TipTapLayout: CaseIterable, Hashable, Sendable { case oneAnchor, twoAnchors, twoTappers }
+    public enum Kind: Hashable, Sendable {
+        case tap(Int), doubleTap(Int), hold(Int), click(Int), swipe(Int, SwipeDirection)
+        case tipTap(TipTapLayout, right: Bool)
+    }
+
+    /// The config identifier stays stable; recognition and presentation share its meaning.
+    public var kind: Kind {
+        switch self {
+        case .threeFingerTap: .tap(3)
+        case .fourFingerTap: .tap(4)
+        case .fiveFingerTap: .tap(5)
+        case .threeFingerDoubleTap: .doubleTap(3)
+        case .fourFingerDoubleTap: .doubleTap(4)
+        case .fiveFingerDoubleTap: .doubleTap(5)
+        case .threeFingerHold: .hold(3)
+        case .fourFingerHold: .hold(4)
+        case .fiveFingerHold: .hold(5)
+        case .threeFingerClick: .click(3)
+        case .fourFingerClick: .click(4)
+        case .fiveFingerClick: .click(5)
+        case .threeFingerSwipeLeft: .swipe(3, .left)
+        case .threeFingerSwipeRight: .swipe(3, .right)
+        case .threeFingerSwipeUp: .swipe(3, .up)
+        case .threeFingerSwipeDown: .swipe(3, .down)
+        case .fourFingerSwipeLeft: .swipe(4, .left)
+        case .fourFingerSwipeRight: .swipe(4, .right)
+        case .fourFingerSwipeUp: .swipe(4, .up)
+        case .fourFingerSwipeDown: .swipe(4, .down)
+        case .fiveFingerSwipeLeft: .swipe(5, .left)
+        case .fiveFingerSwipeRight: .swipe(5, .right)
+        case .fiveFingerSwipeUp: .swipe(5, .up)
+        case .fiveFingerSwipeDown: .swipe(5, .down)
+        case .tipTapLeft: .tipTap(.oneAnchor, right: false)
+        case .tipTapRight: .tipTap(.oneAnchor, right: true)
+        case .twoAnchorTipTapLeft: .tipTap(.twoAnchors, right: false)
+        case .twoAnchorTipTapRight: .tipTap(.twoAnchors, right: true)
+        case .twoFingerTipTapLeft: .tipTap(.twoTappers, right: false)
+        case .twoFingerTipTapRight: .tipTap(.twoTappers, right: true)
+        }
+    }
+
+    private static let byKind = Dictionary(allCases.map { ($0.kind, $0) }, uniquingKeysWith: { first, _ in first })
+
+    public static func matching(_ kind: Kind) -> Gesture? { byKind[kind] }
     public static let doubleTaps = allCases.compactMap(\.doubleTap)
 
-    /// the double-tap counterpart of an n-finger tap, if any.
     var doubleTap: Gesture? {
-        switch self {
-        case .threeFingerTap: .threeFingerDoubleTap
-        case .fourFingerTap: .fourFingerDoubleTap
-        case .fiveFingerTap: .fiveFingerDoubleTap
-        default: nil
-        }
-    }
-
-    static func hold(fingers: Int) -> Gesture? {
-        switch fingers {
-        case 3: .threeFingerHold
-        case 4: .fourFingerHold
-        case 5: .fiveFingerHold
-        default: nil
-        }
-    }
-
-    static func click(fingers: Int) -> Gesture? {
-        switch fingers {
-        case 3: .threeFingerClick
-        case 4: .fourFingerClick
-        case 5: .fiveFingerClick
-        default: nil
-        }
-    }
-
-    public enum SwipeDirection: Sendable { case left, right, up, down }
-
-    static func swipe(fingers: Int, _ direction: SwipeDirection) -> Gesture? {
-        switch (fingers, direction) {
-        case (3, .left): .threeFingerSwipeLeft
-        case (3, .right): .threeFingerSwipeRight
-        case (3, .up): .threeFingerSwipeUp
-        case (3, .down): .threeFingerSwipeDown
-        case (4, .left): .fourFingerSwipeLeft
-        case (4, .right): .fourFingerSwipeRight
-        case (4, .up): .fourFingerSwipeUp
-        case (4, .down): .fourFingerSwipeDown
-        case (5, .left): .fiveFingerSwipeLeft
-        case (5, .right): .fiveFingerSwipeRight
-        case (5, .up): .fiveFingerSwipeUp
-        case (5, .down): .fiveFingerSwipeDown
-        default: nil
-        }
+        guard case .tap(let fingers) = kind else { return nil }
+        return Self.matching(.doubleTap(fingers))
     }
 }
 

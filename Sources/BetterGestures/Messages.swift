@@ -1,6 +1,59 @@
 import Foundation
 import GestureCore
 
+extension GestureOutcome {
+    var label: String {
+        switch self {
+        case .pending: String(localized: "Sırada")
+        case .sent: String(localized: "Gönderildi")
+        case .preview: String(localized: "Ayarlar önizlemesi")
+        case .disabled: String(localized: "Jestler kapalı")
+        case .unmapped: String(localized: "eşleme yok")
+        case .timedOut: String(localized: "Süre doldu")
+        case .cancelled: String(localized: "İptal edildi")
+        case .permissionDenied: String(localized: "Erişilebilirlik izni yok")
+        case .targetChanged: String(localized: "Hedef değişti")
+        case .targetUnavailable: String(localized: "Hedef doğrulanamadı")
+        case .focusFailed: String(localized: "Pencere odaklanamadı")
+        case .eventCreationFailed: String(localized: "Giriş olayı oluşturulamadı")
+        case .excludedApplication: String(localized: "Uygulama hariç tutuldu")
+        case .rejected(let reason): reason.text
+        }
+    }
+}
+
+enum GestureMeasurement {
+    private static func number(_ value: Double, decimals: Int) -> String {
+        // Hand-edited settings can exceed the slider range by many orders of magnitude.
+        if abs(value) >= 1_000_000 || (value != 0 && abs(value) < 0.5 * pow(10.0, -Double(decimals))) {
+            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...4)))
+        }
+        return value.formatted(.number.precision(.fractionLength(decimals)))
+    }
+
+    static func duration(_ seconds: Double) -> String {
+        let milliseconds = seconds * 1000
+        if !milliseconds.isFinite { return number(seconds, decimals: 0) + " s" }
+        if abs(milliseconds) >= 1_000_000 || (milliseconds != 0 && abs(milliseconds) < 0.5) {
+            return number(milliseconds, decimals: 0) + " ms"
+        }
+        return milliseconds.formatted(.number.grouping(.never).precision(.fractionLength(0))) + " ms"
+    }
+
+    static func distance(_ value: Double) -> String {
+        if abs(value) >= 10_000 || (value != 0 && abs(value) < 0.0005) {
+            return value.formatted(.percent.notation(.scientific).precision(.significantDigits(1...4)))
+        }
+        return value.formatted(.percent.precision(.fractionLength(1)))
+    }
+
+    static func ratio(_ value: Double) -> String { number(value, decimals: 2) }
+
+    static func axisDistances(_ value: Double, width: Double, height: Double) -> String {
+        "↔ ≈ " + number(value * width, decimals: 1) + " mm · ↕ ≈ " + number(value * height, decimals: 1) + " mm"
+    }
+}
+
 /// ui (localized) text for the rejection reasons and warnings the core returns.
 
 extension RejectionReason {
@@ -13,7 +66,7 @@ extension RejectionReason {
         case .tapperMoved(let value, let limit):
             String(localized: "dokunan parmak kaydı \(Self.distance(value)) > \(Self.distance(limit))")
         case .tooLong(let value, let limit):
-            String(localized: "süre \(Self.duration(value)) > \(Self.duration(limit))")
+            String(localized: "süre \(GestureMeasurement.duration(value)) > \(GestureMeasurement.duration(limit))")
         case .tappersOnBothSides: String(localized: "dokunan parmaklar sabitlerin iki yanında")
         case .moved(let value, let limit):
             String(localized: "kayma \(Self.distance(value)) > \(Self.distance(limit))")
@@ -24,17 +77,13 @@ extension RejectionReason {
         }
     }
 
-    /// normalized distance, as a percentage of the trackpad width.
+    /// Normalized displacement; each axis is relative to its own trackpad dimension.
     private static func distance(_ value: Double) -> String {
-        value.formatted(.percent.precision(.fractionLength(1)))
-    }
-
-    private static func duration(_ seconds: Double) -> String {
-        "\(Int((seconds * 1000).rounded())) ms"
+        GestureMeasurement.distance(value)
     }
 
     private static func ratio(_ value: Double) -> String {
-        value.formatted(.number.precision(.fractionLength(2)))
+        GestureMeasurement.ratio(value)
     }
 }
 

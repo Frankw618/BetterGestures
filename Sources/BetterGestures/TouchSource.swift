@@ -3,8 +3,9 @@ import GestureCore
 import MultitouchBridge
 
 /// passes every frame from every connected trackpad to `handler`.
-/// `handler` runs under the bridge's lock, serially but not on a fixed thread.
+/// Recognition runs in frame order. Its optional follow-up runs after the next frame can enter.
 final class TouchSource: @unchecked Sendable {
+    typealias FrameWork = @Sendable () -> Void
     struct Device: Sendable, Identifiable, Equatable {
         var id: UInt64
         var familyID: Int
@@ -14,21 +15,32 @@ final class TouchSource: @unchecked Sendable {
         var height: Double
 
         var name: String { builtIn ? String(localized: "Dahili trackpad") : "Magic Trackpad" }
+
+        /// Sensor geometry is optional. Keep the Live preview visible when a driver omits it.
+        var previewAspectRatio: Double { width > 0 && height > 0 ? width / height : 1.5 }
     }
 
-    private let handler: @Sendable (TouchFrame) -> Void
+    private let prepare: @Sendable (TouchFrame) -> FrameWork?
+    private let beginDrain: () -> Void
     private let reset: () -> Void
     private let startDevices: (TouchSource) -> [Device]
     private let stopDevices: () -> Void
     private(set) var isListening = false
 
-    init(handler: @escaping @Sendable (TouchFrame) -> Void, reset: @escaping () -> Void,
+    init(prepare: @escaping @Sendable (TouchFrame) -> FrameWork?, beginDrain: @escaping () -> Void,
+         reset: @escaping () -> Void,
          startDevices: @escaping (TouchSource) -> [Device] = TouchSource.startHardware,
          stopDevices: @escaping () -> Void = MTBStop) {
-        self.handler = handler
+        self.prepare = prepare
+        self.beginDrain = beginDrain
         self.reset = reset
         self.startDevices = startDevices
         self.stopDevices = stopDevices
+    }
+
+    private final class PendingFrame {
+        let work: FrameWork
+        init(_ work: @escaping FrameWork) { self.work = work }
     }
 
     /// called on the main queue when a device is plugged or unplugged. set it once.
@@ -52,6 +64,7 @@ final class TouchSource: @unchecked Sendable {
 
     func stop() {
         guard isListening else { return }
+        beginDrain()
         stopDevices()  // Drains in-flight frame callbacks before their state is cleared.
         reset()
         isListening = false
@@ -62,13 +75,28 @@ final class TouchSource: @unchecked Sendable {
         MTBStart({ context, deviceID, touches, count, timestamp, frame in
             let source = Unmanaged<TouchSource>.fromOpaque(context!).takeUnretainedValue()
             let buffer = UnsafeBufferPointer(start: touches, count: Int(count))
-            source.handler(TouchFrame(
+            let work = source.prepare(TouchFrame(
                 timestamp: timestamp,
                 frameID: Int(frame),
                 deviceID: deviceID,
                 touches: buffer.map(TouchSource.point)
             ))
+            return work.map { Unmanaged.passRetained(PendingFrame($0)).toOpaque() }
+        }, { item in
+            guard let item else { return }
+            Unmanaged<PendingFrame>.fromOpaque(item).takeRetainedValue().work()
         }, context)
+        return hardwareDevices()
+    }
+
+    var hasFailedDevices: Bool { MTBFailedDeviceCount() > 0 }
+
+    func retryFailedDevices() -> [Device] {
+        MTBRetryFailedDevices()
+        return Self.hardwareDevices()
+    }
+
+    private static func hardwareDevices() -> [Device] {
         var infos = [MTBDeviceInfo](repeating: MTBDeviceInfo(), count: 8)
         let count = Int(MTBGetDevices(&infos, Int32(infos.count)))
         return infos.prefix(count).map {

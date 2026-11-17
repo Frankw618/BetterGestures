@@ -82,54 +82,30 @@ struct GestureGlyph: View {
                 }
             }
 
-            switch gesture {
-            case .threeFingerTap:
-                row(3, center: mid, tap: true)
-            case .fourFingerTap:
-                row(4, center: mid, tap: true)
-            case .fiveFingerTap:
-                row(5, center: CGPoint(x: mid.x, y: mid.y + 1), tap: true)
-            case .threeFingerDoubleTap:
-                row(3, center: CGPoint(x: mid.x - 2, y: mid.y + 2), tap: true)
+            switch gesture.kind {
+            case .tap(let fingers):
+                row(fingers, center: CGPoint(x: mid.x, y: mid.y + (fingers == 5 ? 1 : 0)), tap: true)
+            case .doubleTap(let fingers):
+                row(fingers, center: CGPoint(x: mid.x - 2, y: mid.y + CGFloat(fingers - 1)), tap: true)
                 badge(Text(verbatim: "2×"))
-            case .fourFingerDoubleTap:
-                row(4, center: CGPoint(x: mid.x - 2, y: mid.y + 3), tap: true)
-                badge(Text(verbatim: "2×"))
-            case .fiveFingerDoubleTap:
-                row(5, center: CGPoint(x: mid.x - 2, y: mid.y + 4), tap: true)
-                badge(Text(verbatim: "2×"))
-            case .threeFingerClick: badged(3, "cursorarrow.click")
-            case .fourFingerClick: badged(4, "cursorarrow.click")
-            case .fiveFingerClick: badged(5, "cursorarrow.click")
-            case .threeFingerHold: badged(3, "timer")
-            case .fourFingerHold: badged(4, "timer")
-            case .fiveFingerHold: badged(5, "timer")
-            case .tipTapLeft, .tipTapRight:
-                let side: CGFloat = gesture == .tipTapRight ? 1 : -1
-                finger(CGPoint(x: mid.x - side * 6, y: mid.y + 2))
-                finger(CGPoint(x: mid.x + side * 8, y: mid.y - 2), tap: true)
-            case .twoAnchorTipTapLeft, .twoAnchorTipTapRight:
-                let side: CGFloat = gesture == .twoAnchorTipTapRight ? 1 : -1
-                finger(CGPoint(x: mid.x - side * 12, y: mid.y + 2))
-                finger(CGPoint(x: mid.x - side * 3, y: mid.y))
-                finger(CGPoint(x: mid.x + side * 11, y: mid.y - 2), tap: true)
-            case .twoFingerTipTapLeft, .twoFingerTipTapRight:
-                let side: CGFloat = gesture == .twoFingerTipTapRight ? 1 : -1
-                finger(CGPoint(x: mid.x - side * 11, y: mid.y + 2))
-                finger(CGPoint(x: mid.x + side * 2, y: mid.y - 1), tap: true)
-                finger(CGPoint(x: mid.x + side * 13, y: mid.y - 2), tap: true)
-            case .threeFingerSwipeLeft: swipe(3, .left)
-            case .threeFingerSwipeRight: swipe(3, .right)
-            case .threeFingerSwipeUp: swipe(3, .up)
-            case .threeFingerSwipeDown: swipe(3, .down)
-            case .fourFingerSwipeLeft: swipe(4, .left)
-            case .fourFingerSwipeRight: swipe(4, .right)
-            case .fourFingerSwipeUp: swipe(4, .up)
-            case .fourFingerSwipeDown: swipe(4, .down)
-            case .fiveFingerSwipeLeft: swipe(5, .left)
-            case .fiveFingerSwipeRight: swipe(5, .right)
-            case .fiveFingerSwipeUp: swipe(5, .up)
-            case .fiveFingerSwipeDown: swipe(5, .down)
+            case .click(let fingers): badged(fingers, "cursorarrow.click")
+            case .hold(let fingers): badged(fingers, "timer")
+            case .swipe(let fingers, let direction): swipe(fingers, direction)
+            case .tipTap(let layout, let right):
+                let side: CGFloat = right ? 1 : -1
+                switch layout {
+                case .oneAnchor:
+                    finger(CGPoint(x: mid.x - side * 6, y: mid.y + 2))
+                    finger(CGPoint(x: mid.x + side * 8, y: mid.y - 2), tap: true)
+                case .twoAnchors:
+                    finger(CGPoint(x: mid.x - side * 12, y: mid.y + 2))
+                    finger(CGPoint(x: mid.x - side * 3, y: mid.y))
+                    finger(CGPoint(x: mid.x + side * 11, y: mid.y - 2), tap: true)
+                case .twoTappers:
+                    finger(CGPoint(x: mid.x - side * 11, y: mid.y + 2))
+                    finger(CGPoint(x: mid.x + side * 2, y: mid.y - 1), tap: true)
+                    finger(CGPoint(x: mid.x + side * 13, y: mid.y - 2), tap: true)
+                }
             }
         }
         .frame(width: 54, height: 38)

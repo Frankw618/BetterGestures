@@ -30,6 +30,20 @@ struct QueuedPointerShortcutTests {
         }
     }
 
+    @Test func listedMouseTargetRequiresAnIdentifiableOwnerWhenExclusionsAreActive() {
+        let excluded: Set<String> = ["excluded.app"]
+        let unidentified = ShortcutSender.clickOwnerDenial(a, excluded: excluded) { pid in
+            #expect(pid == a.pid)
+            return nil
+        }
+        #expect(unidentified == .targetUnavailable)
+        #expect(ShortcutSender.clickOwnerDenial(a, excluded: excluded) { _ in "excluded.app" } == .excludedApplication)
+        #expect(ShortcutSender.clickOwnerDenial(a, excluded: excluded) { _ in "allowed.app" } == nil)
+        let unexpectedLookup: (pid_t) -> String? = { _ in Issue.record("No owner lookup was needed"); return nil }
+        #expect(ShortcutSender.clickOwnerDenial(nil, excluded: excluded, bundleID: unexpectedLookup) == nil)
+        #expect(ShortcutSender.clickOwnerDenial(a, excluded: [], bundleID: unexpectedLookup) == nil)
+    }
+
     @Test func rapidClosesKeepTheirOriginalWindowAsTabsAndWindowsDisappear() {
         var stack = [a, b]
         var posted: [Window] = []

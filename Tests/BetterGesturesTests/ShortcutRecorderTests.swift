@@ -1,0 +1,70 @@
+import AppKit
+import GestureCore
+import Testing
+@testable import BetterGestures
+
+@MainActor
+struct ShortcutRecorderTests {
+    @MainActor private final class Monitor {
+        var window: Int? = 7
+        var handler: ShortcutRecorder.EventHandler?
+        var installed = 0
+        var removed = 0
+
+        func recorder() -> ShortcutRecorder {
+            ShortcutRecorder(keyWindow: { self.window }, installMonitor: {
+                #expect(self.handler == nil)
+                self.handler = $0
+                self.installed += 1
+                return self.installed
+            }, removeMonitor: { _ in
+                self.handler = nil
+                self.removed += 1
+            })
+        }
+    }
+
+    private func event(_ code: UInt16, flags: NSEvent.ModifierFlags = [], window: Int = 7,
+                       type: NSEvent.EventType = .keyDown) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                                     windowNumber: window, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                     isARepeat: false, keyCode: code))
+    }
+
+    @Test func switchingRowsCommitsOnlyToTheCurrentRow() throws {
+        let monitor = Monitor()
+        let recorder = monitor.recorder()
+        var results: [KeyShortcut] = []
+        recorder.start(for: .threeFingerTap) { _ in Issue.record("The previous row received a shortcut") }
+        let stale = try #require(monitor.handler)
+        recorder.start(for: .fourFingerTap) { results.append($0) }
+        recorder.cancel(for: .threeFingerTap) // a previously visible row disappears
+        let physical = try event(13, flags: .command)
+        #expect(stale(physical) != nil)
+        let active = try #require(monitor.handler)
+        #expect(active(try event(55, flags: .command, type: .flagsChanged)) != nil)
+        #expect(recorder.heldModifiers == .command)
+        #expect(active(physical) == nil)
+        #expect(results == [KeyShortcut(modifiers: .command, keyCode: 13)])
+        #expect(recorder.gesture == nil && monitor.handler == nil)
+        #expect(monitor.installed == 2 && monitor.removed == 2)
+    }
+
+    @Test func losingTheWindowOrLeavingThePaneCancelsWithoutSwallowingTheNextKey() throws {
+        let monitor = Monitor()
+        let recorder = monitor.recorder()
+        recorder.start(for: .threeFingerTap) { _ in Issue.record("Inactive window received a shortcut") }
+        let capture = try #require(monitor.handler)
+        monitor.window = 8
+        #expect(capture(try event(13, flags: .command, window: 8)) != nil)
+        #expect(recorder.gesture == nil)
+        recorder.start(for: .fourFingerTap) { _ in Issue.record("Hidden pane received a shortcut") }
+        let hidden = try #require(monitor.handler)
+        recorder.cancel()
+        #expect(hidden(try event(13, window: 8)) != nil)
+        recorder.start(for: .fiveFingerTap) { _ in Issue.record("Escape was saved") }
+        let escape = try #require(monitor.handler)
+        #expect(escape(try event(53, window: 8)) == nil)
+        #expect(recorder.gesture == nil && monitor.handler == nil)
+    }
+}

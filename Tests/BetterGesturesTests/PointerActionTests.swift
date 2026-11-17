@@ -3,9 +3,95 @@ import Foundation
 import GestureCore
 import IOKit.hidsystem
 import Testing
+import os
 @testable import BetterGestures
 
 struct PointerActionTests {
+    @Test(arguments: [GestureOutcome.targetChanged, .permissionDenied, .excludedApplication])
+    func plainKeyRechecksSystemStateAfterClaimingCommand(denial: GestureOutcome) throws {
+        let context = ActionContext(excludedBundleIDs: ["excluded"], frontmostPID: 10,
+                                    requiresOriginalForeground: true, isCurrent: { true })
+        let claimed = OSAllocatedUnfairLock(initialState: false)
+        var edges: [CGEventType] = []
+        let outcome = ShortcutSender.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(2), heldFlags: [], trusted: {
+                !(denial == .permissionDenied && claimed.withLock { $0 })
+            }, foreground: {
+                guard claimed.withLock({ $0 }) else { return (10, "original") }
+                return (denial == .targetChanged ? 20 : 10, denial == .excludedApplication ? "excluded" : "original")
+            }, keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
+            postEvent: { event in
+                edges.append(event.type)
+                claimed.withLock { $0 = true } // The workspace notification hasn't arrived.
+            })
+        #expect(outcome == denial)
+        #expect(edges == [.flagsChanged, .flagsChanged])
+    }
+
+    @Test(arguments: [false, true])
+    func coveringTheTargetDuringTheFinalAXFocusReadCancelsTheKey(borrowed: Bool) throws {
+        let original = PendingWindowShortcut.Window(id: 101, pid: 7)
+        var hit: CGWindowID = original.id
+        var reason: GestureOutcome?
+        var edges: [CGEventType] = []
+        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"), heldFlags: borrowed ? .maskCommand : [],
+            beforeKey: { ownsModifiers in
+                #expect(ownsModifiers == !borrowed)
+                reason = ShortcutSender.focusedKeyFailure(target: original, until: .now() + .seconds(1), hasFocus: { _ in
+                    hit = 202 // Another window covers the point; the intended AX window still has keyboard focus.
+                    return true
+                }, liveTarget: { _ in PointerClickTarget(window: hit, foregroundPID: original.pid, foregroundBundleID: "original") })
+                return reason == nil
+            }, keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
+            post: { edges.append($0.type) })
+        #expect(!sent && reason == .targetChanged)
+        #expect(edges == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
+    }
+
+    @Test func aStalledFinalRecipientCheckReleasesCommandBeforeTheOverallDeadline() throws {
+        let queue = DispatchQueue(label: "PointerActionTests.blocked-recipient")
+        let unblock = DispatchSemaphore(value: 0)
+        queue.async { _ = unblock.wait(timeout: .now() + .seconds(2)) }
+        defer { unblock.signal() }
+        var edges: [CGEventType] = []
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: true, isCurrent: { true })
+        let deadline = DispatchTime.now() + .seconds(4)
+        let result = ShortcutSender.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), context: context, until: deadline,
+            heldFlags: [], trusted: { true }, foreground: { (10, "original") },
+            keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
+            validationQueue: queue, postEvent: { edges.append($0.type) })
+        #expect(result == .timedOut)
+        #expect(DispatchTime.now() < deadline)
+        #expect(edges == [.flagsChanged, .flagsChanged])
+    }
+
+    @Test func revokingActionDuringCommandLeadCancelsMouseButReleasesCommand() throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: []))
+        var permitted = true
+        var posted: [CGEventType] = []
+        let sent = ShortcutSender.postCommandClick(events, permitsInput: { permitted }, pause: { _ in permitted = false },
+                                                  keyboard: { _ in .init(keyIsPhysicallyDown: false,
+                                                                         sessionFlags: .maskCommand, hardwareFlags: []) },
+                                                  post: { posted.append($0.type) })
+        #expect(!sent)
+        #expect(posted == [.flagsChanged, .flagsChanged])
+    }
+
+    @Test(arguments: [CGEventType.flagsChanged, .keyDown])
+    func revocationReleasesOnlyInputThatHasAlreadyStarted(after edge: CGEventType) throws {
+        let shortcut = try KeyShortcut(parsing: "cmd+w")
+        var permitted = true
+        var posted: [CGEventType] = []
+        let sent = ShortcutSender.postShortcut(shortcut, heldFlags: [], beforeModifiers: { permitted }, beforeKey: { _ in permitted },
+                                              keyboard: { _ in .init(keyIsPhysicallyDown: false,
+                                                                     sessionFlags: .maskCommand, hardwareFlags: []) }) {
+            posted.append($0.type)
+            if $0.type == edge { permitted = false }
+        }
+        #expect(sent == (edge == .keyDown))
+        #expect(posted == (edge == .keyDown ? [.flagsChanged, .keyDown, .keyUp, .flagsChanged] : [.flagsChanged, .flagsChanged]))
+    }
+
     @Test func commandClickHoldsCommandAcrossOneClickAtThePointer() throws {
         // A display arranged to the left of the main display has negative global X coordinates.
         let point = CGPoint(x: -682, y: 195)

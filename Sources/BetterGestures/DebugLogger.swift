@@ -2,8 +2,7 @@ import Foundation
 import GestureCore
 import os
 
-/// prints raw frames to stdout and the unified log in debug mode.
-/// only called from the TouchSource handler (serially), so no lock.
+/// Formats and writes raw frames on a bounded debug queue. A blocked console cannot hold up input.
 final class DebugLogger: @unchecked Sendable {
     static let subsystem = Bundle.main.bundleIdentifier ?? "dev.ozberk.BetterGestures"
     private static let log = Logger(subsystem: subsystem, category: "touch")
@@ -22,8 +21,26 @@ final class DebugLogger: @unchecked Sendable {
     }
 
     private var states: [UInt64: DeviceState] = [:]
+    private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.touchLog", qos: .utility)
+    private let capacity = DispatchSemaphore(value: 64)
 
-    func log(_ frame: TouchFrame) {
+    func enqueue(_ frame: TouchFrame) {
+        enqueue { [self] in log(frame) }
+    }
+
+    func enqueue(_ line: String) {
+        enqueue { [self] in emit(line) }
+    }
+
+    private func enqueue(_ write: @escaping @Sendable () -> Void) {
+        guard capacity.wait(timeout: .now()) == .success else { return }
+        queue.async { [self] in
+            defer { capacity.signal() }
+            write()
+        }
+    }
+
+    private func log(_ frame: TouchFrame) {
         var s = states[frame.deviceID, default: DeviceState()]
         defer { states[frame.deviceID] = s }
 

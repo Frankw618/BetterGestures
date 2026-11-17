@@ -11,6 +11,25 @@ struct WindowGeometryTests {
     private let frame = CGRect(x: -600, y: 75, width: 540, height: 420)
     private let otherFrame = CGRect(x: -500, y: 140, width: 560, height: 400)
 
+    @Test func aSuccessfulAXHitOnASameProcessSiblingCannotAuthorizeTheTarget() {
+        // The panel accepts the AppKit hit but the app's AX tree points to its main window.
+        for (owner, number, expected) in [(target.pid, target.id, true), (target.pid, sibling.id, false),
+                                          (otherApp.pid, target.id, false)] {
+            #expect(WindowGeometry.identifies(target, ownerPID: owner, windowNumber: number) {
+                Issue.record("A reported window identity must not be overridden by geometry")
+                return true
+            } == expected)
+        }
+    }
+
+    @Test func missingAXWindowNumberRequiresFreshUniqueGeometry() {
+        var matching = true
+        let verify = { WindowGeometry.identifies(target, ownerPID: target.pid, windowNumber: nil) { matching } }
+        #expect(verify())
+        matching = false
+        #expect(!verify())
+    }
+
     private func uniqueAXIndex(for target: Window, in windows: [WindowGeometry], axFrames: [CGRect?]) -> Int? {
         WindowGeometry.uniqueAXWindow(for: target, in: windows, canContinue: { true },
                                       axWindows: { Array(axFrames.indices) }, frameOf: { axFrames[$0] })
