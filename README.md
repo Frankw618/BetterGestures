@@ -50,7 +50,7 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 17, 2026 update installed **1.1.7 (build 12)** from local tag `personal/v1.1.7-build.12`. Its rollback copy was **1.1.6 (build 11)**. Build 10 is also archived under `rollbacks.noindex/bettergestures-personal-1.1.5-build-10-ad7e0e3.zip` with an adjacent SHA-256 file. Later updates can replace the rollback slot. To check which build is available before rolling back, run:
+The November 17, 2026 update installed **1.1.8 (build 13)** from local tag `personal/v1.1.8-build.13` after a physical three-finger tap on a Bilibili recommendation in Safari opened one new tab and kept the original video playing. Its rollback copy was **1.1.7 (build 12)**. Build 10 is also archived under `rollbacks.noindex/bettergestures-personal-1.1.5-build-10-ad7e0e3.zip` with an adjacent SHA-256 file. Later updates can replace the rollback slot. To check which build is available before rolling back, run:
 
 ```sh
 plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
