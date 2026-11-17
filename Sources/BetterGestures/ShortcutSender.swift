@@ -29,28 +29,24 @@ enum ShortcutSender {
 
         // Pin AppKit's exact hit as soon as the main thread is available, independently of
         // earlier AX work. Never wait for the main thread while holding the touch callback lock.
-        let selection = OSAllocatedUnfairLock<CGWindowID?>(initialState: nil)
-        let capture = DispatchGroup()
-        DispatchQueue.main.async(group: capture) {
-            guard DispatchTime.now() < deadline else { return }
-            let id = PendingWindowShortcut.interactiveWindow(at: point)
-            selection.withLock { $0 = id }
-        }
+        let originalHit = PendingWindowShortcut.captureHit(at: point, until: deadline)
         queue.async {
-            guard Accessibility.isTrusted, capture.wait(timeout: deadline) == .success,
-                  let id = selection.withLock({ $0 }) else { completion(false); return }
+            guard DispatchTime.now() < deadline, Accessibility.isTrusted, let id = originalHit()
+            else { completion(false); return }
+            let hitWindow = { PendingWindowShortcut.captureHit(at: point, until: deadline)() }
             let pending = PendingWindowShortcut(windows: windows, deadline: deadline, intendedWindow: id)
             let sent = pending.perform(
                 currentWindows: PendingWindowShortcut.windows(at: point),
-                hitWindow: { PendingWindowShortcut.hitWindow(at: point) },
+                hitWindow: hitWindow,
                 focus: { target -> PointerWindow? in
-                    guard let window = PointerWindow(at: point, owner: target.pid, excluding: excludedBundleIDs),
-                          PendingWindowShortcut.hitWindow(at: point) == target.id,
-                          window.focus(until: deadline) else { return nil }
+                    guard let window = PointerWindow(at: point, target: target, excluding: excludedBundleIDs, until: deadline),
+                          hitWindow() == target.id, window.focus() else { return nil }
                     return window
                 },
+                isFocused: { $0.isFocused },
                 post: { window in
-                    window.isFocused && DispatchTime.now() < deadline && post(shortcut, to: window.pid)
+                    // Focus can move within the same PID during the last main-thread hit test.
+                    window.hasFocus && DispatchTime.now() < deadline && post(shortcut, to: window.pid)
                 }
             )
             if sent { alignmentFeedback() }

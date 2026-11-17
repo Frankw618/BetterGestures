@@ -24,7 +24,9 @@ The first launch creates these gesture bindings if the configuration file is mis
 | ⌥⇧Space | Open or activate ChatGPT |
 | ⌃⇧Space | Open or activate Terminal |
 
-The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. The three default gesture actions give alignment haptic feedback when sent. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
+The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each window-focused shortcut keeps its own 500 ms deadline through queueing, window matching and the final focus check.
+
+The three default gesture actions give alignment haptic feedback when sent. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
 
 ## Install the personal build
 

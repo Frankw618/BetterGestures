@@ -407,6 +407,27 @@ struct TipTapVariantTests {
         #expect(s.recognized == [.twoAnchorTipTapLeft])
     }
 
+    @Test(arguments: [
+        [Gesture.twoAnchorTipTapLeft, .twoAnchorTipTapLeft, .twoAnchorTipTapLeft],
+        [Gesture.twoAnchorTipTapLeft, .twoAnchorTipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight],
+    ])
+    func rapidTwoAnchorTipTapsFireOnceOnEachLift(_ gestures: [Gesture]) {
+        var s = Script()
+        s.recognizer.tuning.tipTapAnchorMinHold = 0.1
+        s.hold(0.105, left, right)
+        var expected: [RecognitionEvent] = []
+        for gesture in gestures {
+            let x = gesture == .twoAnchorTipTapLeft ? 0.2 : 0.7
+            s.frame([left, right, touch(3, x, 0.5)])
+            #expect(s.events == expected)
+            s.frame([left, right])
+            expected.append(.recognized(gesture))
+            #expect(s.events == expected)
+        }
+        s.liftAll()
+        #expect(s.events == expected)
+    }
+
     @Test func tapBetweenAnchorsIsRejected() {
         var s = Script()
         let a = touch(1, 0.3, 0.5), b = touch(2, 0.7, 0.5)
