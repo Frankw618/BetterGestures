@@ -108,10 +108,7 @@ public struct GestureRecognizer: Sendable {
     }
 
     public mutating func process(_ frame: TouchFrame) -> [RecognitionEvent] {
-        var state = devices[frame.deviceID, default: DeviceState()]
-        let events = state.process(frame, tuning: tuning, awaited: awaitedDoubleTaps)
-        devices[frame.deviceID] = state
-        return events
+        devices[frame.deviceID, default: DeviceState()].process(frame, tuning: tuning, awaited: awaitedDoubleTaps)
     }
 
     /// when a pending single tap expires (device clock) if the second tap never came. the trackpad
@@ -129,20 +126,14 @@ public struct GestureRecognizer: Sendable {
     /// rest of the session produces nothing else; otherwise empty (a normal click). the click gesture
     /// is always last; a single tap held for a double tap may be released before it.
     public mutating func click() -> [RecognitionEvent] {
-        guard let (id, state) = devices.max(by: { $0.value.contacts.count < $1.value.contacts.count })
+        guard let id = devices.max(by: { $0.value.contacts.count < $1.value.contacts.count })?.key
         else { return [] }
-        var updated = state
-        let events = updated.click()
-        devices[id] = updated
-        return events
+        return devices[id]?.click() ?? []
     }
 
     /// reports a pending single tap whose time is up. `time` is on the device clock.
     public mutating func flush(deviceID: UInt64, time: Double) -> [RecognitionEvent] {
-        guard var state = devices[deviceID] else { return [] }
-        let events = state.flush(time: time, tuning: tuning)
-        devices[deviceID] = state
-        return events
+        devices[deviceID]?.flush(time: time, tuning: tuning) ?? []
     }
 }
 
@@ -239,7 +230,7 @@ private struct DeviceState: Sendable {
 
     mutating func process(_ frame: TouchFrame, tuning: RecognizerTuning, awaited: Set<Gesture>) -> [RecognitionEvent] {
         let now = frame.timestamp
-        let active = frame.touches.filter { $0.phase == .making || $0.phase == .touching }
+        let active = frame.touches.filter(\.phase.isPressed)
         let activeIDs = Set(active.map(\.id))
         let landed = active.filter { contacts[$0.id] == nil }
         let lifted = Set(contacts.keys).subtracting(activeIDs)

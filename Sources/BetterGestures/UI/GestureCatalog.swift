@@ -105,7 +105,7 @@ enum GestureGroup: CaseIterable, Identifiable {
     var gestures: [Gesture] {
         switch self {
         case .taps: [.threeFingerTap, .fourFingerTap, .fiveFingerTap]
-        case .doubleTaps: [.threeFingerDoubleTap, .fourFingerDoubleTap, .fiveFingerDoubleTap]
+        case .doubleTaps: Gesture.doubleTaps
         case .holds: [.threeFingerHold, .fourFingerHold, .fiveFingerHold]
         case .clicks: [.threeFingerClick, .fourFingerClick, .fiveFingerClick]
         case .threeFingerSwipes: [.threeFingerSwipeLeft, .threeFingerSwipeRight, .threeFingerSwipeUp, .threeFingerSwipeDown]

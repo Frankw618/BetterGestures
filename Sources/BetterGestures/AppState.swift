@@ -30,7 +30,11 @@ final class AppState {
     }
     /// keep listening while the settings window is open (live view, row highlights).
     var isSettingsOpen = false {
-        didSet { if isSettingsOpen != oldValue { sync() } }
+        didSet {
+            guard isSettingsOpen != oldValue else { return }
+            if isSettingsOpen { refreshLoginItemStatus() }
+            sync()
+        }
     }
     /// no shortcuts are sent while the settings window is in front, gestures only light up.
     var isSettingsKey = false {
@@ -46,14 +50,14 @@ final class AppState {
     /// set when the event filter (scroll blocking, click gestures) couldn't be installed.
     private(set) var inputFilterError: String?
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
-    private(set) var loginItemStatus = SMAppService.mainApp.status
+    private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var devices: [TouchSource.Device] = []
     private(set) var history: [LogEntry] = []
     /// last recognized gesture, for the row highlight and the menu.
     private(set) var lastRecognized: LogEntry?
 
     @ObservationIgnored private let pipeline = TouchPipeline()
-    @ObservationIgnored private lazy var source = TouchSource { [pipeline] in pipeline.handle($0) }
+    @ObservationIgnored private lazy var source = TouchSource(handler: pipeline.handle, reset: pipeline.reset)
     @ObservationIgnored private lazy var inputFilter = InputFilter(
         fingerState: { [pipeline] in pipeline.fingerState() },
         onClick: { [pipeline] in pipeline.click() })
@@ -115,8 +119,9 @@ final class AppState {
     var tuning: RecognizerTuning {
         get { configStore.config?.tuning ?? RecognizerTuning() }
         set {
+            guard let current = configStore.config?.tuning, current != newValue else { return }
             configStore.config?.tuning = newValue
-            applyConfig()
+            sync()
         }
     }
 
@@ -172,7 +177,7 @@ final class AppState {
                 lastError = String(localized: "Girişte başlat: \(error.localizedDescription)")
                 Self.log.error("\(self.lastError ?? "", privacy: .public)")
             }
-            loginItemStatus = SMAppService.mainApp.status
+            refreshLoginItemStatus()
         }
     }
 
@@ -196,6 +201,10 @@ final class AppState {
             isAccessibilityTrusted = trusted
             sync()  // install the event filter if the permission was just granted
         }
+        if isSettingsOpen { refreshLoginItemStatus() }
+    }
+
+    private func refreshLoginItemStatus() {
         let status = SMAppService.mainApp.status
         if status != loginItemStatus { loginItemStatus = status }
     }
@@ -235,7 +244,6 @@ final class AppState {
             startListening()
         } else if !shouldListen, source.isListening {
             source.stop()
-            pipeline.reset()
             devices = []
         }
     }
@@ -253,7 +261,6 @@ final class AppState {
     }
 
     private func startListening() {
-        pipeline.reset()
         devices = source.start()
         for d in devices {
             logger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),

@@ -11,6 +11,25 @@ struct QueuedPointerShortcutTests {
     let b = Window(id: 21, pid: 123)
     let overlay = Window(id: 30, pid: 456)
 
+    @Test func mouseHitMustMatchOriginalStackThroughTheBackgroundWindow() {
+        let target = PointerClickTarget(window: a.id, foregroundPID: overlay.pid, foregroundBundleID: "test.front")
+        #expect(target.matchesStack([overlay, a, b], [overlay, a]))
+        #expect(!target.matchesStack([overlay, a], [a]))
+        #expect(!target.matchesStack([overlay, a], nil))
+        #expect(target != PointerClickTarget(window: b.id, foregroundPID: overlay.pid, foregroundBundleID: "test.front"))
+        #expect(target != PointerClickTarget(window: a.id, foregroundPID: a.pid, foregroundBundleID: "test.other"))
+    }
+
+    @Test func desktopOrUnlistedMouseTargetRequiresAnUnchangedStack() {
+        for id: CGWindowID? in [nil, 1234] {
+            let target = PointerClickTarget(window: id, foregroundPID: a.pid, foregroundBundleID: nil)
+            #expect(target.matchesStack([], []))
+            #expect(target.matchesStack([a, b], [a, b]))
+            #expect(!target.matchesStack([a, b], [a]))
+            #expect(!target.matchesStack([], nil))
+        }
+    }
+
     @Test func rapidClosesKeepTheirOriginalWindowAsTabsAndWindowsDisappear() {
         var stack = [a, b]
         var posted: [Window] = []

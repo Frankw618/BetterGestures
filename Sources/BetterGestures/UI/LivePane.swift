@@ -32,7 +32,7 @@ private struct TrackpadView: View {
     let frame: TouchFrame?
 
     private var touches: [TouchPoint] { frame?.touches ?? [] }
-    private var fingerCount: Int { touches.filter { $0.phase == .making || $0.phase == .touching }.count }
+    private var fingerCount: Int { touches.count(where: \.phase.isPressed) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -50,7 +50,7 @@ private struct TrackpadView: View {
 
                 for t in touches {
                     let p = CGPoint(x: t.x * size.width, y: (1 - t.y) * size.height)
-                    let pressed = t.phase == .making || t.phase == .touching
+                    let pressed = t.phase.isPressed
                     let r: CGFloat = pressed ? 15 : 11
                     let circle = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
                     if pressed {

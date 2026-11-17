@@ -79,11 +79,9 @@ static int deviceCount;
 
 static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, double timestamp, int frame) {
     pthread_mutex_lock(&lock);
-    if (frameHandler) {
-        uint64_t deviceID = 0;
-        for (int i = 0; i < deviceCount; i++) {
-            if (devices[i] == device) { deviceID = infos[i].deviceID; break; }
-        }
+    for (int index = 0; frameHandler && index < deviceCount; index++) {
+        // A late callback from a removed device does not belong to the current listener.
+        if (devices[index] != device) continue;
         MTBTouch out[MAX_TOUCHES];
         int n = count < 0 ? 0 : (count < MAX_TOUCHES ? count : MAX_TOUCHES);
         for (int i = 0; i < n; i++) {
@@ -103,7 +101,8 @@ static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, dou
                 .density = t->density,
             };
         }
-        frameHandler(frameContext, deviceID, out, n, timestamp, frame);
+        frameHandler(frameContext, infos[index].deviceID, out, n, timestamp, frame);
+        break;
     }
     pthread_mutex_unlock(&lock);
 }

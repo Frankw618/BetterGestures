@@ -39,6 +39,8 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
 
     public var id: String { rawValue }
 
+    public static let doubleTaps = allCases.compactMap(\.doubleTap)
+
     /// the double-tap counterpart of an n-finger tap, if any.
     var doubleTap: Gesture? {
         switch self {

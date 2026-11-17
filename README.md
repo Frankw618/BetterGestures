@@ -28,6 +28,8 @@ The TipTaps skip the shortcut if the window under the pointer changes while the 
 
 Command-click presses Command 80 ms before sending the mouse click and releases it immediately afterward. This timing lets a three-finger tap open a Bilibili recommendation in a new Safari tab while the original video keeps playing. If Command is already held, the gesture sends the click immediately and leaves the key held.
 
+The click uses the original pointer position. If the window receiving the click or the foreground app changes before mouse-down, BetterGestures cancels it without haptic feedback. A window in the background can still receive a Command-click. Keyboard shortcuts also borrow requested modifiers that are already held.
+
 The three default gesture actions give alignment haptic feedback when sent. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
 
 ## Install the personal build

@@ -21,16 +21,21 @@ struct PendingWindowShortcut: Sendable {
                            post: (Prepared) -> Bool) -> Bool {
         guard DispatchTime.now() < deadline, hitWindow() == intendedWindow,
               let index = windows.firstIndex(where: { $0.id == intendedWindow }),
-              currentWindows().prefix(index + 1).elementsEqual(windows[...index]),
+              Self.sameStack(windows, currentWindows(), through: index),
               let prepared = focus(windows[index]), isFocused(prepared), hitWindow() == intendedWindow,
               DispatchTime.now() < deadline else { return false }
         return post(prepared)
     }
 
-    static func windows(at point: CGPoint) -> [Window] {
+    static func sameStack(_ original: [Window], _ current: [Window], through index: Int?) -> Bool {
+        guard let index else { return original == current }
+        return current.prefix(index + 1).elementsEqual(original[...index])
+    }
+
+    static func windows(at point: CGPoint) -> [Window]? {
         // IDs, owners and bounds are public metadata. No pixels, titles or screen capture.
         guard let records = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
-                as? [NSDictionary] else { return [] }
+                as? [NSDictionary] else { return nil }
         return records.compactMap { record in
             guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds), frame.contains(point),
@@ -43,12 +48,18 @@ struct PendingWindowShortcut: Sendable {
     /// Schedule the hit immediately. Each worker wait shares the gesture deadline, even if
     /// the main thread is busy; an expired block never performs a late hit test.
     static func captureHit(at point: CGPoint, until deadline: DispatchTime) -> @Sendable () -> CGWindowID? {
-        let result = OSAllocatedUnfairLock<CGWindowID?>(initialState: nil)
+        captureOnMain(until: deadline) { interactiveWindow(at: point) }
+    }
+
+    static func captureOnMain<Value: Sendable>(until deadline: DispatchTime,
+                                               read: @escaping @MainActor @Sendable () -> Value?)
+        -> @Sendable () -> Value? {
+        let result = OSAllocatedUnfairLock<Value?>(initialState: nil)
         let done = DispatchGroup()
         DispatchQueue.main.async(group: done) {
             guard DispatchTime.now() < deadline else { return }
-            let id = interactiveWindow(at: point)
-            result.withLock { $0 = id }
+            let value = read()
+            result.withLock { $0 = value }
         }
         return {
             guard done.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return nil }
@@ -62,6 +73,30 @@ struct PendingWindowShortcut: Sendable {
         let screenPoint = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).maxY - point.y)
         let number = NSWindow.windowNumber(at: screenPoint, belowWindowWithWindowNumber: 0)
         return number > 0 ? CGWindowID(exactly: number) : nil
+    }
+}
+
+/// A background window is a legitimate mouse target. Remember its identity separately from the
+/// foreground app, which receives the global Command transitions.
+struct PointerClickTarget: Equatable, Sendable {
+    let window: CGWindowID?
+    let foregroundPID: pid_t?
+    let foregroundBundleID: String?
+
+    static func capture(at point: CGPoint, until deadline: DispatchTime) -> @Sendable () -> Self? {
+        PendingWindowShortcut.captureOnMain(until: deadline) {
+            let foreground = NSWorkspace.shared.frontmostApplication
+            return Self(window: PendingWindowShortcut.interactiveWindow(at: point),
+                        foregroundPID: foreground?.processIdentifier, foregroundBundleID: foreground?.bundleIdentifier)
+        }
+    }
+
+    /// The AppKit hit may have completed after a window disappeared. Check it against the stack
+    /// sampled at gesture time. For unlisted/system surfaces compare the entire available stack.
+    func matchesStack(_ original: [PendingWindowShortcut.Window], _ current: [PendingWindowShortcut.Window]?) -> Bool {
+        guard let current else { return false }
+        let index = original.firstIndex { $0.id == window }
+        return PendingWindowShortcut.sameStack(original, current, through: index)
     }
 }
 

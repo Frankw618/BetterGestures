@@ -17,10 +17,18 @@ final class TouchSource: @unchecked Sendable {
     }
 
     private let handler: @Sendable (TouchFrame) -> Void
+    private let reset: () -> Void
+    private let startDevices: (TouchSource) -> [Device]
+    private let stopDevices: () -> Void
     private(set) var isListening = false
 
-    init(handler: @escaping @Sendable (TouchFrame) -> Void) {
+    init(handler: @escaping @Sendable (TouchFrame) -> Void, reset: @escaping () -> Void,
+         startDevices: @escaping (TouchSource) -> [Device] = TouchSource.startHardware,
+         stopDevices: @escaping () -> Void = MTBStop) {
         self.handler = handler
+        self.reset = reset
+        self.startDevices = startDevices
+        self.stopDevices = stopDevices
     }
 
     /// called on the main queue when a device is plugged or unplugged. set it once.
@@ -35,7 +43,22 @@ final class TouchSource: @unchecked Sendable {
     /// call from the main thread. if already listening, rescans the device list.
     @discardableResult
     func start() -> [Device] {
-        let context = Unmanaged.passUnretained(self).toOpaque()
+        if isListening { stop() }
+        let devices = startDevices(self)
+        // An empty scan still needs hotplug notifications to retry.
+        isListening = true
+        return devices
+    }
+
+    func stop() {
+        guard isListening else { return }
+        stopDevices()  // Drains in-flight frame callbacks before their state is cleared.
+        reset()
+        isListening = false
+    }
+
+    private static func startHardware(_ source: TouchSource) -> [Device] {
+        let context = Unmanaged.passUnretained(source).toOpaque()
         MTBStart({ context, deviceID, touches, count, timestamp, frame in
             let source = Unmanaged<TouchSource>.fromOpaque(context!).takeUnretainedValue()
             let buffer = UnsafeBufferPointer(start: touches, count: Int(count))
@@ -46,16 +69,6 @@ final class TouchSource: @unchecked Sendable {
                 touches: buffer.map(TouchSource.point)
             ))
         }, context)
-        isListening = true
-        return devices
-    }
-
-    func stop() {
-        MTBStop()
-        isListening = false
-    }
-
-    var devices: [Device] {
         var infos = [MTBDeviceInfo](repeating: MTBDeviceInfo(), count: 8)
         let count = Int(MTBGetDevices(&infos, Int32(infos.count)))
         return infos.prefix(count).map {

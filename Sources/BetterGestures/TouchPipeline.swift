@@ -57,7 +57,13 @@ final class TouchPipeline: @unchecked Sendable {
             // Frames from a still-held contact must not start a fresh gesture in the new mode.
             awaitingLift = fingers.withLock { Set($0.counts.filter { $0.value > 0 }.keys) }
         }
+        let windowChanged = settings.tuning.doubleTapWindow != newValue.tuning.doubleTapWindow
         settings = newValue
+        recognizer.tuning = newValue.tuning
+        // Outside preview, only mapped double taps should delay a single tap.
+        let doubles = Set(Gesture.doubleTaps)
+        recognizer.awaitedDoubleTaps = newValue.previewing ? doubles : doubles.intersection(newValue.bindings.keys)
+        if windowChanged { scheduleFlushes() }
     }
 
     /// gesture decisions go to this closure (on the touch side's thread).
@@ -88,7 +94,7 @@ final class TouchPipeline: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         frames.withLock { $0[frame.deviceID] = frame }
-        let pressed = frame.touches.count { $0.phase == .making || $0.phase == .touching }
+        let pressed = frame.touches.count(where: \.phase.isPressed)
         fingers.withLock { state in
             if state.maxCount == 0, pressed > 0 { state.touchEpoch += 1 }
             state.counts[frame.deviceID] = pressed
@@ -100,7 +106,6 @@ final class TouchPipeline: @unchecked Sendable {
             return
         }
         clockOffsets[frame.deviceID] = ProcessInfo.processInfo.systemUptime - frame.timestamp
-        configure(settings)
         deliver(recognizer.process(frame), settings)
         scheduleFlushes()
     }
@@ -136,18 +141,8 @@ final class TouchPipeline: @unchecked Sendable {
         defer { lock.unlock() }
         guard scheduledDeadlines[device] == deadline, let offset = clockOffsets[device] else { return }
         scheduledDeadlines[device] = nil
-        configure(settings)
         deliver(recognizer.flush(deviceID: device, time: ProcessInfo.processInfo.systemUptime - offset), settings)
         scheduleFlushes()
-    }
-
-    /// call with `lock` held.
-    private func configure(_ current: Settings) {
-        if recognizer.tuning != current.tuning { recognizer.tuning = current.tuning }
-        // waiting for an unmapped double tap would just delay a mapped single tap.
-        let doubles: Set<Gesture> = [.threeFingerDoubleTap, .fourFingerDoubleTap, .fiveFingerDoubleTap]
-        let awaited = current.previewing ? doubles : doubles.intersection(current.bindings.keys)
-        if recognizer.awaitedDoubleTaps != awaited { recognizer.awaitedDoubleTaps = awaited }
     }
 
     /// call with `lock` held.

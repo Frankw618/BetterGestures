@@ -10,7 +10,7 @@ import os
 /// - click: asks `onClick` on every press; if the click was used as a gesture, the press, drags
 ///   and release are swallowed.
 ///
-/// the tap runs on its own thread; `blockedTouch` and `swallowedButton` are only used there.
+/// the tap runs on its own thread; `blockedTouch` and `swallowedButtons` are only used there.
 final class InputFilter: @unchecked Sendable {
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "input")
 
@@ -27,8 +27,8 @@ final class InputFilter: @unchecked Sendable {
     /// the touch that had 3+ fingers down. as fingers lift one by one the system starts a new scroll
     /// with the remaining two; that and the momentum after it belong to this touch and get swallowed.
     private var blockedTouch: Int?
-    /// button whose press was swallowed; its events are swallowed until it's released.
-    private var swallowedButton: CGMouseButton?
+    /// Each captured button owns its drag and release, including when both buttons overlap.
+    private var swallowedButtons: Set<CGMouseButton> = []
 
     init(fingerState: @escaping @Sendable () -> TouchPipeline.FingerState, onClick: @escaping @Sendable () -> Bool) {
         self.fingerState = fingerState
@@ -71,7 +71,7 @@ final class InputFilter: @unchecked Sendable {
     }
 
     /// true if the event should be dropped.
-    fileprivate func shouldDrop(_ type: CGEventType, _ event: CGEvent) -> Bool {
+    func shouldDrop(_ type: CGEventType, _ event: CGEvent) -> Bool {
         // A synthesized Command-click is the output of a gesture, even if fingers are still down.
         if event.getIntegerValueField(.eventSourceUserData) == ShortcutSender.commandClickEventTag {
             return false
@@ -81,7 +81,7 @@ final class InputFilter: @unchecked Sendable {
             // the system found the tap too slow and disabled it; turn it back on.
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             // we may have missed a release while disabled; don't leave a button stuck.
-            swallowedButton = nil
+            swallowedButtons.removeAll(keepingCapacity: true)
             Self.log.notice("event filter was disabled by the system, turned it back on")
             return false
         case .scrollWheel:
@@ -89,8 +89,8 @@ final class InputFilter: @unchecked Sendable {
         case .leftMouseDown, .rightMouseDown:
             let button: CGMouseButton = type == .leftMouseDown ? .left : .right
             let swallow = options.withLock({ $0.captureClicks }) && fingerState().maxCount >= 3 && onClick()
-            // new press: if the release of an earlier swallowed press got lost, don't swallow this one's events.
-            swallowedButton = swallow ? button : nil
+            // A new press replaces any stale state for this button only.
+            if swallow { swallowedButtons.insert(button) } else { swallowedButtons.remove(button) }
             return swallow
         case .leftMouseDragged, .leftMouseUp:
             return dropButtonEvent(.left, released: type == .leftMouseUp)
@@ -102,9 +102,8 @@ final class InputFilter: @unchecked Sendable {
     }
 
     private func dropButtonEvent(_ button: CGMouseButton, released: Bool) -> Bool {
-        guard swallowedButton == button else { return false }
-        if released { swallowedButton = nil }
-        return true
+        if released { return swallowedButtons.remove(button) != nil }
+        return swallowedButtons.contains(button)
     }
 
     private func shouldDropScroll(_ event: CGEvent) -> Bool {

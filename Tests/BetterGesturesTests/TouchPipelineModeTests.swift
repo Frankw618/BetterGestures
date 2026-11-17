@@ -57,6 +57,24 @@ struct TouchPipelineModeTests {
         #expect(decisions.withLock { $0 } == [.fourFingerTap])
     }
 
+    @Test func shorteningTheDoubleTapWindowReschedulesALiftedTapWithoutAnotherFrame() {
+        let pipeline = TouchPipeline()
+        let released = DispatchSemaphore(value: 0)
+        pipeline.setEventHandler { event in
+            if event.recognized && event.gesture == .threeFingerTap { released.signal() }
+        }
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerDoubleTap: .commandClick])
+        settings.tuning.doubleTapWindow = 30
+        pipeline.apply(settings)
+        pipeline.handle(frame(10, device: 1, fingers: 3))
+        pipeline.handle(frame(10.05, device: 1, fingers: 0))
+        #expect(released.wait(timeout: .now()) == .timedOut)
+
+        settings.tuning.doubleTapWindow = 0.03
+        pipeline.apply(settings)
+        #expect(released.wait(timeout: .now() + 2) == .success)
+    }
+
     @Test func fingersHeldAcrossPreviewExitMustLiftBeforeTheyCanTriggerAgain() {
         let pipeline = TouchPipeline()
         let decisions = OSAllocatedUnfairLock(initialState: [GestureCore.Gesture]())

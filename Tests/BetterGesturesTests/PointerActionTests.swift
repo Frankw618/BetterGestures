@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import GestureCore
+import IOKit.hidsystem
 import Testing
 @testable import BetterGestures
 
@@ -43,9 +45,10 @@ struct PointerActionTests {
         ShortcutSender.postCommandClick(events, pause: { seconds in
             pauses.append(seconds)
             clock += CGEventTimestamp(seconds * 1_000_000_000)
-        }, keyboard: {
+        }, keyboard: { _ in
             // Shift was released and the right Command and Option keys were pressed during the lead.
-            (false, [.maskCommand, .maskAlternate])
+            .init(keyIsPhysicallyDown: false, sessionFlags: [.maskCommand, .maskAlternate],
+                  hardwareFlags: [.maskCommand, .maskAlternate])
         }, now: { clock }, post: { posted.append($0) })
 
         #expect(pauses == [0.080])
@@ -58,9 +61,9 @@ struct PointerActionTests {
     @Test func physicalCommandHasNoLeadAndNoArtificialRelease() throws {
         let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: .maskCommand))
         var posted: [CGEventType] = []
-        ShortcutSender.postCommandClick(events, pause: { _ in Issue.record("Unexpected delay") }, keyboard: {
+        ShortcutSender.postCommandClick(events, pause: { _ in Issue.record("Unexpected delay") }, keyboard: { _ in
             Issue.record("Unexpected release")
-            return (true, .maskCommand)
+            return .init(keyIsPhysicallyDown: true, sessionFlags: .maskCommand, hardwareFlags: .maskCommand)
         }, post: { posted.append($0.type) })
         #expect(posted == [.leftMouseDown, .leftMouseUp])
     }
@@ -68,8 +71,84 @@ struct PointerActionTests {
     @Test func leftCommandPressedDuringTheLeadStaysDown() throws {
         let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: []))
         var posted: [CGEventType] = []
-        ShortcutSender.postCommandClick(events, pause: { _ in }, keyboard: { (true, .maskCommand) },
+        ShortcutSender.postCommandClick(events, pause: { _ in }, keyboard: { _ in
+            .init(keyIsPhysicallyDown: true, sessionFlags: .maskCommand, hardwareFlags: .maskCommand)
+        },
                                        post: { posted.append($0.type) })
         #expect(posted == [.flagsChanged, .leftMouseDown, .leftMouseUp])
+    }
+
+    @Test func windowChangeDuringCommandLeadCancelsMousePairAndRestoresSoftwareHeldShift() throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: .maskShift))
+        var stillHitsOriginal = true
+        var posted: [CGEvent] = []
+        let sent = ShortcutSender.postCommandClick(events, canClick: { stillHitsOriginal },
+                                                  pause: { _ in stillHitsOriginal = false },
+                                                  keyboard: { _ in .init(keyIsPhysicallyDown: false,
+                                                                         sessionFlags: [.maskShift, .maskCommand],
+                                                                         hardwareFlags: []) },
+                                                  post: { posted.append($0) })
+        #expect(!sent)
+        #expect(posted.map(\.type) == [.flagsChanged, .flagsChanged])
+        #expect(posted.map(\.flags) == [[.maskShift, .maskCommand], .maskShift])
+    }
+
+    @Test func replacementWhileQueuedDoesNotSendAnyInputOrDelay() throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: []))
+        let sent = ShortcutSender.postCommandClick(events, canClick: { false },
+                                                  pause: { _ in Issue.record("Unexpected delay") },
+                                                  post: { _ in Issue.record("Unexpected input") })
+        #expect(!sent)
+    }
+
+    @Test func shortRemainingBudgetAllowsOnlyAClickThatNeedsNoLead() throws {
+        let deadline = DispatchTime(uptimeNanoseconds: 100_000_000)
+        for flags: CGEventFlags in [[], .maskCommand] {
+            let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: flags))
+            var posted: [CGEventType] = []
+            let sent = ShortcutSender.postCommandClick(events, deadline: deadline,
+                                                      pause: { _ in Issue.record("Unexpected delay") },
+                                                      now: { 21_000_000 }, post: { posted.append($0.type) })
+            #expect(sent == flags.contains(.maskCommand))
+            #expect(posted == (sent ? [.leftMouseDown, .leftMouseUp] : []))
+        }
+    }
+
+    @Test func shortcutBorrowsHeldCommandAndReleasesOnlyTheShiftItPressed() throws {
+        let shortcut = try KeyShortcut(parsing: "cmd+shift+t")
+        let flags: CGEventFlags = [.maskCommand, .maskAlternate]
+        var events: [CGEvent] = []
+        let sent = ShortcutSender.postShortcut(shortcut, heldFlags: flags, keyboard: { key in
+            #expect(key == 56)
+            return .init(keyIsPhysicallyDown: false, sessionFlags: flags.union(.maskShift), hardwareFlags: [])
+        }, post: { events.append($0) })
+        #expect(sent)
+        #expect(events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+        #expect(events.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [56, 17, 17, 56])
+        #expect(events.map(\.flags) == [flags.union(.maskShift), [.maskCommand, .maskShift],
+                                      [.maskCommand, .maskShift], flags])
+    }
+
+    @Test func shortcutReleasesOwnedModifiersInReverseWithoutResurrectingThem() throws {
+        let shortcut = try KeyShortcut(parsing: "ctrl+cmd+right")
+        var posted: [CGEvent] = []
+        let rightCommand = CGEventFlags(rawValue: UInt64(NX_DEVICERCMDKEYMASK))
+        let leftControl = CGEventFlags(rawValue: UInt64(NX_DEVICELCTLKEYMASK))
+        let external: CGEventFlags = [.maskShift, rightCommand, .maskCommand]
+        #expect(ShortcutSender.postShortcut(shortcut, heldFlags: .maskShift, keyboard: { _ in
+            .init(keyIsPhysicallyDown: false, sessionFlags: external.union([leftControl, .maskControl]), hardwareFlags: [])
+        }, post: { posted.append($0) }))
+        #expect(posted.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [59, 55, 124, 124, 55, 59])
+        #expect(posted[2].flags == [.maskCommand, .maskControl, .maskNumericPad, .maskSecondaryFn])
+        #expect(posted.suffix(2).map(\.flags) == [external.union(.maskControl), external])
+    }
+
+    @Test func physicalTakeoverAlsoPreventsAnArtificialReleaseForShortcuts() throws {
+        let shortcut = try KeyShortcut(parsing: "cmd+t")
+        var posted: [CGEventType] = []
+        #expect(ShortcutSender.postShortcut(shortcut, heldFlags: [], keyboard: { _ in
+            .init(keyIsPhysicallyDown: true, sessionFlags: .maskCommand, hardwareFlags: .maskCommand)
+        }, post: { posted.append($0.type) }))
+        #expect(posted == [.flagsChanged, .keyDown, .keyUp])
     }
 }

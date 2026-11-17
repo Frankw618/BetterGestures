@@ -4,6 +4,8 @@ import Foundation
 public struct TouchPoint: Sendable, Equatable {
     public enum Phase: String, Sendable {
         case notTouching, starting, hovering, making, touching, breaking, lingering, leaving
+
+        public var isPressed: Bool { self == .making || self == .touching }
     }
 
     public var id: Int
