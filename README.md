@@ -5,7 +5,7 @@ This personal build of BetterGestures adds window-focused TipTap shortcuts, Comm
 ![Upstream Gestures pane with example bindings](docs/settings.png)
 
 - Assign a shortcut by recording it or by picking one of ~75 presets (tabs, browser, editing, windows, Spaces, screenshots…).
-- A live view draws your fingers and lists every recognized or rejected gesture with the reason, so you can tune thresholds.
+- The Live view draws your fingers and shows recent gesture recognition and shortcut delivery results.
 - Three-finger scrolling can be blocked, so three fingers only ever mean a gesture.
 - Localized in English, Türkçe, Deutsch, Español, Français, 日本語 and 简体中文.
 
@@ -46,7 +46,13 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-After replacing an existing installation, quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. This restores the previous installed bundle. Your saved gesture bindings live separately in `~/.config/better-gestures/config.json`.
+The November 16, 2026 update installed **1.1.5 (build 10)** from local tag `personal/v1.1.5-build.10`. Its rollback copy was **1.1.4 (build 9)**. Later updates can replace that copy. To check which build is available before rolling back, run:
+
+```sh
+plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
+```
+
+Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. This restores the previous installed bundle. Your saved gesture bindings live separately in `~/.config/better-gestures/config.json`.
 
 The last personally tested version before the icon update, **1.1.1 (3)**, is archived under `rollbacks.noindex/` and tagged `personal/v1.1.1-build.3`. The first tested version, **1.1 (2)**, is also archived there. Each ZIP has an adjacent SHA-256 file. These local backups survive `make clean`. To restore build 3 from its archive, quit BetterGestures and run the following from the repository:
 
@@ -95,7 +101,7 @@ Only contacts in the `making`/`touching` phase count as fingers; hovering finger
 Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
-- **Live**: fingers on each trackpad, and the gesture history with reasons for rejections.
+- **Live** shows finger positions and recent gestures. A rejected gesture includes the recognition reason. A recognized gesture with a mapped shortcut shows the keys and “not sent” if delivery was skipped, including during Settings preview. An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General**: menu bar visibility, permission, scroll blocking, launch at login, devices, config file, debug logging.
 
