@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import BetterGestures
 
@@ -32,5 +33,43 @@ struct PointerActionTests {
         let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: held))
         // The action is still a Command-only click, even when Shift is held on the keyboard.
         #expect(events.map(\.flags) == [held.union(.maskCommand), .maskCommand, .maskCommand, held])
+    }
+
+    @Test func generatedCommandLeadsTheClickAndReleasesWithCurrentKeyboardFlags() throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: .maskShift))
+        var clock: CGEventTimestamp = 100
+        var pauses: [TimeInterval] = []
+        var posted: [CGEvent] = []
+        ShortcutSender.postCommandClick(events, pause: { seconds in
+            pauses.append(seconds)
+            clock += CGEventTimestamp(seconds * 1_000_000_000)
+        }, keyboard: {
+            // Shift was released and the right Command and Option keys were pressed during the lead.
+            (false, [.maskCommand, .maskAlternate])
+        }, now: { clock }, post: { posted.append($0) })
+
+        #expect(pauses == [0.080])
+        #expect(posted.map(\.type) == [.flagsChanged, .leftMouseDown, .leftMouseUp, .flagsChanged])
+        #expect(posted.map(\.timestamp) == [100, 80_000_100, 80_000_100, 80_000_100])
+        #expect(posted.map(\.flags) == [[.maskShift, .maskCommand], .maskCommand, .maskCommand,
+                                      [.maskCommand, .maskAlternate]])
+    }
+
+    @Test func physicalCommandHasNoLeadAndNoArtificialRelease() throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: .maskCommand))
+        var posted: [CGEventType] = []
+        ShortcutSender.postCommandClick(events, pause: { _ in Issue.record("Unexpected delay") }, keyboard: {
+            Issue.record("Unexpected release")
+            return (true, .maskCommand)
+        }, post: { posted.append($0.type) })
+        #expect(posted == [.leftMouseDown, .leftMouseUp])
+    }
+
+    @Test func leftCommandPressedDuringTheLeadStaysDown() throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: []))
+        var posted: [CGEventType] = []
+        ShortcutSender.postCommandClick(events, pause: { _ in }, keyboard: { (true, .maskCommand) },
+                                       post: { posted.append($0.type) })
+        #expect(posted == [.flagsChanged, .leftMouseDown, .leftMouseUp])
     }
 }

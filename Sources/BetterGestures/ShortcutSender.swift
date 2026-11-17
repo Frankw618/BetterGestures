@@ -64,7 +64,7 @@ enum ShortcutSender {
             guard Accessibility.isTrusted, let point,
                   let events = commandClickEvents(at: point, heldFlags: CGEventSource.flagsState(.combinedSessionState))
             else { completion(false); return }
-            for event in events { event.post(tap: .cghidEventTap) }
+            postCommandClick(events)
             alignmentFeedback()
             completion(true)
         }
@@ -92,6 +92,30 @@ enum ShortcutSender {
             events.append(release)
         }
         return events
+    }
+
+    // Called on the serial shortcut queue so another synthesized shortcut cannot interleave.
+    static func postCommandClick(_ events: [CGEvent],
+                                 pause: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:),
+                                 keyboard: () -> (leftCommandDown: Bool, flags: CGEventFlags) = {
+                                     (CGEventSource.keyState(.hidSystemState, key: commandKey),
+                                      CGEventSource.flagsState(.hidSystemState))
+                                 },
+                                 now: () -> CGEventTimestamp = { DispatchTime.now().uptimeNanoseconds },
+                                 post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+        for (index, event) in events.enumerated() {
+            let commandPress = index == 0 && event.type == .flagsChanged
+            if event.type == .flagsChanged && !commandPress {
+                let held = keyboard()
+                // A real press of our left Command key takes over until its physical release.
+                if held.leftCommandDown { continue }
+                event.flags = held.flags
+            }
+            event.timestamp = now()
+            post(event)
+            // Give the target time to handle Command before it handles the click.
+            if commandPress { pause(0.080) }
+        }
     }
 
     private static func alignmentFeedback() {
