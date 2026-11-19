@@ -43,18 +43,32 @@ public struct TouchFrame: Sendable, Equatable {
     public var frameID: Int
     /// the device that produced the frame (built-in trackpad, magic trackpad…).
     public var deviceID: UInt64
+    public var builtIn: Bool
     public var touches: [TouchPoint] {
-        didSet { pressedTouches = Self.pressed(in: touches) }
+        didSet {
+            ignoredPalmID = nil
+            pressedTouches = Self.pressed(in: touches)
+        }
     }
-    /// Recognition, input filtering and the Live view all read the same phase classification.
+    /// Raw points remain available for the Live view and debug log.
+    public private(set) var ignoredPalmID: Int?
+    /// Contacts used for recognition and physical click counting.
     public private(set) var pressedTouches: [TouchPoint]
 
-    public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, touches: [TouchPoint]) {
+    public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, builtIn: Bool = false, touches: [TouchPoint]) {
         self.timestamp = timestamp
         self.frameID = frameID
         self.deviceID = deviceID
+        self.builtIn = builtIn
         self.touches = touches
         pressedTouches = Self.pressed(in: touches)
+    }
+
+    func ignoringPalm(_ id: Int) -> TouchFrame {
+        var effective = self
+        effective.ignoredPalmID = id
+        effective.pressedTouches.removeAll { $0.id == id }
+        return effective
     }
 
     private static func pressed(in touches: [TouchPoint]) -> [TouchPoint] {

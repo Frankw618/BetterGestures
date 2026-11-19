@@ -443,6 +443,73 @@ struct TipTapVariantTests {
         #expect(s.recognized == [.twoAnchorTipTapLeft])
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func outsideTapMayEndWithOneRestingFinger(tapOnRight: Bool, keepRightAnchor: Bool) {
+        var s = Script()
+        let remaining = keepRightAnchor ? right : left
+        s.hold(0.18, left, right)
+        s.hold(0.06, left, right, touch(3, tapOnRight ? 0.7 : 0.2, 0.5))
+        #expect(s.events.isEmpty)
+        s.frame([remaining])
+        let expected = RecognitionEvent.recognized(tapOnRight ? .twoAnchorTipTapRight : .twoAnchorTipTapLeft)
+        #expect(s.events == [expected])
+        s.liftAll()
+        #expect(s.events == [expected])
+    }
+
+    @Test func sharedLiftRequiresAnOriginalStableAnchorAndNoReplacement() {
+        let tapper = touch(3, 0.7, 0.5)
+        for ending in [[], [right, tapper], [right, touch(4, 0.6, 0.5)], [touch(2, 0.57, 0.52)]] {
+            var s = Script()
+            s.hold(0.18, left, right)
+            s.hold(0.06, left, right, tapper)
+            s.frame(ending)
+            s.liftAll()
+            #expect(s.recognized.isEmpty)
+            #expect(s.rejected.contains(.twoAnchorTipTapRight))
+        }
+    }
+
+    @Test func sharedLiftStillRequiresAnOutsideTapWithinDurationAndMovementLimits() {
+        for (x, seconds, displacement) in [(0.45, 0.06, 0.0), (0.7, 0.32, 0), (0.7, 0.06, 0.08)] {
+            var s = Script()
+            s.hold(0.18, left, right)
+            s.frame([left, right, touch(3, x, 0.5)])
+            s.hold(seconds, left, right, touch(3, x + displacement, 0.5))
+            s.frame([right])
+            s.liftAll()
+            #expect(s.recognized.isEmpty)
+        }
+    }
+
+    @Test func finalFrameAllowsOneSmallSupportingFingerDeflection() {
+        // Replay the positions around the middle of three right taps in the build 17 trace.
+        let a = touch(8, 0.375, 0.703), b = touch(10, 0.257, 0.584), tapper = touch(3, 0.434, 0.851)
+        let shift = touch(8, 0.385, 0.728)
+        var s = Script()
+        s.hold(0.18, a, b)
+        s.hold(0.08, a, b, tapper)
+        s.frame([shift, b])
+        #expect(s.events == [.recognized(.twoAnchorTipTapRight)])
+        s.frame([a, b])
+        s.liftAll()
+        #expect(s.events == [.recognized(.twoAnchorTipTapRight)])
+    }
+
+    @Test func liftOffAllowanceDoesNotCoverEarlyOrCoordinatedMotion() {
+        let tapper = touch(3, 0.7, 0.5), shifted = touch(1, left.x + 0.026, left.y)
+        for ending in [[shifted, right, tapper], [shifted, touch(2, right.x + 0.023, right.y)],
+                       [touch(1, left.x + 0.029, left.y), right], [shifted]] {
+            var s = Script()
+            s.hold(0.18, left, right)
+            s.hold(0.06, left, right, tapper)
+            s.frame(ending)
+            s.liftAll()
+            #expect(s.recognized.isEmpty)
+            #expect(s.rejected.contains(.twoAnchorTipTapRight))
+        }
+    }
+
     @Test(arguments: [
         [Gesture.twoAnchorTipTapLeft, .twoAnchorTipTapLeft, .twoAnchorTipTapLeft],
         [Gesture.twoAnchorTipTapLeft, .twoAnchorTipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight],

@@ -39,6 +39,11 @@ private struct TrackpadView: View {
             HStack {
                 Text(device.name).font(.headline)
                 Spacer()
+                if frame?.ignoredPalmID != nil {
+                    Label("Avuç içi yok sayıldı", systemImage: "circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Text(fingerCount == 0 ? "boş" : "\(fingerCount) parmak")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -51,9 +56,12 @@ private struct TrackpadView: View {
                 for t in touches {
                     let p = CGPoint(x: t.x * size.width, y: (1 - t.y) * size.height)
                     let pressed = t.phase.isPressed
+                    let ignored = t.id == frame?.ignoredPalmID
                     let r: CGFloat = pressed ? 15 : 11
                     let circle = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
-                    if pressed {
+                    if ignored {
+                        context.stroke(circle, with: .color(.orange), lineWidth: 2)
+                    } else if pressed {
                         context.fill(circle, with: .color(.accentColor.opacity(0.85)))
                         // velocity vector (where it'll be in 0.15 s).
                         var v = Path()
@@ -64,7 +72,8 @@ private struct TrackpadView: View {
                         context.stroke(circle, with: .color(.secondary.opacity(0.7)),
                                        style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
                     }
-                    context.draw(Text(verbatim: "\(t.id)").font(.caption2.monospacedDigit()).foregroundStyle(pressed ? .white : .secondary),
+                    let labelColor: Color = ignored ? .orange : (pressed ? .white : .secondary)
+                    context.draw(Text(verbatim: "\(t.id)").font(.caption2.monospacedDigit()).foregroundStyle(labelColor),
                                  at: p)
                 }
             }

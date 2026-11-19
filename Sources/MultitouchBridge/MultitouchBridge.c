@@ -88,6 +88,7 @@ static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, dou
     while (index < deviceCount && (devices[index] != device || !active[index])) index++;
     if (index == deviceCount || !frameHandler) { pthread_mutex_unlock(&lock); return; }
     uint64_t id = infos[index].deviceID, ticket = nextFrame++;
+    bool builtIn = infos[index].builtIn;
     MTBFrameHandler handler = frameHandler;
     MTBCompleteFrame complete = completeFrame;
     void *context = frameContext;
@@ -114,7 +115,7 @@ static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, dou
             .density = t->density,
         };
     }
-    void *item = handler(context, id, out, n, timestamp, frame);
+    void *item = handler(context, id, builtIn, out, n, timestamp, frame);
     pthread_mutex_lock(&lock);
     nextToRecognize++;
     if (!item) inFlight--;

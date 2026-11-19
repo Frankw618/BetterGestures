@@ -33,7 +33,7 @@ struct TuningPane: View {
                 slider("Sabit parmağın bekleme süresi", .tipTapAnchorMinHold,
                        "Diğer parmaklar dokunmadan önce sabit parmaklar en az bu süre boyunca yerinde kalmalı.")
                 slider("Sabit parmağın azami kayması", .tipTapAnchorMaxMovement,
-                       "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler.")
+                       "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler. İki sabit parmakla dokunurken, dokunan parmak kalktığı anda sabit parmaklardan biri biraz daha kayabilir.")
                 slider("Dokunuşun azami süresi", .tipTapMaxDuration,
                        "Dokunan parmak bundan uzun basılı kalırsa tetiklenmez.")
                 slider("Dokunuşun azami kayması", .tipTapMaxMovement, nil)

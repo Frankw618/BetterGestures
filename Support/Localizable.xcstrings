@@ -2027,6 +2027,46 @@
         }
       }
     },
+    "Avuç içi yok sayıldı" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Handballen ignoriert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palm ignored"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Palma ignorada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paume ignorée"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手のひらを除外"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已忽略掌根"
+          }
+        }
+      }
+    },
     "Ayarları aç" : {
       "localizations" : {
         "de" : {
@@ -3427,42 +3467,42 @@
         }
       }
     },
-    "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler." : {
+    "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler. İki sabit parmakla dokunurken, dokunan parmak kalktığı anda sabit parmaklardan biri biraz daha kayabilir." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "So weit dürfen sich die aufliegenden Finger vor und während des Tippens bewegen."
+            "value" : "So weit dürfen sich die aufliegenden Finger vor und während des Tippens bewegen. Bei zwei aufliegenden Fingern darf sich einer beim Abheben des tippenden Fingers etwas weiter bewegen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "How far the resting fingers may move before and during the tap."
+            "value" : "How far the resting fingers may move before and during the tap. With two resting fingers, one may shift a little farther at the instant the tapping finger lifts."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cuánto pueden moverse los dedos apoyados antes del toque y durante este."
+            "value" : "Cuánto pueden moverse los dedos apoyados antes del toque y durante este. Si hay dos dedos apoyados, uno puede moverse un poco más justo al levantar el dedo que toca."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Déplacement maximal des doigts posés avant et pendant le toucher."
+            "value" : "Déplacement maximal des doigts posés avant et pendant le toucher. Avec deux doigts posés, l’un peut bouger un peu plus au moment où le doigt qui tape se soulève."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "タップの前とタップ中に、置いた指が動いてもよい距離です。"
+            "value" : "タップの前とタップ中に、置いた指が動いてもよい距離です。2本の指を置いている場合、タップした指が離れる瞬間だけ、片方の指のわずかに大きな動きを許容します。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "轻点前和轻点过程中，允许固定手指移动的最大距离。"
+            "value" : "轻点前和轻点过程中，允许固定手指移动的最大距离。若有两根支撑指，在轻点指抬起的瞬间，允许其中一根支撑指稍多移动一点。"
           }
         }
       }

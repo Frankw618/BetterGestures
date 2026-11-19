@@ -294,13 +294,13 @@ struct PointerWindow {
     private let target: PendingWindowShortcut.Window
     private let lookup: WindowLookup
 
-    enum LookupError: Error { case unavailable, identityMismatch }
+    enum LookupError: Error { case unavailable, excludedApplication, identityMismatch }
 
     init(at point: CGPoint, target: PendingWindowShortcut.Window, excluding bundleIDs: Set<String>,
           until deadline: DispatchTime) throws(LookupError) {
         guard DispatchTime.now() < deadline, target.pid > 0,
-              let owner = NSRunningApplication(processIdentifier: target.pid),
-              let bundleID = owner.bundleIdentifier, !bundleIDs.contains(bundleID) else { throw .unavailable }
+              let bundleID = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier else { throw .unavailable }
+        guard !bundleIDs.contains(bundleID) else { throw .excludedApplication }
         pid = target.pid
         self.target = target
         app = AXUIElementCreateApplication(target.pid)

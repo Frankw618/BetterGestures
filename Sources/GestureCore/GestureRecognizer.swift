@@ -44,6 +44,10 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
     public var tipTapAnchorMinHold = 0.15
     /// tiptap: max movement around a resting position before and during the tap.
     public var tipTapAnchorMaxMovement = 0.02
+    /// Measured lift-off deflection on a two-anchor tap. Scale down with stricter tuning.
+    var tipTapAnchorLiftOffLimit: Double {
+        tipTapAnchorMaxMovement + min(0.0075, tipTapAnchorMaxMovement * 0.375)
+    }
     /// tiptap: max time the tapping finger(s) stay down.
     public var tipTapMaxDuration = 0.30
     /// tiptap: max movement of the tapping finger(s).
@@ -167,8 +171,16 @@ public struct GestureRecognizer: Sendable {
         for id in devices.keys { devices[id]?.pendingTap = nil }
     }
 
-    public mutating func process(_ frame: TouchFrame) -> [RecognitionEvent] {
-        devices[frame.deviceID, default: DeviceState()].process(frame, tuning: tuning, awaited: awaitedDoubleTaps)
+    /// The filter confirmed that the previous solitary contact was a palm. Its time and
+    /// movement do not belong to the new fingertips. An earlier genuine tap can still pair.
+    public mutating func discardSolitaryPalm(_ contactID: Int, on deviceID: UInt64) {
+        guard let state = devices[deviceID], state.contacts.count == 1, state.contacts[contactID] != nil else { return }
+        devices[deviceID] = DeviceState(pendingTap: state.pendingTap)
+    }
+
+    public mutating func process(_ frame: TouchFrame, physicalButtonHeld: Bool = false) -> [RecognitionEvent] {
+        devices[frame.deviceID, default: DeviceState()].process(frame, tuning: tuning, awaited: awaitedDoubleTaps,
+                                                                physicalButtonHeld: physicalButtonHeld)
     }
 
     /// when a pending single tap expires (device clock) if the second tap never came. the trackpad
@@ -181,11 +193,17 @@ public struct GestureRecognizer: Sendable {
         }
     }
 
-    /// The identified trackpad was physically clicked. With 3, 4 or 5 fingers down the click is recognized and the
-    /// rest of the session produces nothing else; otherwise empty (a normal click). the click gesture
-    /// is always last; a single tap held for a double tap may be released before it.
+    /// A physical press cancels the current candidate. Three to five effective fingers produce a click.
+    /// A pending single tap can precede it. Once the physical button is released, a fresh fingertip
+    /// may start another TipTap while the anchors remain down.
     public mutating func click(deviceID: UInt64) -> [RecognitionEvent] {
         devices[deviceID]?.click() ?? []
+    }
+
+    /// A native drag can first be observed after its button went down. Cancel any candidate
+    /// that overlaps the drag, without recognizing a second click.
+    public mutating func physicalDrag(deviceID: UInt64) {
+        devices[deviceID]?.cancelForButton()
     }
 
     /// reports a pending single tap whose time is up. `time` is on the device clock.
@@ -300,10 +318,9 @@ private struct DeviceState: Sendable {
     var sessionConsumed = false
     /// A rejected three-contact TipTap must not turn into a three-finger tap on lift.
     var rejectedThreeFingerTipTap = false
-    /// a click gesture was recognized in this session; no tiptap either until it ends.
-    var sessionClicked = false
 
-    mutating func process(_ frame: TouchFrame, tuning: RecognizerTuning, awaited: Set<Gesture>) -> [RecognitionEvent] {
+    mutating func process(_ frame: TouchFrame, tuning: RecognizerTuning, awaited: Set<Gesture>,
+                          physicalButtonHeld: Bool) -> [RecognitionEvent] {
         let now = frame.timestamp
         let active = frame.pressedTouches
         let activeIDs = Set(active.map(\.id))
@@ -322,10 +339,11 @@ private struct DeviceState: Sendable {
                 x: t.x, y: t.y, time: now, anchorTolerance: tuning.tipTapAnchorMaxMovement)
         }
 
+        if physicalButtonHeld, !activeIDs.isEmpty { cancelForButton() }
         if let event = advanceTipTap(landed: landed, lifted: lifted, now: now, tuning: tuning) {
             events.append(event)
         }
-        if tipTap == nil {
+        if tipTap == nil, !physicalButtonHeld {
             beginTipTap(landed: landed, activeIDs: activeIDs, now: now, tuning: tuning)
         }
         if let event = advanceFingers(activeIDs: activeIDs, now: now, tuning: tuning) {
@@ -357,21 +375,23 @@ private struct DeviceState: Sendable {
             sessionMaxMovement = 0
             sessionConsumed = false
             rejectedThreeFingerTipTap = false
-            sessionClicked = false
         }
         return events
     }
 
+    mutating func cancelForButton() {
+        tipTap = nil
+        if !contacts.isEmpty { sessionConsumed = true }
+    }
+
     mutating func click() -> [RecognitionEvent] {
+        cancelForButton()
         guard let gesture = Gesture.matching(.click(contacts.count)) else { return [] }
         var events: [RecognitionEvent] = []
         if let pending = pendingTap {
             pendingTap = nil
             events.append(.recognized(pending.gesture))
         }
-        sessionConsumed = true
-        sessionClicked = true
-        tipTap = nil
         events.append(.recognized(gesture))
         return events
     }
@@ -408,13 +428,24 @@ private struct DeviceState: Sendable {
             c.tapperX[landed[0].id] = landed[0].x
         }
         if !lifted.isDisjoint(with: c.anchorIDs) {
-            return reject(c, .anchorLifted)
+            // One of two anchors can leave with the sole tapper on the same hardware frame.
+            // The other original anchor must remain, without a replacement landing.
+            guard c.anchorIDs.count == 2, c.tapperIDs.count == 1, landed.isEmpty,
+                  lifted.count == 2, c.tapperIDs.isSubset(of: lifted) else {
+                return reject(c, .anchorLifted)
+            }
         }
-        let anchorMovement = c.anchorStart.map { id, p in
+        let anchorDistances = c.anchorStart.map { id, p in
             contacts[id].map { hypot($0.x - p.x, $0.y - p.y) } ?? 0
-        }.max() ?? 0
+        }
+        let anchorMovement = anchorDistances.max() ?? 0
         if anchorMovement > tuning.tipTapAnchorMaxMovement {
-            return reject(c, .anchorMoved(anchorMovement, limit: tuning.tipTapAnchorMaxMovement))
+            // One supporting contact can briefly shift as the tapper lifts. All earlier
+            // frames passed the normal limit, and the other original anchor must still be steady.
+            let isolatedLiftOff = c.anchorIDs.count == 2 && c.tapperIDs.count == 1 && landed.isEmpty
+                && lifted == c.tapperIDs && anchorDistances.contains { $0 <= tuning.tipTapAnchorMaxMovement }
+            let limit = isolatedLiftOff ? tuning.tipTapAnchorLiftOffLimit : tuning.tipTapAnchorMaxMovement
+            if anchorMovement > limit { return reject(c, .anchorMoved(anchorMovement, limit: limit)) }
         }
         let tapperMovement = c.tapperIDs.map { contacts[$0]?.maxDisplacement ?? 0 }.max() ?? 0
         if tapperMovement > tuning.tipTapMaxMovement {
@@ -450,7 +481,7 @@ private struct DeviceState: Sendable {
     private mutating func beginTipTap(landed: [TouchPoint], activeIDs: Set<Int>, now: Double, tuning: RecognizerTuning) {
         let tapperIDs = Set(landed.map(\.id))
         let anchorIDs = activeIDs.subtracting(tapperIDs)
-        guard !sessionClicked, !landed.isEmpty, (1...2).contains(anchorIDs.count), anchorIDs.count + landed.count <= 3,
+        guard !landed.isEmpty, (1...2).contains(anchorIDs.count), anchorIDs.count + landed.count <= 3,
               anchorIDs.allSatisfy({ now - contacts[$0]!.landTime >= tuning.tipTapAnchorMinHold })
         else { return }
         guard anchorIDs.allSatisfy({ now - contacts[$0]!.restingSince >= tuning.tipTapAnchorMinHold }) else {

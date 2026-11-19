@@ -99,11 +99,12 @@ enum ShortcutSender {
                 let hit = { PendingWindowShortcut.captureHit(at: point, until: deadline)() }
                 let sent = pending.perform(currentWindows: PendingWindowShortcut.windows(at: point) ?? [], hitWindow: hit,
                     focus: { target -> PointerWindow? in
-                        if let owner = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier,
-                           context.excludedBundleIDs.contains(owner) { _ = check.reject(.excludedApplication); return nil }
                         let window: PointerWindow
                         do {
                             window = try PointerWindow(at: point, target: target, excluding: context.excludedBundleIDs, until: deadline)
+                        } catch PointerWindow.LookupError.excludedApplication {
+                            _ = check.reject(.excludedApplication)
+                            return nil
                         } catch PointerWindow.LookupError.identityMismatch {
                             _ = check.reject(.targetChanged)
                             return nil

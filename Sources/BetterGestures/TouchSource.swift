@@ -72,13 +72,14 @@ final class TouchSource: @unchecked Sendable {
 
     private static func startHardware(_ source: TouchSource) -> [Device] {
         let context = Unmanaged.passUnretained(source).toOpaque()
-        MTBStart({ context, deviceID, touches, count, timestamp, frame in
+        MTBStart({ context, deviceID, builtIn, touches, count, timestamp, frame in
             let source = Unmanaged<TouchSource>.fromOpaque(context!).takeUnretainedValue()
             let buffer = UnsafeBufferPointer(start: touches, count: Int(count))
             let work = source.prepare(TouchFrame(
                 timestamp: timestamp,
                 frameID: Int(frame),
                 deviceID: deviceID,
+                builtIn: builtIn,
                 touches: buffer.map(TouchSource.point)
             ))
             return work.map { Unmanaged.passRetained(PendingFrame($0)).toOpaque() }

@@ -25,6 +25,8 @@ The first launch creates these gesture bindings if the configuration file is mis
 
 For TipTap, the resting fingers must settle before the tapping finger lands. After scrolling, you can pause with both fingers still down and resume left or right TipTaps. A tap between the resting fingers cancels that attempt and leaves you free to tap again. Lifting all fingers after that rejected attempt skips the three-finger Command-click.
 
+With two resting fingers, one can lift in the same frame as the tapping finger if the other stays steady. When both resting fingers stay down, one may momentarily shift a little farther on the tapper’s release frame. At a 2% resting-finger movement setting, that single-frame limit is 2.75%. Earlier movement and tapping-finger movement use their configured limits.
+
 The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each gesture action has its own 500 ms deadline, including time spent in the queue.
 
 When Accessibility returns a window, BetterGestures checks its owner and window number against the original pointer target. It looks up the optional system function `_AXUIElementGetWindow` at runtime. If the function is unavailable or cannot supply a window number, the public AX and WindowServer geometry checks establish the match. A different window from the same application cancels the shortcut.
@@ -55,7 +57,9 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 19, 2026 update installed **1.1.12 (build 17)**. Its rollback copy is **1.1.11 (build 16)**, tagged `personal/v1.1.11-build.16`. The installed bundle matched the verified build, the rollback executable matched its pre-update checksum, and the personal gesture configuration kept its original checksum.
+The November 19, 2026 update installed **1.1.13 (build 18)** with **1.1.12 (build 17)** in the rollback slot. The installed bundle matched the signed candidate, the rollback executable matched the previous installation, and the personal gesture configuration kept its original checksum.
+
+Build 18 passed 201 Swift tests, the C touch-bridge tests, and the installation and rollback suite. Replaying the recorded six-tap palm sequence recovered all three left and all three right TipTaps. A separate AppKit receiver accepted all 48 actions from each version in a controlled timing comparison with output directed to that receiver’s PID.
 
 Build 16 passed 181 Swift tests, the C touch-bridge tests, and the isolated packaging, rollback and release-recovery tests. On macOS 27.3, a temporary AppKit window received one ⌘W, one ⌘T and one paired Command-click from the installed process when the three default gestures were performed on the built-in trackpad. The fixture consumed these inputs in its own window. The Safari/Bilibili playback check was last performed with build 13 (`personal/v1.1.8-build.13`).
 
@@ -109,9 +113,9 @@ A successful release puts the signed app, matching ZIP and build-input digest to
 
 Unmapped gestures add no delay: a single tap waits for a possible second tap only when that double tap has a shortcut.
 
-Only contacts in the `making`/`touching` phase count as fingers; hovering fingers and palm edges do not. Each trackpad is tracked separately. A Magic Mouse is ignored.
+Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate in gestures. On the built-in trackpad, a contact resting alone in a lower corner can be identified as a palm when fingers land well away from it on both axes. Live marks that contact and counts the participating fingers. A nearby corner fingertip or one that lands as part of the gesture can still participate. Magic Trackpad keeps its normal contact counting, and a Magic Mouse is ignored.
 
-A hold requires the fingers to remain inside the movement tolerance throughout the hold. A two-finger TipTap requires a frame where both tapping fingers are down. Physical clicks are attributed to their trackpad using the event's sending HID service; a mouse or an unidentified press passes through.
+A hold requires the fingers to remain inside the movement tolerance throughout the hold. A two-finger TipTap requires a frame where both tapping fingers are down. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
 
 ## Settings window
 

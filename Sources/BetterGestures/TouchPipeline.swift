@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import GestureCore
 import os
@@ -47,6 +48,13 @@ final class TouchPipeline: @unchecked Sendable {
         init() { ready.enter() }
     }
 
+    private struct HeldButtons {
+        var tokens: [CGMouseButton: UInt64] = [:]
+        var lastProbe = -Double.infinity
+    }
+
+    private var heldButtons: [UInt64: HeldButtons] = [:]
+    private let hardwareButtonDown: @Sendable (CGMouseButton) -> Bool
     private let captureAction: CaptureAction
     private let actionLifetime: DispatchTimeInterval
     private let actionQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.shortcuts", qos: .userInteractive)
@@ -63,6 +71,10 @@ final class TouchPipeline: @unchecked Sendable {
     // Mode changes, frames and scheduled tap delivery share one ordering.
     private var settings = Settings()
     private var drainingDevices = false
+    // The Quartz sender lookup is published after the new touch listeners start.
+    // During that interval an event from the old lookup cannot claim a new device.
+    private var deviceGeneration: UInt64 = 0
+    var clickDeviceGeneration: UInt64 { lock.withLock { deviceGeneration } }
     // Workers can check a queued action without acquiring the recognizer lock.
     private struct ActionState {
         var modeGeneration: UInt64 = 0
@@ -71,13 +83,17 @@ final class TouchPipeline: @unchecked Sendable {
     }
     private let actionState = OSAllocatedUnfairLock(initialState: ActionState())
     private let logger = DebugLogger()
+    private var palmFilter = CornerPalmFilter()
     private var recognizer = GestureRecognizer()
     private var awaitingLift: Set<UInt64> = []
     /// device clock → `systemUptime` offset; devices timestamp frames with their own clocks.
     private var clockOffsets: [UInt64: Double] = [:]
     private var scheduledDeadlines: [UInt64: Double] = [:]
 
-    init(actionLifetime: DispatchTimeInterval = .milliseconds(500), captureAction: @escaping CaptureAction = ShortcutSender.capture) {
+    init(actionLifetime: DispatchTimeInterval = .milliseconds(500),
+         captureAction: @escaping CaptureAction = ShortcutSender.capture,
+         hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
+        self.hardwareButtonDown = hardwareButtonDown
         self.actionLifetime = actionLifetime
         self.captureAction = captureAction
     }
@@ -91,6 +107,7 @@ final class TouchPipeline: @unchecked Sendable {
             settings.accessibilityTrusted != newValue.accessibilityTrusted
         updateForegroundLocked(newValue.frontmostPID)
         if policyChanged {
+            heldButtons.removeAll()
             invalidateActions()
             recognizer.reset()
             scheduledDeadlines.removeAll()
@@ -150,35 +167,93 @@ final class TouchPipeline: @unchecked Sendable {
 
     /// The bridge orders this short state transition by frame arrival. It invokes returned work
     /// immediately on the same callback after dropping its ordering lock.
-    func prepare(_ frame: TouchFrame) -> Work? {
+    func prepare(_ rawFrame: TouchFrame) -> Work? {
         let started = DispatchTime.now()
         lock.lock()
         defer { lock.unlock() }
         guard !drainingDevices else { return nil }
+        let buttonHeld = physicalButtonHeld(in: rawFrame)
+        let (frame, transition) = palmFilter.process(rawFrame)
         frames.withLock { $0[frame.deviceID] = frame }
         let pressed = frame.pressedTouches.count
         fingerCounts.withLock { $0[frame.deviceID] = pressed > 0 ? pressed : nil }
 
-        if settings.debug { logger.enqueue(frame) }
+        if settings.debug { logger.enqueue(rawFrame) }
+        if case .confirmedSolitaryPalm(let palm) = transition {
+            recognizer.discardSolitaryPalm(palm, on: frame.deviceID)
+        }
+        if transition != .none { awaitingLift.remove(frame.deviceID) }
         if awaitingLift.contains(frame.deviceID) {
             if pressed == 0 { awaitingLift.remove(frame.deviceID) }
             return nil
         }
-        clockOffsets[frame.deviceID] = ProcessInfo.processInfo.systemUptime - frame.timestamp
-        let results = recognizer.process(frame)
+        // Changing preview or bindings clears pending taps before the last awaited double
+        // can disappear. A configuration with no doubles never needs a device clock offset.
+        let tracksDoubleTaps = !recognizer.awaitedDoubleTaps.isEmpty
+        if tracksDoubleTaps {
+            clockOffsets[frame.deviceID] = ProcessInfo.processInfo.systemUptime - frame.timestamp
+        }
+        var results: [RecognitionEvent]
+        if transition == .previousContactsLifted {
+            // Every preceding ID left in the frame where the new solitary corner arrived.
+            let lift = TouchFrame(timestamp: frame.timestamp, deviceID: frame.deviceID, touches: [])
+            results = recognizer.process(lift, physicalButtonHeld: buttonHeld)
+            results += recognizer.process(frame, physicalButtonHeld: buttonHeld)
+        } else {
+            results = recognizer.process(frame, physicalButtonHeld: buttonHeld)
+        }
         let work = prepare(results, started: started)
-        scheduleFlushes()
+        if tracksDoubleTaps { scheduleFlushes() }
         return work
     }
 
-    func click(deviceID: UInt64) -> Bool {
+    /// Reconcile a missed release at a raw lift or fresh touchdown. A physical drag may
+    /// continue while all fingertips briefly leave the sensor. Combined HID state can
+    /// prove a button is up, but a down from another device cannot claim this gesture.
+    private func physicalButtonHeld(in frame: TouchFrame) -> Bool {
+        let device = frame.deviceID
+        guard var held = heldButtons[device] else { return false }
+        let previous = frames.withLock { $0[device] }
+        let shouldProbe: Bool
+        if frame.pressedTouches.isEmpty {
+            shouldProbe = previous?.touches.contains(where: { $0.phase.isPressed }) == true
+        } else {
+            shouldProbe = frame.timestamp - held.lastProbe >= 0.1 && frame.pressedTouches.contains { touch in
+                previous?.touches.contains(where: { $0.id == touch.id && $0.phase.isPressed }) != true
+            }
+        }
+        if shouldProbe {
+            held.lastProbe = frame.timestamp
+            held.tokens = held.tokens.filter { hardwareButtonDown($0.key) }
+            heldButtons[device] = held.tokens.isEmpty ? nil : held
+        }
+        return !held.tokens.isEmpty
+    }
+
+    func handlePress(_ press: TrackpadPress, _ phase: TrackpadPress.Phase) -> Bool {
         let started = DispatchTime.now()
         let (work, swallow): (Work?, Bool) = lock.withLock {
-            guard !drainingDevices else { return (nil, false) }
-            let results = recognizer.click(deviceID: deviceID)
+            guard !drainingDevices, press.generation == deviceGeneration else { return (nil, false) }
+            let device = press.device
+            if phase == .up {
+                if heldButtons[device]?.tokens[press.button] == press.id {
+                    heldButtons[device]?.tokens[press.button] = nil
+                    if heldButtons[device]?.tokens.isEmpty == true { heldButtons[device] = nil }
+                }
+                return (nil, false)
+            }
+            guard settings.enabled, settings.accessibilityTrusted, !awaitingLift.contains(device) else { return (nil, false) }
+            if phase == .drag, heldButtons[device]?.tokens[press.button] == press.id { return (nil, false) }
+            heldButtons[device, default: HeldButtons()].tokens[press.button] = press.id
+            heldButtons[device]?.lastProbe = frames.withLock { $0[device]?.timestamp ?? -.infinity }
+            if phase == .drag {
+                recognizer.physicalDrag(deviceID: device)
+                return (nil, false)
+            }
+            let results = recognizer.click(deviceID: device)
             let work = prepare(results, started: started)
             guard case .recognized(let gesture)? = results.last else { return (work, false) }
-            return (work, settings.enabled && (settings.previewing || settings.bindings[gesture] != nil))
+            return (work, settings.previewing || settings.bindings[gesture] != nil)
         }
         work?()
         return swallow
@@ -189,6 +264,7 @@ final class TouchPipeline: @unchecked Sendable {
     func beginDeviceDrain() {
         lock.withLock {
             drainingDevices = true
+            heldButtons.removeAll()
             invalidateActions()
             scheduledDeadlines.removeAll()
             fingerCounts.withLock { $0.removeAll() }
@@ -201,8 +277,11 @@ final class TouchPipeline: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         drainingDevices = false
+        deviceGeneration &+= 1
+        heldButtons.removeAll()
         invalidateActions()
         recognizer.reset()
+        palmFilter = CornerPalmFilter()
         awaitingLift.removeAll()
         clockOffsets = [:]
         scheduledDeadlines = [:]

@@ -32,7 +32,7 @@ typedef struct {
 
 /// Ordered recognition stage. Touches are borrowed for the call. An optional work item
 /// is completed on the original callback thread after yielding the next frame.
-typedef void *(*MTBFrameHandler)(void *context, uint64_t deviceID, const MTBTouch *touches,
+typedef void *(*MTBFrameHandler)(void *context, uint64_t deviceID, bool builtIn, const MTBTouch *touches,
                                  int count, double timestamp, int frame);
 typedef void (*MTBCompleteFrame)(void *item);
 

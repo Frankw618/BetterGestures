@@ -46,9 +46,7 @@ final class AppState {
     @ObservationIgnored private let pipeline = TouchPipeline()
     @ObservationIgnored private lazy var source = TouchSource(prepare: pipeline.prepare,
         beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset)
-    @ObservationIgnored private lazy var inputFilter = InputFilter(
-        fingerCount: { [pipeline] device in pipeline.fingerCount(on: device) },
-        onClick: { [pipeline] device in pipeline.click(deviceID: device) })
+    @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress)
     @ObservationIgnored private let logger = DebugLogger()
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var rescanWork: DispatchWorkItem?
@@ -273,7 +271,8 @@ final class AppState {
     private func recordDevices(_ active: [TouchSource.Device]) {
         devices = active
         if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed() } else { deviceRetry.reset() }
-        inputFilter.setClickDevices(TrackpadClickSource.deviceMap(listeningTo: Set(devices.map(\.id))))
+        let senders = TrackpadClickSource.deviceMap(listeningTo: Set(devices.map(\.id)))
+        inputFilter.setClickDevices(senders, generation: pipeline.clickDeviceGeneration)
         for d in devices {
             logger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),
                                d.builtIn ? "built-in" : "external", d.familyID, d.width, d.height))

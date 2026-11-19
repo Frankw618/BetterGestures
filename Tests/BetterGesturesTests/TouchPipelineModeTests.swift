@@ -227,6 +227,22 @@ struct TouchPipelineModeTests {
         #expect(results.withLock { $0 } == [.unmapped, .preview, .disabled, .excludedApplication])
     }
 
+    @Test func removingLastDoubleBindingCancelsPendingTapAndDispatchesTheNextSingleOnLift() {
+        let pipeline = TouchPipeline { _, _, _ in { .sent } }
+        var settings = TouchPipeline.Settings(enabled: true,
+                                              bindings: [.threeFingerTap: .commandClick, .threeFingerDoubleTap: .commandClick])
+        pipeline.apply(settings)
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        #expect(pipeline.prepare(frame(1.05, device: 1, fingers: 0)) == nil)
+        settings.bindings.removeValue(forKey: .threeFingerDoubleTap)
+        pipeline.apply(settings)
+        pipeline.handle(frame(2, device: 1, fingers: 3))
+        let work = pipeline.prepare(frame(2.05, device: 1, fingers: 0))
+        #expect(work != nil)
+        work?()
+        #expect(pipeline.latestEventID() == 1)
+    }
+
     @Test func shorteningTheDoubleTapWindowReschedulesALiftedTapWithoutAnotherFrame() {
         let pipeline = TouchPipeline()
         let released = DispatchSemaphore(value: 0)

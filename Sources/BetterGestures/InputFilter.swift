@@ -2,6 +2,15 @@ import CoreGraphics
 import Foundation
 import os
 
+/// A token survives aliases in a device's HID sender paths. A delayed release cannot end a newer press.
+struct TrackpadPress: Sendable, Equatable {
+    enum Phase { case down, drag, up }
+    let device: UInt64
+    let button: CGMouseButton
+    let id: UInt64
+    let generation: UInt64
+}
+
 /// Captures a trackpad button press and its matching drags and release when a mapped
 /// click gesture uses the press. The event tap's thread owns the captured-button state.
 final class InputFilter: @unchecked Sendable {
@@ -13,10 +22,9 @@ final class InputFilter: @unchecked Sendable {
         return buttons.reduce(CGEventMask(0)) { $0 | CGEventMask(1) << $1.rawValue }
     }()
 
-    private let fingerCount: @Sendable (UInt64) -> Int
-    /// true if the click was used as a gesture; the click is swallowed then.
-    private let onClick: @Sendable (UInt64) -> Bool
-    private let clickDevices = OSAllocatedUnfairLock(initialState: [UInt64: UInt64]())
+    private let handlePress: @Sendable (TrackpadPress, TrackpadPress.Phase) -> Bool
+    private let hardwareButtonDown: @Sendable (CGMouseButton) -> Bool
+    private let clickDevices = OSAllocatedUnfairLock(initialState: (map: [UInt64: UInt64](), generation: UInt64(0)))
     private let captureClicks = OSAllocatedUnfairLock(initialState: false)
     private var tap: CFMachPort?
     // A replacement Mach port uses the same event thread, including its button state.
@@ -40,16 +48,20 @@ final class InputFilter: @unchecked Sendable {
         var sender: UInt64
         var button: CGMouseButton
     }
-    private struct CapturedPress {
+    private struct ObservedPress {
+        let press: TrackpadPress
         let number: Int64
         let senders: Set<UInt64>
-        let started: UInt64
+        let timestamp: UInt64
+        let swallowed: Bool
     }
-    private var swallowedButtons: [ButtonPress: CapturedPress] = [:]
+    private var presses: [ButtonPress: ObservedPress] = [:]
+    private var nextPressID: UInt64 = 0
 
-    init(fingerCount: @escaping @Sendable (UInt64) -> Int, onClick: @escaping @Sendable (UInt64) -> Bool) {
-        self.fingerCount = fingerCount
-        self.onClick = onClick
+    init(handlePress: @escaping @Sendable (TrackpadPress, TrackpadPress.Phase) -> Bool,
+         hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
+        self.handlePress = handlePress
+        self.hardwareButtonDown = hardwareButtonDown
     }
 
     var isInstalled: Bool {
@@ -57,8 +69,8 @@ final class InputFilter: @unchecked Sendable {
         return CGEvent.tapIsEnabled(tap: tap)
     }
 
-    func setClickDevices(_ senders: [UInt64: UInt64]) {
-        clickDevices.withLock { $0 = senders }
+    func setClickDevices(_ senders: [UInt64: UInt64], generation: UInt64 = 0) {
+        clickDevices.withLock { $0 = (senders, generation) }
     }
 
     func setCaptureClicks(_ enabled: Bool) {
@@ -84,7 +96,7 @@ final class InputFilter: @unchecked Sendable {
         let loop = eventLoop
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
-            swallowedButtons.removeAll(keepingCapacity: true)
+            endInterruptedPresses()
             CFRunLoopAddSource(loop, source, .commonModes)
         }
         CFRunLoopWakeUp(loop)
@@ -105,72 +117,95 @@ final class InputFilter: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in
                 if let tap = self?.tap, CFMachPortIsValid(tap) { CGEvent.tapEnable(tap: tap, enable: true) }
             }
-            swallowedButtons.removeAll(keepingCapacity: true)
+            endInterruptedPresses()
             Self.log.notice("event filter was disabled by the system, turned it back on")
             return false
         case .leftMouseDown, .rightMouseDown:
             let button: CGMouseButton = type == .leftMouseDown ? .left : .right
             let sender = TrackpadClickSource.sender(of: event)
-            let devices = clickDevices.withLock { $0 }
-            // A new physical press replaces this sender's previous press even if the device
-            // is no longer eligible for recognition after a rescan.
-            if let old = capturedButton(button, sender: sender) { swallowedButtons[old] = nil }
-            guard sender != 0, let device = devices[sender] else { return false }
-            let key = ButtonPress(sender: sender, button: button)
-            let swallow = captureClicks.withLock { $0 } && fingerCount(device) >= 3 && onClick(device)
-            if swallow {
-                // A disconnected device may never send an up. Keep enough room for all eight
-                // devices' two buttons plus their previous generation of outstanding releases.
-                if swallowedButtons.count >= 32, let oldest = swallowedButtons
-                    .filter({ devices[$0.key.sender] == nil }).min(by: { $0.value.started < $1.value.started }) {
-                    swallowedButtons[oldest.key] = nil
+            let old = matching(button, sender: sender, number: 0)
+            if let old {
+                if old.value.timestamp > event.timestamp { return false }
+                let number = event.getIntegerValueField(.mouseEventNumber)
+                if old.value.press.generation == clickDevices.withLock({ $0.generation }),
+                   number != 0 && number == old.value.number {
+                    return old.value.swallowed
                 }
-                let sources = Set(devices.compactMap { $0.value == device ? $0.key : nil })
-                swallowedButtons[key] = CapturedPress(number: event.getIntegerValueField(.mouseEventNumber),
-                                                       senders: sources, started: DispatchTime.now().uptimeNanoseconds)
-            } else {
-                swallowedButtons[key] = nil
+                presses[old.key] = nil
             }
+            // Install the replacement token before retiring the old one. Frames can arrive
+            // on another thread between callbacks, even though Quartz orders the button events.
+            let swallow = observe(event, button: button, sender: sender, phase: .down)
+            if let old { _ = handlePress(old.value.press, .up) }
             return swallow
-        case .leftMouseDragged, .leftMouseUp:
-            return dropButtonEvent(event, button: .left, released: type == .leftMouseUp)
-        case .rightMouseDragged, .rightMouseUp:
-            return dropButtonEvent(event, button: .right, released: type == .rightMouseUp)
+        case .leftMouseDragged, .leftMouseUp, .rightMouseDragged, .rightMouseUp:
+            let button: CGMouseButton = type == .leftMouseDragged || type == .leftMouseUp ? .left : .right
+            let released = type == .leftMouseUp || type == .rightMouseUp
+            let sender = TrackpadClickSource.sender(of: event)
+            let number = released ? event.getIntegerValueField(.mouseEventNumber) : 0
+            if let (key, record) = matching(button, sender: sender, number: number) {
+                guard event.timestamp >= record.timestamp else { return false }
+                if released {
+                    // After a new press or reconnect, a matching sender and recent timestamp
+                    // cannot pair an up if either press number is missing. Leave the current
+                    // press intact while hardware still reports the button down.
+                    if (number == 0 || record.number == 0) && hardwareButtonDown(button) { return false }
+                    end(key)
+                } else if captureClicks.withLock({ $0 }),
+                          clickDevices.withLock({ $0.generation == record.press.generation && $0.map[sender] == record.press.device }) {
+                    _ = handlePress(record.press, .drag)
+                }
+                return record.swallowed
+            }
+            // A native drag may already be underway when observation starts. Its down
+            // belonged to the system, so its drags and release must continue there.
+            guard !released, !presses.contains(where: { $0.key.button == button && $0.value.senders.contains(sender) })
+                else { return false }
+            return observe(event, button: button, sender: sender, phase: .drag)
         default:
             return false
         }
     }
 
-    private func capturedButton(_ button: CGMouseButton, sender: UInt64, releaseNumber: Int64 = 0) -> ButtonPress? {
-        guard sender != 0 else { return nil }
-        var matches = swallowedButtons.lazy.filter { key, press in
-            key.button == button && press.senders.contains(sender) &&
-                (releaseNumber == 0 || press.number == 0 || press.number == releaseNumber)
-        }.makeIterator()
-        guard let match = matches.next(), matches.next() == nil else { return nil }
-        return match.key
+    private func observe(_ event: CGEvent, button: CGMouseButton, sender: UInt64, phase: TrackpadPress.Phase) -> Bool {
+        let devices = clickDevices.withLock { $0 }
+        guard captureClicks.withLock({ $0 }), sender != 0, let device = devices.map[sender] else { return false }
+        nextPressID &+= 1
+        let press = TrackpadPress(device: device, button: button, id: nextPressID, generation: devices.generation)
+        let handled = handlePress(press, phase)
+        let swallow = phase == .down && handled
+        let key = ButtonPress(sender: sender, button: button)
+        // Drop oldest disconnected ownership when its device never delivered a release.
+        if presses.count >= 32, let oldest = presses.filter({ devices.map[$0.key.sender] == nil })
+            .min(by: { $0.value.press.id < $1.value.press.id }) {
+            end(oldest.key)
+        }
+        let senders = Set(devices.map.compactMap { $0.value == device ? $0.key : nil })
+        presses[key] = ObservedPress(press: press, number: event.getIntegerValueField(.mouseEventNumber),
+                                     senders: senders, timestamp: event.timestamp,
+                                     swallowed: swallow)
+        return swallow
     }
 
-    private func dropButtonEvent(_ event: CGEvent, button: CGMouseButton, released: Bool) -> Bool {
-        guard !swallowedButtons.isEmpty else { return false }
-        let sender = TrackpadClickSource.sender(of: event)
-        let number = event.getIntegerValueField(.mouseEventNumber)
-        let key: ButtonPress
-        if sender != 0 {
-            // Use the ownership established at mouse-down. The live sender map can change
-            // while this press is held, including disappearing altogether on disconnect.
-            guard let captured = capturedButton(button, sender: sender, releaseNumber: released ? number : 0) else { return false }
-            key = captured
-        } else {
-            // Quartz can omit the sender on the release. Its nonzero press number still
-            // identifies the matching up; drags have no such documented guarantee.
-            guard released, number != 0 else { return false }
-            let matches = swallowedButtons.keys.filter { $0.button == button && swallowedButtons[$0]?.number == number }
-            guard matches.count == 1, let match = matches.first else { return false }
-            key = match
-        }
-        if released { swallowedButtons[key] = nil }
-        return true
+    private func matching(_ button: CGMouseButton, sender: UInt64, number: Int64)
+        -> Dictionary<ButtonPress, ObservedPress>.Element? {
+        guard sender != 0 || number != 0 else { return nil }
+        var matches = presses.lazy.filter { key, record in
+            guard key.button == button else { return false }
+            if sender == 0 { return number == record.number }
+            return record.senders.contains(sender) && (number == 0 || record.number == 0 || number == record.number)
+        }.makeIterator()
+        guard let match = matches.next(), matches.next() == nil else { return nil }
+        return match
+    }
+
+    private func end(_ key: ButtonPress) {
+        if let record = presses.removeValue(forKey: key) { _ = handlePress(record.press, .up) }
+    }
+
+    private func endInterruptedPresses() {
+        for record in presses.values { _ = handlePress(record.press, .up) }
+        presses.removeAll(keepingCapacity: true)
     }
 }
 

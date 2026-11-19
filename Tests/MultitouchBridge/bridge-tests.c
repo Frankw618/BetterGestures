@@ -17,6 +17,7 @@ static int getID(MTDeviceRef d, uint64_t *id) {
     return i == 2 ? -1 : 0; // #0/#3 duplicate; #2 unknown; #1 is reliable
 }
 static void reg(MTDeviceRef d, MTContactCallback callback) {}
+static bool isBuiltIn(MTDeviceRef d) { return deviceIndex(d) == 0; }
 static int fakeStart(MTDeviceRef d, int mode) {
     int i = deviceIndex(d);
     return ++starts[i] == 1 && i == 1 ? -1 : 0;
@@ -24,8 +25,9 @@ static int fakeStart(MTDeviceRef d, int mode) {
 static int fakeStop(MTDeviceRef d) { stops[deviceIndex(d)]++; return 0; }
 static dispatch_semaphore_t preparingAction, otherDeviceProcessed, releaseAction, drainFinished;
 static atomic_int decisions;
-static void *recognize(void *ctx, uint64_t id, const MTBTouch *touches, int count, double time, int frame) {
+static void *recognize(void *ctx, uint64_t id, bool builtIn, const MTBTouch *touches, int count, double time, int frame) {
     assert(ctx == handles);
+    assert(builtIn == (frame == 1));
     atomic_fetch_add(&decisions, 1);
     if (frame == 1) return handles;
     assert(frame == 2);
@@ -45,7 +47,8 @@ static void waitFor(dispatch_semaphore_t sem) {
 int main(void) {
     loadFramework();
     MT = (typeof(MT)){.loaded = true, .createList = listDevices, .registerCallback = reg,
-                      .unregisterCallback = reg, .start = fakeStart, .stop = fakeStop, .getDeviceID = getID};
+                      .unregisterCallback = reg, .start = fakeStart, .stop = fakeStop, .getDeviceID = getID,
+                      .isBuiltIn = isBuiltIn};
     assert(MTBStart(recognize, captureAction, handles) == 3);
     assert(MTBFailedDeviceCount() == 1);
     MTBDeviceInfo advertised[4];

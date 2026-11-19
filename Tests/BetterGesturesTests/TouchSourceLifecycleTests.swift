@@ -66,7 +66,7 @@ struct TouchSourceLifecycleTests {
                 #expect(cancelled.wait(timeout: .now() + 2) == .success)
                 pipeline.handle(frame(2, fingers))
                 #expect(pipeline.fingerCount(on: 1) == 0)
-                #expect(!pipeline.click(deviceID: 1))
+                #expect(!pipeline.handlePress(.init(device: 1, button: .left, id: 1, generation: 0), .down))
                 #expect(pipeline.prepare(frame(2.05, [])) == nil)
             })
         _ = source.start()

@@ -1,4 +1,5 @@
 import CoreGraphics
+import GestureCore
 import Testing
 import os
 @testable import BetterGestures
@@ -41,7 +42,9 @@ struct InputFilterTests {
     }
 
     private func makeFilter(onClick: @escaping @Sendable (UInt64) -> Bool = { $0 == 1 }) -> InputFilter {
-        let filter = InputFilter(fingerCount: { [1: 3, 2: 1][$0, default: 0] }, onClick: onClick)
+        let filter = InputFilter { press, phase in
+            phase == .down && press.device == 1 && onClick(press.device)
+        }
         filter.setClickDevices([100: 1, 200: 2])
         filter.setCaptureClicks(true)
         return filter
@@ -55,6 +58,174 @@ struct InputFilterTests {
         event.setIntegerValueField(senderField, value: sender)
         event.setIntegerValueField(.mouseEventNumber, value: number)
         return event
+    }
+
+    private struct GestureFixture {
+        let pipeline: TouchPipeline
+        let filter: InputFilter
+        let held = OSAllocatedUnfairLock(initialState: true)
+
+        init(preview: Bool = false, bindings: [Gesture: GestureAction] = [:]) {
+            pipeline = TouchPipeline(captureAction: { _, _, _ in { .sent } },
+                                     hardwareButtonDown: { [held] _ in held.withLock { $0 } })
+            pipeline.apply(.init(enabled: true, previewing: preview, bindings: bindings))
+            filter = InputFilter(handlePress: pipeline.handlePress,
+                                 hardwareButtonDown: { [held] _ in held.withLock { $0 } })
+            filter.setClickDevices([100: 1, 101: 1, 200: 2])
+            filter.setCaptureClicks(true)
+        }
+
+        func touch(_ count: Int, at time: Double, device: UInt64 = 1) {
+            let fingers = (0..<count).map { TouchPoint(id: $0, phase: .touching, x: 0.2 + 0.18 * Double($0), y: 0.5) }
+            pipeline.handle(TouchFrame(timestamp: time, deviceID: device, touches: fingers))
+        }
+
+        func tip(at time: Double, device: UInt64 = 1) {
+            touch(3, at: time, device: device)
+            touch(2, at: time + 0.03, device: device)
+        }
+    }
+
+    @Test(arguments: [false, true]) func physicalPressFinishesBeforeNextTipWithSameAnchors(preview: Bool) throws {
+        let input = GestureFixture(preview: preview)
+        input.touch(2, at: 1)
+        input.touch(3, at: 1.3)
+        let press = try clickEvent()
+        #expect(input.filter.shouldDrop(.leftMouseDown, press) == preview)
+        #expect(input.pipeline.latestEventID() == 1) // recognized, also when unmapped and passed through
+        input.touch(2, at: 1.32)
+        input.tip(at: 3)
+        #expect(input.pipeline.latestEventID() == 1)
+        input.touch(3, at: 3.1)
+        #expect(input.filter.shouldDrop(.leftMouseUp, press) == preview)
+        input.touch(2, at: 3.12) // the contact already down on release cannot trigger
+        #expect(input.pipeline.latestEventID() == 1)
+        input.tip(at: 3.2)
+        #expect(input.pipeline.latestEventID() == 2)
+    }
+
+    @Test func ordinaryAndPreviouslyUnobservedDragsPassThroughWithoutGestureFallback() throws {
+        for start in [CGEventType.leftMouseDown, .leftMouseDragged] {
+            let input = GestureFixture()
+            input.touch(1, at: 1)
+            let press = try clickEvent()
+            #expect(!input.filter.shouldDrop(start, press))
+            input.touch(2, at: 1.3)
+            #expect(!input.filter.shouldDrop(.leftMouseDragged, press))
+            input.tip(at: 30) // A long drag still owns the touch session.
+            #expect(input.pipeline.latestEventID() == 0)
+            #expect(!input.filter.shouldDrop(.leftMouseUp, press))
+            input.tip(at: 31)
+            #expect(input.pipeline.latestEventID() == 1)
+            input.touch(0, at: 31.1)
+            #expect(input.pipeline.latestEventID() == 1)
+        }
+    }
+
+    @Test func overlappingNativePressesIsolateButtonsDevicesAndLateReleases() throws {
+        let input = GestureFixture()
+        input.touch(2, at: 1)
+        input.touch(2, at: 1, device: 2)
+        let left = try clickEvent(number: 1)
+        let right = try clickEvent(number: 2)
+        #expect(!input.filter.shouldDrop(.leftMouseDown, left))
+        #expect(!input.filter.shouldDrop(.rightMouseDown, right))
+        #expect(!input.filter.shouldDrop(.leftMouseUp, left))
+        input.tip(at: 1.3)
+        input.tip(at: 1.3, device: 2)
+        #expect(input.pipeline.latestEventID() == 1)
+        let newer = try clickEvent(number: 3)
+        #expect(!input.filter.shouldDrop(.rightMouseDown, newer))
+        #expect(!input.filter.shouldDrop(.rightMouseUp, right))
+        input.tip(at: 1.4)
+        #expect(input.pipeline.latestEventID() == 1)
+        #expect(!input.filter.shouldDrop(.rightMouseUp, newer))
+        input.tip(at: 1.5)
+        #expect(input.pipeline.latestEventID() == 2)
+    }
+
+    @Test func missingReleaseRecoversOnRawLiftOrConfirmedHardwareUpWithAnchorsHeld() throws {
+        for lift in [false, true] {
+            let input = GestureFixture()
+            input.touch(2, at: 1)
+            #expect(try !input.filter.shouldDrop(.leftMouseDown, clickEvent()))
+            input.held.withLock { $0 = false }
+            if lift {
+                input.touch(0, at: 1.1)
+                input.touch(2, at: 2)
+            }
+            input.tip(at: 2.3)
+            #expect(input.pipeline.latestEventID() == 1)
+        }
+    }
+
+    @Test func rawContactGapDuringLongPhysicalDragDoesNotReopenTipTap() throws {
+        let input = GestureFixture()
+        input.touch(2, at: 1)
+        let press = try clickEvent()
+        #expect(!input.filter.shouldDrop(.leftMouseDown, press))
+        input.touch(0, at: 2)
+        input.touch(2, at: 3)
+        input.tip(at: 10)
+        #expect(input.pipeline.latestEventID() == 0)
+        #expect(!input.filter.shouldDrop(.leftMouseUp, press))
+        input.tip(at: 11)
+        #expect(input.pipeline.latestEventID() == 1)
+    }
+
+    @Test func reconnectKeepsOldCapturedReleaseSeparateFromNewNativePress() throws {
+        let input = GestureFixture(bindings: [.threeFingerClick: .commandClick])
+        input.touch(3, at: 1)
+        #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: 11)))
+        input.pipeline.beginDeviceDrain()
+        input.pipeline.reset()
+        input.touch(3, at: 1.9)
+        #expect(try !input.filter.shouldDrop(.rightMouseDown, clickEvent(sender: 100, number: 21)))
+        input.filter.setClickDevices([300: 1, 101: 1], generation: input.pipeline.clickDeviceGeneration)
+        input.touch(2, at: 2)
+        #expect(try !input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 300, number: 12)))
+        #expect(try input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 11)))
+        #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 11)))
+        input.tip(at: 2.3)
+        #expect(input.pipeline.latestEventID() == 1)
+        #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 12)))
+        input.tip(at: 2.4)
+        #expect(input.pipeline.latestEventID() == 2)
+    }
+
+    @Test(arguments: [Int64(100), 101], [Int64(0), 12])
+    func incompleteReleaseCannotUnlockAReconnectedPress(sender: Int64, newNumber: Int64) throws {
+        let input = GestureFixture(preview: true)
+        input.touch(3, at: 1)
+        #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: 11)))
+        input.pipeline.beginDeviceDrain()
+        input.pipeline.reset()
+        input.filter.setClickDevices([100: 1, 101: 1], generation: input.pipeline.clickDeviceGeneration)
+        input.touch(3, at: 2)
+        #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: newNumber)))
+        input.touch(2, at: 2.05)
+        let staleNumber: Int64 = newNumber == 0 ? 11 : 0
+        #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: sender, number: staleNumber)))
+        input.tip(at: 2.3)
+        #expect(input.pipeline.latestEventID() == 2)
+        input.held.withLock { $0 = false }
+        #expect(try input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: sender, number: 0)))
+        input.tip(at: 2.4)
+        #expect(input.pipeline.latestEventID() == 3)
+    }
+
+    @Test func repeatedDownFromAliasAndInterruptedPassThroughPressHaveSingleLifetime() throws {
+        let input = GestureFixture(preview: true)
+        input.touch(3, at: 1)
+        #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: 3)))
+        #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 101, number: 3)))
+        #expect(input.pipeline.latestEventID() == 1)
+        #expect(try input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 3)))
+        input.touch(2, at: 1.1)
+        #expect(try !input.filter.shouldDrop(.leftMouseDown, clickEvent(number: 4)))
+        #expect(try !input.filter.shouldDrop(.tapDisabledByUserInput, clickEvent()))
+        input.tip(at: 1.5)
+        #expect(input.pipeline.latestEventID() == 2)
     }
 
     @Test func overlappingCapturedButtonsOwnTheirDragsAndReleases() throws {
