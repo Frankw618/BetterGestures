@@ -160,10 +160,17 @@ private struct Publisher {
 
 do {
     let args = CommandLine.arguments
-    guard args.count == 3 else { throw PublishError("Usage: publish-app.swift SOURCE|--rollback|--quit DESTINATION.app") }
+    guard args.count == 3 else { throw PublishError("Usage: publish-app.swift SOURCE|--rollback|--quit|--check-debug DESTINATION.app") }
     let target = URL(fileURLWithPath: args[2]).standardizedFileURL
     guard target.lastPathComponent == "BetterGestures.app" else {
         throw PublishError("Destination must be named BetterGestures.app")
+    }
+    if args[1] == "--check-debug" {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: "dev.ozberk.BetterGestures").isEmpty else {
+            throw PublishError("BetterGestures is already running. Use make logs, or quit it before starting make debug.")
+        }
+        try verify(target)
+        exit(0)
     }
     if args[1] == "--quit" {
         for app in runningCopies(at: target) where !app.terminate() {

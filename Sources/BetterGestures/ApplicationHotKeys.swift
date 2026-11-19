@@ -28,6 +28,7 @@ final class ApplicationHotKeys: ObservableObject {
     private var handler: EventHandlerRef?
     private var registered: [UInt32: EventHotKeyRef] = [:]
     private var held: Set<UInt32> = []
+    private var latestLaunch: UInt64 = 0
 
     func unregister() {
         for hotKey in registered.values { UnregisterEventHotKey(hotKey) }
@@ -97,21 +98,30 @@ final class ApplicationHotKeys: ObservableObject {
         return eventKind == UInt32(kEventHotKeyPressed) && held.insert(id).inserted
     }
 
-    private func open(_ binding: Binding) {
+    @discardableResult
+    func open(_ binding: Binding, using launch: @escaping @MainActor (Binding) async -> String? = launchApplication)
+        -> Task<Void, Never> {
+        latestLaunch &+= 1
+        let request = latestLaunch
+        launchError = nil
+        return Task {
+            let error = await launch(binding)
+            if latestLaunch == request { launchError = error }
+        }
+    }
+
+    private static func launchApplication(_ binding: Binding) async -> String? {
         let workspace = NSWorkspace.shared
         guard let url = workspace.urlForApplication(withBundleIdentifier: binding.bundleID) else {
-            launchError = String(localized: "Uygulama bulunamadı: \(binding.appName)")
-            return
+            return String(localized: "Uygulama bulunamadı: \(binding.appName)")
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        Task {
-            do {
-                _ = try await workspace.openApplication(at: url, configuration: configuration)
-                launchError = nil
-            } catch {
-                launchError = String(localized: "\(binding.appName) açılamadı: \(error.localizedDescription)")
-            }
+        do {
+            _ = try await workspace.openApplication(at: url, configuration: configuration)
+            return nil
+        } catch {
+            return String(localized: "\(binding.appName) açılamadı: \(error.localizedDescription)")
         }
     }
 }

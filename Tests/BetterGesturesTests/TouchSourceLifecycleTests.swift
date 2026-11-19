@@ -15,7 +15,8 @@ struct TouchSourceLifecycleTests {
             })
         }
         func fingerCounts() -> [Int] {
-            [pipeline.fingerCount(on: 1), pipeline.fingerCount(on: 2)]
+            let latest = pipeline.latestFrames()
+            return [1, 2].map { latest[$0]?.pressedTouches.count ?? 0 }
         }
 
         let source = TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset, startDevices: { _ in
@@ -65,7 +66,7 @@ struct TouchSourceLifecycleTests {
                 queued?()
                 #expect(cancelled.wait(timeout: .now() + 2) == .success)
                 pipeline.handle(frame(2, fingers))
-                #expect(pipeline.fingerCount(on: 1) == 0)
+                #expect((pipeline.latestFrames()[1]?.pressedTouches.count ?? 0) == 0)
                 #expect(!pipeline.handlePress(.init(device: 1, button: .left, id: 1, generation: 0), .down))
                 #expect(pipeline.prepare(frame(2.05, [])) == nil)
             })

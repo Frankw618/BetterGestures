@@ -32,4 +32,19 @@ struct ApplicationHotKeysTests {
         #expect(!hotKeys.shouldOpen(id: terminal, eventKind: up))
         #expect(hotKeys.shouldOpen(id: terminal, eventKind: down))
     }
+
+    @Test(arguments: [false, true])
+    func lateLaunchCompletionCannotReplaceNewerStatus(earlierFailed: Bool) async {
+        let hotKeys = ApplicationHotKeys()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let first = hotKeys.open(hotKeys.bindings[0]) { _ in
+            for await _ in gate { break }
+            return earlierFailed ? "first failed" : nil
+        }
+        let second = hotKeys.open(hotKeys.bindings[1]) { _ in earlierFailed ? nil : "second failed" }
+        await second.value
+        release.finish()
+        await first.value
+        #expect(hotKeys.launchError == (earlierFailed ? nil : "second failed"))
+    }
 }

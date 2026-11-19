@@ -613,6 +613,29 @@ struct TipTapVariantTests {
         #expect(s.recognized == [.threeFingerSwipeRight])
     }
 
+    @Test(arguments: [false, true])
+    func onlyARecognizedSwipeCancelsItsOverlappingTipTap(diagonal: Bool) {
+        var s = Script()
+        s.recognizer.tuning.swipeMinDistance = 0.03
+        s.recognizer.tuning.tipTapAnchorMaxMovement = 0.05
+        s.recognizer.tuning.tipTapMaxMovement = 0.05
+        s.hold(0.18, left, right)
+        let fingers = [left, right, touch(3, 0.7, 0.5)]
+        s.frame(fingers)
+        let shifted = fingers.map { touch($0.id, $0.x + 0.035, $0.y + (diagonal ? 0.025 : 0)) }
+        let anchors = Array(shifted.prefix(2))
+        s.frame(shifted)
+        #expect(s.recognized == (diagonal ? [] : [.threeFingerSwipeRight]))
+        #expect(s.rejected == (diagonal ? [.threeFingerSwipeRight] : []))
+        s.frame(anchors)
+        let firstGesture: Gesture = diagonal ? .twoAnchorTipTapRight : .threeFingerSwipeRight
+        #expect(s.recognized == [firstGesture])
+        s.frame(anchors + [touch(4, 0.2, 0.5)])
+        s.frame(anchors)
+        s.liftAll()
+        #expect(s.recognized == [firstGesture, .twoAnchorTipTapLeft])
+    }
+
     @Test func quickTwoAnchorTapIsNotAlsoAThreeFingerTap() {
         var s = Script()
         s.hold(0.18, left, right)

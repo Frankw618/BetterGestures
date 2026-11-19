@@ -34,6 +34,18 @@ struct GestureCatalogTests {
                                                   .twoAnchorTipTapRight, .twoFingerTipTapLeft, .twoFingerTipTapRight])
     }
 
+    @Test func aThresholdRejectionShowsDistinctValuesEvenWhenTheyRoundToTheSameLabel() {
+        for (value, limit, unit) in [(0.03023, 0.03, RecognizerTuning.Field.Unit.distance),
+                                     (0.3001, 0.3000, .duration), (0.5501, 0.55, .ratio),
+                                     (0.03.nextDown, 0.03, .distance)] {
+            let (actual, threshold) = GestureMeasurement.comparison(value, limit, as: unit)
+            #expect(actual != threshold)
+        }
+        let (actual, threshold) = GestureMeasurement.comparison(0.03023, 0.03, as: .distance)
+        let reason = RejectionReason.tapperMoved(0.03023, limit: 0.03).text
+        #expect(reason.contains(actual) && reason.contains(threshold))
+    }
+
     @Test func everyPresetCanBeRecordedAndFoundByItsKeys() throws {
         for group in ShortcutPreset.groups {
             #expect(Set(group.presets.map(\.id)).count == group.presets.count)

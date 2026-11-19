@@ -57,7 +57,9 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 19, 2026 update installed **1.1.13 (build 18)** with **1.1.12 (build 17)** in the rollback slot. The installed bundle matched the signed candidate, the rollback executable matched the previous installation, and the personal gesture configuration kept its original checksum.
+The November 19, 2026 closeout installed **1.1.14 (build 19)** with **1.1.13 (build 18)** in the rollback slot. The installed bundle matched the signed candidate, the rollback executable matched the previous installation, and the personal gesture configuration kept its original checksum. Build 17 is archived with a checksum in `rollbacks.noindex/bettergestures-personal-1.1.12-build-17-06ae8d0.zip`.
+
+Build 19 passed 207 Swift tests, the C touch-bridge tests, and the isolated packaging and rollback suite. Replaying the original six-tap palm and control sequences produced three left and three right TipTaps in each. Local validation records are kept under `build.noindex/validation/`.
 
 Build 18 passed 201 Swift tests, the C touch-bridge tests, and the installation and rollback suite. Replaying the recorded six-tap palm sequence recovered all three left and all three right TipTaps. A separate AppKit receiver accepted all 48 actions from each version in a controlled timing comparison with output directed to that receiver’s PID.
 
@@ -92,11 +94,11 @@ The last personally tested version before the icon update, **1.1.1 (3)**, is arc
 | `make app` | Build and sign the local app bundle |
 | `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
 | `make run` / `make settings` | Install and launch the app, optionally opening Settings |
-| `make debug` / `make logs` | Print raw touch frames in Terminal or follow the app's unified logs |
-| `make clean` | Delete the project's `.build/`, `build/` and `build.noindex/` directories. The installed app and local ZIP archives are retained. |
+| `make debug` / `make logs` | Start the installed app with raw touch logging, or follow the running app's unified logs |
+| `make clean` | Clear SwiftPM build products from its recognized `.build/` cache. Preserve staged apps, releases, ZIP links, validation records, rollbacks and other files under `build/` and `build.noindex/`. |
 | `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
-A successful release puts the signed app, matching ZIP and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The versioned ZIP in `build.noindex/` links to that release. A retry checks the executable and build inputs before restoring the link. Changed contents require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
+A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. A retry checks the saved app and archive before restoring the link, including when a newer build has already been published. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
 
 ## Gestures
 
@@ -173,7 +175,7 @@ macOS ties the Accessibility permission to the code signature's *designated requ
 
 To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without a certificate use `SIGN_IDENTITY=- make install` (ad-hoc) and grant the permission again after each build.
 
-`make debug` runs the binary as a child of your terminal, so macOS checks the **terminal's** Accessibility permission. Use `make run` when testing shortcuts.
+`make debug` starts the installed application through LaunchServices with raw touch logging enabled and streams its output to Terminal. Accessibility permission belongs to the signed application. Quit from the menu bar to end the debug session. To inspect a copy already running, enable raw touch logging in General and use `make logs`.
 
 ## Project layout
 

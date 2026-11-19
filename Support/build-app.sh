@@ -48,6 +48,7 @@ cp "$BIN_DIR/BetterGestures" "$APP/Contents/MacOS/BetterGestures"
 
 RESOURCES="$APP/Contents/Resources"
 mkdir -p "$RESOURCES"
+cp LICENSE "$RESOURCES/LICENSE"
 # Compile the layered icon and its backwards-compatible ICNS from the same artwork.
 minimumSystem=$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")
 xcrun actool "$ROOT/Support/BetterGestures.icon" --compile "$RESOURCES" \

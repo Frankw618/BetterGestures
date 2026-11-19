@@ -4,6 +4,8 @@
 #include <stdatomic.h>
 #include <stdio.h>
 
+_Static_assert(sizeof(MTTouch) == 96, "Preserve the private contact array stride");
+
 static int handles[4], starts[4], stops[4];
 static int deviceIndex(MTDeviceRef d) { return (int)((int *)d - handles); }
 static CFMutableArrayRef listDevices(void) {
@@ -29,7 +31,13 @@ static void *recognize(void *ctx, uint64_t id, bool builtIn, const MTBTouch *tou
     assert(ctx == handles);
     assert(builtIn == (frame == 1));
     atomic_fetch_add(&decisions, 1);
-    if (frame == 1) return handles;
+    if (frame == 1) {
+        assert(count == 2 && touches[0].identifier == 1);
+        assert(touches[1].identifier == 2 && touches[1].state == 4);
+        assert(touches[1].x == 0.25f && touches[1].y == 0.75f);
+        assert(touches[1].vx == -0.5f && touches[1].vy == 0.125f && touches[1].pressure == 15.0f);
+        return handles;
+    }
     assert(frame == 2);
     dispatch_semaphore_signal(otherDeviceProcessed);
     return NULL;
@@ -57,6 +65,7 @@ int main(void) {
     assert(starts[0] == 1 && starts[1] == 2 && stops[0] == 0);
     assert(MTBGetDevices(advertised, 4) == 4 && MTBFailedDeviceCount() == 0);
     assert(advertised[1].deviceID == 12);
+    for (int i = 0; i < 4; i++) assert(advertised[i].hasUniqueHardwareID == (i == 1));
     for (int i = 0; i < 4; i++) {
         assert(advertised[i].deviceID != 0 && advertised[i].deviceID != 99);
         for (int j = 0; j < i; j++) assert(advertised[i].deviceID != advertised[j].deviceID);
@@ -66,7 +75,13 @@ int main(void) {
     releaseAction = dispatch_semaphore_create(0);
     drainFinished = dispatch_semaphore_create(0);
     dispatch_queue_t workers = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_async(workers, ^{ contactCallback(handles, NULL, 0, 0, 1); });
+    dispatch_async(workers, ^{
+        MTTouch raw[] = {
+            {.identifier = 1},
+            {.identifier = 2, .state = 4, .normalizedPosition = {{0.25f, 0.75f}, {-0.5f, 0.125f}}, .pressure = 15.0f},
+        };
+        contactCallback(handles, raw, 2, 0, 1);
+    });
     waitFor(preparingAction);
     dispatch_async(workers, ^{ contactCallback(handles + 1, NULL, 0, 0.01, 2); });
     waitFor(otherDeviceProcessed);

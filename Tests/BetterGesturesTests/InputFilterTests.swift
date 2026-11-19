@@ -27,6 +27,35 @@ struct InputFilterTests {
         #expect(TrackpadClickSource.uniqueSenders(in: paths, listeningTo: [1, 2, 3]) == [10: 1, 20: 2])
     }
 
+    @Test func missingClickServiceRetriesWithoutRestartingListeningTrackpads() throws {
+        var source = TrackpadClickSource()
+        let filter = makeFilter()
+        let active: Set<UInt64> = [1, 2]
+        let first = source.deviceMap(listeningTo: active, at: 10) { nil }
+        #expect(first.isEmpty && !source.retry.isDue(at: 11.9) && source.retry.isDue(at: 12))
+        let partial = source.deviceMap(listeningTo: active, at: 12) { [2: [[200]], 0: [[99]]] }
+        filter.setClickDevices(partial)
+        #expect(try !filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100)))
+        #expect(partial == [200: 2] && !source.retry.isDue(at: 15.9) && source.retry.isDue(at: 16))
+        let full = source.deviceMap(listeningTo: active, at: 16) { [1: [[100, 99]], 2: [[200]], 0: [[99]]] }
+        #expect(full == [100: 1, 200: 2] && !source.retry.isDue(at: 100))
+        filter.setClickDevices(full)
+        #expect(try filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100)))
+        #expect(try !filter.shouldDrop(.leftMouseDown, clickEvent(sender: 99)))
+    }
+
+    @Test func emptyRegistryPathRetriesButAmbiguousOrUnidentifiableHardwareIsNeverClaimed() {
+        var source = TrackpadClickSource()
+        #expect(source.deviceMap(listeningTo: [1], at: 0) { [1: [[]]] }.isEmpty)
+        #expect(source.retry.isDue(at: 2))
+        #expect(source.deviceMap(listeningTo: [1], at: 2) { [1: [[50], [60]]] }.isEmpty)
+        #expect(!source.retry.isDue(at: 100))
+        #expect(source.deviceMap(listeningTo: []) {
+            Issue.record("Devices without unique hardware IDs should never request registry attribution")
+            return [:]
+        }.isEmpty)
+    }
+
     @Test func threeFingerScrollPassesThroughWithoutTriggeringAClick() throws {
         let filter = makeFilter { _ in
             Issue.record("Scroll reached click recognition")
@@ -42,9 +71,9 @@ struct InputFilterTests {
     }
 
     private func makeFilter(onClick: @escaping @Sendable (UInt64) -> Bool = { $0 == 1 }) -> InputFilter {
-        let filter = InputFilter { press, phase in
+        let filter = InputFilter(handlePress: { press, phase in
             phase == .down && press.device == 1 && onClick(press.device)
-        }
+        }, hardwareButtonDown: { _ in false })
         filter.setClickDevices([100: 1, 200: 2])
         filter.setCaptureClicks(true)
         return filter
@@ -225,7 +254,29 @@ struct InputFilterTests {
         #expect(try !input.filter.shouldDrop(.leftMouseDown, clickEvent(number: 4)))
         #expect(try !input.filter.shouldDrop(.tapDisabledByUserInput, clickEvent()))
         input.tip(at: 1.5)
+        #expect(input.pipeline.latestEventID() == 1)
+        #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 0, number: 4)))
+        input.tip(at: 1.7)
+        #expect(input.pipeline.latestEventID() == 1)
+        #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 4)))
+        input.tip(at: 1.9)
         #expect(input.pipeline.latestEventID() == 2)
+    }
+
+    @Test func interruptedCapturedPressReturnsNativeDeliveryAndRecoversFromMissedRelease() throws {
+        let input = GestureFixture(preview: true)
+        input.touch(3, at: 1)
+        let click = try clickEvent()
+        #expect(input.filter.shouldDrop(.leftMouseDown, click))
+        input.touch(2, at: 1.1)
+        #expect(!input.filter.shouldDrop(.tapDisabledByTimeout, click))
+        #expect(!input.filter.shouldDrop(.leftMouseDragged, click))
+        input.tip(at: 1.5)
+        #expect(input.pipeline.latestEventID() == 1)
+        input.held.withLock { $0 = false } // The actual up happened while the tap was disabled.
+        input.tip(at: 1.9)
+        #expect(input.pipeline.latestEventID() == 2)
+        #expect(!input.filter.shouldDrop(.leftMouseUp, click))
     }
 
     @Test func overlappingCapturedButtonsOwnTheirDragsAndReleases() throws {

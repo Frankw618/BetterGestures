@@ -53,7 +53,9 @@ final class InputFilter: @unchecked Sendable {
         let number: Int64
         let senders: Set<UInt64>
         let timestamp: UInt64
-        let swallowed: Bool
+        let captured: Bool
+        var interrupted = false
+        var swallowed: Bool { captured && !interrupted }
     }
     private var presses: [ButtonPress: ObservedPress] = [:]
     private var nextPressID: UInt64 = 0
@@ -96,7 +98,7 @@ final class InputFilter: @unchecked Sendable {
         let loop = eventLoop
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
-            endInterruptedPresses()
+            reconcileInterruptedPresses()
             CFRunLoopAddSource(loop, source, .commonModes)
         }
         CFRunLoopWakeUp(loop)
@@ -117,7 +119,7 @@ final class InputFilter: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in
                 if let tap = self?.tap, CFMachPortIsValid(tap) { CGEvent.tapEnable(tap: tap, enable: true) }
             }
-            endInterruptedPresses()
+            reconcileInterruptedPresses()
             Self.log.notice("event filter was disabled by the system, turned it back on")
             return false
         case .leftMouseDown, .rightMouseDown:
@@ -149,7 +151,8 @@ final class InputFilter: @unchecked Sendable {
                     // After a new press or reconnect, a matching sender and recent timestamp
                     // cannot pair an up if either press number is missing. Leave the current
                     // press intact while hardware still reports the button down.
-                    if (number == 0 || record.number == 0) && hardwareButtonDown(button) { return false }
+                    let uncertain = number == 0 || record.number == 0 || (record.interrupted && sender == 0)
+                    if uncertain && hardwareButtonDown(button) { return false }
                     end(key)
                 } else if captureClicks.withLock({ $0 }),
                           clickDevices.withLock({ $0.generation == record.press.generation && $0.map[sender] == record.press.device }) {
@@ -183,7 +186,7 @@ final class InputFilter: @unchecked Sendable {
         let senders = Set(devices.map.compactMap { $0.value == device ? $0.key : nil })
         presses[key] = ObservedPress(press: press, number: event.getIntegerValueField(.mouseEventNumber),
                                      senders: senders, timestamp: event.timestamp,
-                                     swallowed: swallow)
+                                     captured: swallow)
         return swallow
     }
 
@@ -203,9 +206,16 @@ final class InputFilter: @unchecked Sendable {
         if let record = presses.removeValue(forKey: key) { _ = handlePress(record.press, .up) }
     }
 
-    private func endInterruptedPresses() {
-        for record in presses.values { _ = handlePress(record.press, .up) }
-        presses.removeAll(keepingCapacity: true)
+    private func reconcileInterruptedPresses() {
+        // A press or release could have reached the system during the gap. Resume native
+        // delivery, but keep already-attributed holds until a release can be verified.
+        for (key, record) in presses {
+            if hardwareButtonDown(record.press.button) {
+                presses[key]?.interrupted = true
+            } else {
+                end(key)
+            }
+        }
     }
 }
 

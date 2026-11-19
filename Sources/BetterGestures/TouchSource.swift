@@ -10,6 +10,7 @@ final class TouchSource: @unchecked Sendable {
         var id: UInt64
         var familyID: Int
         var builtIn: Bool
+        var hasUniqueHardwareID = true
         /// mm
         var width: Double
         var height: Double
@@ -102,7 +103,7 @@ final class TouchSource: @unchecked Sendable {
         let count = Int(MTBGetDevices(&infos, Int32(infos.count)))
         return infos.prefix(count).map {
             Device(id: $0.deviceID, familyID: Int($0.familyID), builtIn: $0.builtIn,
-                   width: Double($0.surfaceWidth) / 100, height: Double($0.surfaceHeight) / 100)
+                   hasUniqueHardwareID: $0.hasUniqueHardwareID, width: Double($0.surfaceWidth) / 100, height: Double($0.surfaceHeight) / 100)
         }
     }
 
@@ -114,9 +115,7 @@ final class TouchSource: @unchecked Sendable {
             y: Double(t.y),
             vx: Double(t.vx),
             vy: Double(t.vy),
-            pressure: Double(t.pressure),
-            majorAxis: Double(t.majorAxis),
-            minorAxis: Double(t.minorAxis)
+            pressure: Double(t.pressure)
         )
     }
 

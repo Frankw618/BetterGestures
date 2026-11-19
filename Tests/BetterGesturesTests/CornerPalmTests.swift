@@ -33,7 +33,7 @@ struct CornerPalmTests {
         send(0.2, [palm, left])
         send(0.25, [palm])
         #expect(pipeline.latestEventID() == 0)
-        #expect(pipeline.fingerCount(on: 1) == 0)
+        #expect((pipeline.latestFrames()[1]?.pressedTouches.count ?? 0) == 0)
         send(0.3, [palm, left, right])
         send(0.5, [palm, left, right, tap])
         let live = pipeline.latestFrames()[1]
@@ -47,7 +47,7 @@ struct CornerPalmTests {
         #expect(reported.withLock { $0 } == [mirrored ? .twoAnchorTipTapRight : .twoAnchorTipTapLeft])
         send(0.7, [])
         send(1, [palm, left])
-        #expect(pipeline.fingerCount(on: 1) == 2)
+        #expect((pipeline.latestFrames()[1]?.pressedTouches.count ?? 0) == 2)
         #expect(pipeline.latestFrames()[1]?.ignoredPalmID == nil)
     }
 
@@ -99,7 +99,7 @@ struct CornerPalmTests {
         #expect(pipeline.latestEventID() == 1)
         #expect(finished.wait(timeout: .now() + 2) == .success)
         #expect(reported.withLock { $0 } == [[Gesture.threeFingerTap, .fourFingerTap, .fiveFingerTap][count - 3]])
-        #expect(pipeline.fingerCount(on: 1) == 0)
+        #expect((pipeline.latestFrames()[1]?.pressedTouches.count ?? 0) == 0)
     }
 
     @Test func clickCountsOnlyEffectiveFingersAndExternalTrackpadIsUnfiltered() {
@@ -109,7 +109,7 @@ struct CornerPalmTests {
             pipeline.handle(frame(0, [palm], builtIn: builtIn))
             pipeline.handle(frame(0.2, [palm, left, right], builtIn: builtIn))
             let press = TrackpadPress(device: 1, button: .left, id: 1, generation: pipeline.clickDeviceGeneration)
-            #expect(pipeline.fingerCount(on: 1) == (builtIn ? 2 : 3))
+            #expect((pipeline.latestFrames()[1]?.pressedTouches.count ?? 0) == (builtIn ? 2 : 3))
             #expect(pipeline.handlePress(press, .down) == !builtIn)
             _ = pipeline.handlePress(press, .up)
         }
@@ -121,7 +121,7 @@ struct CornerPalmTests {
         pipeline.apply(.init(enabled: true, bindings: [.threeFingerClick: action]))
         pipeline.handle(frame(0, [palm]))
         pipeline.handle(frame(0.2, [palm, left, right, tap]))
-        #expect(pipeline.fingerCount(on: 1) == 3)
+        #expect((pipeline.latestFrames()[1]?.pressedTouches.count ?? 0) == 3)
         let press = TrackpadPress(device: 1, button: .left, id: 3, generation: pipeline.clickDeviceGeneration)
         #expect(pipeline.handlePress(press, .down))
         _ = pipeline.handlePress(press, .up)

@@ -12,6 +12,7 @@ mkdir -p "$project" "$toolsDir" "$fixture/bin"
 cp -R "$repo/Support" "$project/Support"
 cp -R "$repo/Sources" "$project/Sources"
 cp "$repo/Package.swift" "$project/Package.swift"
+cp "$repo/LICENSE" "$project/LICENSE"
 cp "$repo/Makefile" "$project/Makefile"
 export FIXTURE_BIN="$fixture/bin"
 export PATH="$toolsDir:$PATH"
@@ -33,6 +34,9 @@ case $1 in
     notarytool) print "status: ${MOCK_NOTARY_STATUS:-Invalid}"; exit 0 ;;
     stapler) [[ ${MOCK_NOTARY_STATUS:-} == Accepted ]]; exit ;;
 esac
+if [[ $1 == swift && $3 == --check-debug && -n ${MOCK_DEBUG_DIR:-} ]]; then
+    [[ ! -e "$MOCK_DEBUG_DIR/running" ]]; exit
+fi
 exec /usr/bin/xcrun "$@"
 STUB
 cat > "$toolsDir/spctl" <<'STUB'
@@ -47,6 +51,7 @@ iconName=$(plutil -extract CFBundleIconName raw "$live/Contents/Info.plist")
 iconFile=$(plutil -extract CFBundleIconFile raw "$live/Contents/Info.plist")
 [[ "$iconName" == BetterGestures && "${iconFile:r}" == "$iconName" ]]
 [[ -s "$live/Contents/Resources/Assets.car" && -s "$live/Contents/Resources/$iconName.icns" ]]
+cmp LICENSE "$live/Contents/Resources/LICENSE"
 print 'OK: the signed app references both the layered icon and its ICNS fallback'
 expected=$(shasum -a 256 "$live/Contents/MacOS/BetterGestures" | cut -d' ' -f1)
 if FAIL_SIGN=1 ./Support/build-app.sh >/dev/null 2>&1; then
@@ -161,6 +166,25 @@ grep -q 'notarization failed' "$fixture/release.log"
 [[ $(cat "$archive") == 'archived version' && $(version "$releaseDir/BetterGestures.app") == 1 ]]
 print 'OK: notarization rejection preserves both the existing app and archive'
 
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/alias-collision.log" 2>&1; then
+    print -u2 'replaced an unrelated file at the archive alias'; exit 1
+fi
+[[ $(cat "$archive") == 'archived version' ]]
+mv "$archive" "$fixture/unrelated-file"
+ln -s "$fixture/unrelated-file" "$archive"
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/link-collision.log" 2>&1; then
+    print -u2 'replaced an unrelated symlink at the archive alias'; exit 1
+fi
+[[ $(readlink "$archive") == "$fixture/unrelated-file" ]]
+unlink "$archive"
+missingTarget="releases/$releaseVersion-build-99/${archive:t}"
+ln -s "$missingTarget" "$archive"
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/missing-target.log" 2>&1; then
+    print -u2 'replaced a link to a missing newer build'; exit 1
+fi
+[[ $(readlink "$archive") == "$missingTarget" ]]
+unlink "$archive"
+
 APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/accepted.log" 2>&1 ||
     { cat "$fixture/accepted.log"; exit 1; }
 releasePair="$releaseDir/releases/$releaseVersion-build-3"
@@ -168,6 +192,8 @@ releasePair="$releaseDir/releases/$releaseVersion-build-3"
 ditto -x -k "$archive" "$fixture/unpacked"
 diff -qr "$fixture/unpacked/BetterGestures.app" "$releasePair/BetterGestures.app"
 archiveHash=$(shasum -a 256 "$archive")
+[[ $(<"$releasePair/archive.sha256") == ${archiveHash%% *} ]]
+cmp LICENSE "$fixture/unpacked/BetterGestures.app/Contents/Resources/LICENSE"
 unlink "$archive"
 APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/retry-release.log" 2>&1 ||
     { cat "$fixture/retry-release.log"; exit 1; }
@@ -188,8 +214,86 @@ grep -q 'different or unverifiable build inputs' "$fixture/conflicting-resources
 diff -qr "$fixture/unpacked/BetterGestures.app" "$releasePair/BetterGestures.app"
 print 'OK: the released app and its ZIP are published together, independently of local builds'
 
-mkdir -p rollbacks.noindex
-print 'retained' > rollbacks.noindex/fixture
+/usr/libexec/PlistBuddy -c 'Set CFBundleDisplayName BetterGestures' Support/Info.plist
+cp LICENSE "$fixture/original-license"
+print 'changed notice' >> LICENSE
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/license-conflict.log" 2>&1; then
+    print -u2 'a changed license was accepted under the old build number'; exit 1
+fi
+grep -q 'different or unverifiable build inputs' "$fixture/license-conflict.log"
+mv "$fixture/original-license" LICENSE
+
+# Two source trees publish to the same directory. Each build reads its own stable plist and source.
+newProject="$fixture/newer project"
+mkdir "$newProject"
+cp -R Support Sources Package.swift LICENSE "$newProject/"
+/usr/libexec/PlistBuddy -c 'Set CFBundleVersion 10' "$newProject/Support/Info.plist"
+publishFixture() {
+    APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted "$1/Support/release.sh"
+}
+publishFixture "$newProject" >"$fixture/newer.log" 2>&1 & newerPID=$!
+publishFixture "$project" >"$fixture/older.log" 2>&1 & olderPID=$!
+wait "$newerPID" || { cat "$fixture/newer.log"; exit 1; }
+wait "$olderPID" || { cat "$fixture/older.log"; exit 1; }
+newPair="$releaseDir/releases/$releaseVersion-build-10"
+expectedLink="releases/${newPair:t}/${archive:t}"
+[[ $(readlink "$archive") == "$expectedLink" ]]
+newHash=$(shasum -a 256 "$archive")
+publishFixture "$project" >"$fixture/older-retry.log" 2>&1
+[[ $(readlink "$archive") == "$expectedLink" && $(shasum -a 256 "$archive") == "$newHash" ]]
+unlink "$archive"
+publishFixture "$project" >"$fixture/older-recover.log" 2>&1
+[[ $(readlink "$archive") == "$expectedLink" && $(shasum -a 256 "$archive") == "$newHash" ]]
+# A higher-number path cannot stand in for a verified pair.
+mkdir "$releaseDir/releases/$releaseVersion-build-11"
+if publishFixture "$project" >"$fixture/invalid-pair.log" 2>&1; then
+    print -u2 'an invalid newer pair was published'; exit 1
+fi
+[[ $(readlink "$archive") == "$expectedLink" ]]
+rmdir "$releaseDir/releases/$releaseVersion-build-11"
+cp "$newPair/${archive:t}" "$fixture/known-archive"
+print -n 'damaged' >> "$newPair/${archive:t}"
+if publishFixture "$project" >"$fixture/invalid-checksum.log" 2>&1; then
+    print -u2 'a damaged newer archive passed recovery'; exit 1
+fi
+grep -q 'Archive checksum mismatch' "$fixture/invalid-checksum.log"
+[[ $(readlink "$archive") == "$expectedLink" ]]
+mv "$fixture/known-archive" "$newPair/${archive:t}"
+print 'OK: old and concurrent releases preserve the highest verified build and restore its link'
+
+# Never launch the fixture app. Check the refusal and the exact single-instance launcher invocation.
+export MOCK_DEBUG_DIR="$fixture/debug"
+mkdir "$MOCK_DEBUG_DIR"
+cat > "$toolsDir/open" <<'STUB'
+#!/bin/zsh
+print -rl -- "$@" > "$MOCK_DEBUG_DIR/open-arguments"
+STUB
+chmod +x "$toolsDir/open"
+touch "$MOCK_DEBUG_DIR/running"
+if make -s -o install debug INSTALL_DIR="$installed" >"$fixture/debug-refused.log" 2>&1; then
+    print -u2 'debug launch proceeded despite a running listener'; exit 1
+fi
+[[ ! -e "$MOCK_DEBUG_DIR/open-arguments" ]]
+unlink "$MOCK_DEBUG_DIR/running"
+make -s -o install debug INSTALL_DIR="$installed"
+print -rl -- -W --stdout /dev/stdout --stderr /dev/stderr "$target" --args --debug > "$fixture/expected-open"
+cmp "$fixture/expected-open" "$MOCK_DEBUG_DIR/open-arguments"
+print 'OK: debug refuses a running listener and uses the single-instance LaunchServices route'
+
+mkdir -p rollbacks.noindex build build.noindex/validation/build-18 build.noindex/releases
+touch rollbacks.noindex/fixture build/unknown build.noindex/validation/build-18/gesture-timing.csv
+touch build.noindex/releases/fixture.zip build.noindex/unrecognized
+ln -s releases/fixture.zip build.noindex/fixture.zip
+mkdir -p .build/out
+print 'Signature: 8a477f597d28d172789f06886806bc55' > .build/CACHEDIR.TAG
+print '# This file is a cache directory tag created by (Swift Package Manager).' >> .build/CACHEDIR.TAG
+touch .build/out/product .build/unrecognized
 make -s clean
-[[ -f rollbacks.noindex/fixture ]]
-print 'OK: cleaning build outputs retains archived rollbacks'
+[[ -f .build/unrecognized ]]
+unlink .build/unrecognized
+# Use the real SwiftPM cleaner rather than the fixture's build stub.
+PATH=${PATH#"$toolsDir:"} make -s clean
+[[ ! -e .build/out/product && -f rollbacks.noindex/fixture && -f build/unknown &&
+   -f build.noindex/validation/build-18/gesture-timing.csv && -f build.noindex/unrecognized &&
+   -f build.noindex/releases/fixture.zip && -L build.noindex/fixture.zip && -d "$live" ]]
+print 'OK: cleaning removes SwiftPM products and preserves releases, rollback, evidence and unrelated files'

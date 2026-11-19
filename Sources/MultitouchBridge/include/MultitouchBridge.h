@@ -16,16 +16,13 @@ typedef struct {
     float x, y;         // normalized 0...1, y grows upward
     float vx, vy;       // normalized units / s
     float pressure;
-    float majorAxis, minorAxis;
-    float angle;
-    float total;        // total capacitance
-    float density;
 } MTBTouch;
 
 typedef struct {
     uint64_t deviceID;
     int32_t familyID;
     bool builtIn;
+    bool hasUniqueHardwareID; // synthetic ids separate touch streams but cannot identify HID button events
     int32_t surfaceWidth;   // 0.01 mm
     int32_t surfaceHeight;
 } MTBDeviceInfo;

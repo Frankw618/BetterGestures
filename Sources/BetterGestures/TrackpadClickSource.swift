@@ -4,7 +4,9 @@ import IOKit
 
 /// Quartz mouse events carry their sending I/O Registry service in private field 87.
 /// NSEvent.deviceID is a tablet identifier and is not valid for ordinary trackpad clicks.
-enum TrackpadClickSource {
+struct TrackpadClickSource {
+    private(set) var retry = RetryDelay()
+
     static func sender(of event: CGEvent) -> UInt64 {
         guard let field = CGEventField(rawValue: 87) else { return 0 }
         return UInt64(bitPattern: event.getIntegerValueField(field))
@@ -12,11 +14,24 @@ enum TrackpadClickSource {
 
     /// Build the lookup on device scans, outside the event tap. Only paths rooted at
     /// an enumerated multitouch endpoint and its own HID driver/interface/device qualify.
-    static func deviceMap(listeningTo ids: Set<UInt64>) -> [UInt64: UInt64] {
-        guard !ids.isEmpty else { return [:] }
+    mutating func deviceMap(listeningTo ids: Set<UInt64>, at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                            readPaths: () -> [UInt64: [[UInt64]]]? = registryPaths) -> [UInt64: UInt64] {
+        guard !ids.isEmpty else { retry.reset(); return [:] }
+        guard let paths = readPaths() else { retry.failed(at: now); return [:] }
+        // An identified touch device can start before its HID service publishes a registry path.
+        // Present but conflicting endpoints stay excluded until a new device scan.
+        let missing = ids.contains { id in
+            guard let candidates = paths[id] else { return true }
+            return candidates.count == 1 && candidates[0].isEmpty
+        }
+        if missing { retry.failed(at: now) } else { retry.reset() }
+        return Self.uniqueSenders(in: paths, listeningTo: ids)
+    }
+
+    private static func registryPaths() -> [UInt64: [[UInt64]]]? {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"), &iterator)
-                == KERN_SUCCESS else { return [:] }
+                == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(iterator) }
         var paths: [UInt64: [[UInt64]]] = [:]
         while true {
@@ -28,7 +43,7 @@ enum TrackpadClickSource {
             let id = number(service, "Multitouch ID") ?? 0
             paths[id, default: []].append(senderPath(service, id: id))
         }
-        return uniqueSenders(in: paths, listeningTo: ids)
+        return paths
     }
 
     static func uniqueSenders(in paths: [UInt64: [[UInt64]]], listeningTo ids: Set<UInt64>) -> [UInt64: UInt64] {

@@ -49,6 +49,37 @@ enum GestureMeasurement {
 
     static func ratio(_ value: Double) -> String { number(value, decimals: 2) }
 
+    /// Keep ordinary labels short, but distinguish the two sides of a rejection near its limit.
+    static func comparison(_ value: Double, _ limit: Double, as unit: RecognizerTuning.Field.Unit) -> (String, String) {
+        let compact: (Double) -> String = switch unit {
+        case .duration: duration
+        case .distance: distance
+        case .ratio: ratio
+        }
+        let labels = (compact(value), compact(limit))
+        guard value != limit, labels.0 == labels.1 else { return labels }
+
+        // For very close durations use seconds to avoid losing the difference in conversion to ms.
+        let scientific = max(abs(value), abs(limit)) >= 10_000 || max(abs(value), abs(limit)) < 0.0005
+        for digits in [4, 6, 10, 17] {
+            let number = FloatingPointFormatStyle<Double>.number
+                .notation(scientific ? .scientific : .automatic).precision(.significantDigits(1...digits))
+            let percent = FloatingPointFormatStyle<Double>.Percent.percent
+                .notation(scientific ? .scientific : .automatic).precision(.significantDigits(1...digits))
+            func formatted(_ v: Double) -> String {
+                switch unit {
+                case .duration: v.formatted(number) + " s"
+                case .distance: v.formatted(percent)
+                case .ratio: v.formatted(number)
+                }
+            }
+            let pair = (formatted(value), formatted(limit))
+            if pair.0 != pair.1 { return pair }
+        }
+        let delta = value > limit ? " + " : " − "
+        return (labels.1 + delta + compact(abs(value - limit)), labels.1)
+    }
+
     static func axisDistances(_ value: Double, width: Double, height: Double) -> String {
         "↔ ≈ " + number(value * width, decimals: 1) + " mm · ↕ ≈ " + number(value * height, decimals: 1) + " mm"
     }
@@ -59,31 +90,28 @@ enum GestureMeasurement {
 extension RejectionReason {
     var text: String {
         switch self {
-        case .extraFingerLanded: String(localized: "fazladan parmak indi")
-        case .anchorLifted: String(localized: "sabit parmak kalktı")
+        case .extraFingerLanded: return String(localized: "fazladan parmak indi")
+        case .anchorLifted: return String(localized: "sabit parmak kalktı")
         case .anchorMoved(let value, let limit):
-            String(localized: "sabit parmak kaydı \(Self.distance(value)) > \(Self.distance(limit))")
+            let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
+            return String(localized: "sabit parmak kaydı \(a) > \(b)")
         case .tapperMoved(let value, let limit):
-            String(localized: "dokunan parmak kaydı \(Self.distance(value)) > \(Self.distance(limit))")
+            let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
+            return String(localized: "dokunan parmak kaydı \(a) > \(b)")
         case .tooLong(let value, let limit):
-            String(localized: "süre \(GestureMeasurement.duration(value)) > \(GestureMeasurement.duration(limit))")
-        case .tappersOnBothSides: String(localized: "dokunan parmaklar sabitlerin iki yanında")
+            let (a, b) = GestureMeasurement.comparison(value, limit, as: .duration)
+            return String(localized: "süre \(a) > \(b)")
+        case .tappersOnBothSides: return String(localized: "dokunan parmaklar sabitlerin iki yanında")
         case .moved(let value, let limit):
-            String(localized: "kayma \(Self.distance(value)) > \(Self.distance(limit))")
+            let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
+            return String(localized: "kayma \(a) > \(b)")
         case .diagonal(let ratio, let limit):
-            String(localized: "çapraz: yan/ana oran \(Self.ratio(ratio)) > \(Self.ratio(limit))")
+            let (a, b) = GestureMeasurement.comparison(ratio, limit, as: .ratio)
+            return String(localized: "çapraz: yan/ana oran \(a) > \(b)")
         case .fingersDisagree(let weakest, let needed):
-            String(localized: "parmaklar aynı yöne gitmiyor: \(Self.distance(weakest)) < \(Self.distance(needed))")
+            let (a, b) = GestureMeasurement.comparison(weakest, needed, as: .distance)
+            return String(localized: "parmaklar aynı yöne gitmiyor: \(a) < \(b)")
         }
-    }
-
-    /// Normalized displacement; each axis is relative to its own trackpad dimension.
-    private static func distance(_ value: Double) -> String {
-        GestureMeasurement.distance(value)
-    }
-
-    private static func ratio(_ value: Double) -> String {
-        GestureMeasurement.ratio(value)
     }
 }
 

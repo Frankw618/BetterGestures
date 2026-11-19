@@ -518,6 +518,7 @@ private struct DeviceState: Sendable {
         let moves = activeIDs.map { (dx: contacts[$0]!.x - tracker.startX[$0]!, dy: contacts[$0]!.y - tracker.startY[$0]!) }
         if let event = swipeResult(moves, tuning: tuning) {
             sessionConsumed = true
+            if case .recognized = event { tipTap = nil }
             return event
         }
         let movement = moves.map { hypot($0.dx, $0.dy) }.max()!

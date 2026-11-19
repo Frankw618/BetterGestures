@@ -30,9 +30,10 @@ run: install
 settings: install
 	open "$(INSTALLED_APP)" --args --settings
 
-# run in the terminal in debug mode; raw touches are printed here. ctrl-c to quit.
+# LaunchServices arbitrates simultaneous launches; never exec a second copy of the listener.
 debug: install
-	"$(INSTALLED_APP)/Contents/MacOS/$(APP_NAME)" --debug
+	xcrun swift Support/publish-app.swift --check-debug "$(INSTALLED_APP)"
+	open -W --stdout /dev/stdout --stderr /dev/stderr "$(INSTALLED_APP)" --args --debug
 
 # follow the logs of an app started with `open`.
 logs:
@@ -65,4 +66,4 @@ stop:
 	xcrun swift Support/publish-app.swift --quit "$(INSTALLED_APP)"
 
 clean:
-	rm -rf build.noindex build .build
+	./Support/clean-build.sh

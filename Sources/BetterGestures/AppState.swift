@@ -52,6 +52,7 @@ final class AppState {
     @ObservationIgnored private var rescanWork: DispatchWorkItem?
     @ObservationIgnored private var deviceRetry = RetryDelay()
     @ObservationIgnored private var filterRetry = RetryDelay()
+    @ObservationIgnored private var clickSource = TrackpadClickSource()
     @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
     init() {
@@ -212,6 +213,7 @@ final class AppState {
                 startListening()
             }
         }
+        if source.isListening, clickSource.retry.isDue { refreshClickDevices() }
         if isSettingsOpen { refreshLoginItemStatus() }
     }
 
@@ -251,6 +253,8 @@ final class AppState {
             source.stop()
             devices = []
             deviceRetry.reset()
+            clickSource = TrackpadClickSource()
+            inputFilter.setClickDevices([:], generation: pipeline.clickDeviceGeneration)
         }
     }
 
@@ -265,14 +269,20 @@ final class AppState {
     }
 
     private func startListening() {
+        clickSource = TrackpadClickSource()
         recordDevices(source.start())
+    }
+
+    private func refreshClickDevices() {
+        let ids = Set(devices.filter(\.hasUniqueHardwareID).map(\.id))
+        let senders = clickSource.deviceMap(listeningTo: ids)
+        inputFilter.setClickDevices(senders, generation: pipeline.clickDeviceGeneration)
     }
 
     private func recordDevices(_ active: [TouchSource.Device]) {
         devices = active
         if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed() } else { deviceRetry.reset() }
-        let senders = TrackpadClickSource.deviceMap(listeningTo: Set(devices.map(\.id)))
-        inputFilter.setClickDevices(senders, generation: pipeline.clickDeviceGeneration)
+        refreshClickDevices()
         for d in devices {
             logger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),
                                d.builtIn ? "built-in" : "external", d.familyID, d.width, d.height))

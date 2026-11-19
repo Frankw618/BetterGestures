@@ -6,7 +6,8 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
-// MTTouch layout taken from OpenMultitouchSupport (OpenMTInternal.h); verified on macos 26.
+// Keep the complete private MTTouch layout for array indexing, including fields not copied
+// into MTBTouch. Layout from OpenMultitouchSupport (OpenMTInternal.h), verified on macOS 26.
 typedef struct { float x, y; } MTPoint;
 typedef struct { MTPoint position, velocity; } MTVector;
 typedef struct {
@@ -108,11 +109,6 @@ static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, dou
             .vx = t->normalizedPosition.velocity.x,
             .vy = t->normalizedPosition.velocity.y,
             .pressure = t->pressure,
-            .majorAxis = t->majorAxis,
-            .minorAxis = t->minorAxis,
-            .angle = t->angle,
-            .total = t->total,
-            .density = t->density,
         };
     }
     void *item = handler(context, id, builtIn, out, n, timestamp, frame);
@@ -218,6 +214,7 @@ int MTBStart(MTBFrameHandler handler, MTBCompleteFrame complete, void *context) 
         for (int j = 0; j < n; j++) {
             if (i != j && infos[i].deviceID == infos[j].deviceID) synthetic[i] = true;
         }
+        infos[i].hasUniqueHardwareID = !synthetic[i];
     }
     uint64_t fallback = UINT64_MAX;
     for (int i = 0; i < n; i++) if (synthetic[i]) {

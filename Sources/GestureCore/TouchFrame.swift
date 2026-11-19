@@ -17,12 +17,10 @@ public struct TouchPoint: Sendable, Equatable {
     public var vx: Double
     public var vy: Double
     public var pressure: Double
-    public var majorAxis: Double
-    public var minorAxis: Double
 
     public init(
         id: Int, phase: Phase, x: Double, y: Double, vx: Double = 0, vy: Double = 0,
-        pressure: Double = 0, majorAxis: Double = 0, minorAxis: Double = 0
+        pressure: Double = 0
     ) {
         self.id = id
         self.phase = phase
@@ -31,8 +29,6 @@ public struct TouchPoint: Sendable, Equatable {
         self.vx = vx
         self.vy = vy
         self.pressure = pressure
-        self.majorAxis = majorAxis
-        self.minorAxis = minorAxis
     }
 }
 
