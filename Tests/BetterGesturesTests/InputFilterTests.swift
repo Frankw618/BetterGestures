@@ -1,6 +1,4 @@
 import CoreGraphics
-import Dispatch
-import GestureCore
 import Testing
 import os
 @testable import BetterGestures
@@ -28,162 +26,24 @@ struct InputFilterTests {
         #expect(TrackpadClickSource.uniqueSenders(in: paths, listeningTo: [1, 2, 3]) == [10: 1, 20: 2])
     }
 
-    private struct ScrollFixture {
-        let pipeline: TouchPipeline
-        let filter: InputFilter
-        let clock: OSAllocatedUnfairLock<UInt64>
-
-        init() {
-            let pipeline = TouchPipeline()
-            self.pipeline = pipeline
-            let clock = OSAllocatedUnfairLock(initialState: DispatchTime.now().uptimeNanoseconds)
-            self.clock = clock
-            filter = InputFilter(fingerState: pipeline.fingerState, onClick: { _ in false }, uptime: { clock.withLock { $0 } })
-            filter.setOptions(.init(blockScroll: true))
+    @Test func threeFingerScrollPassesThroughWithoutTriggeringAClick() throws {
+        let filter = makeFilter { _ in
+            Issue.record("Scroll reached click recognition")
+            return true
         }
+        let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                         wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
+        event.setIntegerValueField(try #require(CGEventField(rawValue: 87)), value: 100)
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
 
-        func touch(_ count: Int, at time: Double, device: UInt64 = 1) {
-            let points = (0..<count).map { TouchPoint(id: $0, phase: .touching, x: Double($0) * 0.1, y: 0.5) }
-            pipeline.handle(TouchFrame(timestamp: time, deviceID: device, touches: points))
-        }
-
-        func dropsScroll(continuous: Bool = true, sender: Int64 = 0, phase: CGScrollPhase? = nil,
-                         momentum: CGMomentumScrollPhase = .none, millisecondsAfterLift: UInt64? = nil) throws -> Bool {
-            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: continuous ? .pixel : .line,
-                                             wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0))
-            event.setIntegerValueField(try #require(CGEventField(rawValue: 87)), value: sender)
-            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: continuous ? 1 : 0)
-            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase?.rawValue ?? 0))
-            event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
-            let arrival: UInt64
-            if let millisecondsAfterLift {
-                let lift = try #require(pipeline.fingerState().liftedAt)
-                arrival = lift + millisecondsAfterLift * 1_000_000
-            } else {
-                arrival = DispatchTime.now().uptimeNanoseconds
-            }
-            clock.withLock { $0 = arrival }
-            return filter.shouldDrop(.scrollWheel, event)
-        }
-    }
-
-    @Test(arguments: [0, 2])
-    func firstScrollWhileLiftingOrAfterLiftBelongsToThreeFingerTouch(remaining: Int) throws {
-        let input = ScrollFixture()
-        input.touch(3, at: 1)
-        input.touch(remaining, at: 1.05)
-        #expect(try !input.dropsScroll(continuous: false))
-        #expect(try input.dropsScroll(phase: remaining == 2 ? .began : nil, momentum: remaining == 0 ? .begin : .none))
-        input.touch(0, at: 1.1)
-        #expect(try input.dropsScroll(momentum: .continuous))
-        input.touch(2, at: 2)
-        #expect(try !input.dropsScroll())
-        input.touch(0, at: 2.1)
-        #expect(try !input.dropsScroll(momentum: .begin))
-    }
-
-    @Test func aFreshScrollBeginAfterLiftClosesEvenAnImmediateUnphasedTail() throws {
-        let input = ScrollFixture()
-        input.touch(3, at: 1)
-        input.touch(0, at: 1.1)
-        #expect(try input.dropsScroll(millisecondsAfterLift: 5))
-        #expect(try !input.dropsScroll(phase: .began, millisecondsAfterLift: 10))
-        #expect(try !input.dropsScroll(phase: .changed, millisecondsAfterLift: 15))
-        #expect(try !input.dropsScroll(momentum: .begin, millisecondsAfterLift: 20))
-    }
-
-    @Test(arguments: [CGMomentumScrollPhase.none, .begin])
-    func aLateFirstScrollAfterANonScrollingTouchPassesThrough(momentum: CGMomentumScrollPhase) throws {
-        let input = ScrollFixture()
-        input.touch(3, at: 1)
-        input.touch(0, at: 1.1)
-        #expect(try !input.dropsScroll(momentum: momentum, millisecondsAfterLift: 1_000))
-    }
-
-    @Test func momentumCanOutliveTheLiftWindowAndEndsWithTheSystemPhase() throws {
-        let input = ScrollFixture()
-        input.touch(3, at: 1)
-        input.touch(0, at: 1.1)
-        #expect(try input.dropsScroll(phase: .ended, millisecondsAfterLift: 2))
-        #expect(try !input.dropsScroll(millisecondsAfterLift: 3))
-        #expect(try input.dropsScroll(momentum: .begin, millisecondsAfterLift: 4))
-        for elapsed: UInt64 in [104, 204, 304] {
-            #expect(try input.dropsScroll(momentum: .continuous, millisecondsAfterLift: elapsed))
-        }
-        #expect(try input.dropsScroll(momentum: .end, millisecondsAfterLift: 310))
-        #expect(try !input.dropsScroll(millisecondsAfterLift: 312))
-        #expect(try !input.dropsScroll(momentum: .continuous, millisecondsAfterLift: 315))
-    }
-
-    @Test func enablingTheFilterDiscardsOldMomentumButIncludesCurrentlyHeldThreeFingers() throws {
-        let input = ScrollFixture()
-        input.touch(3, at: 1)
-        input.filter.setOptions(.init())
-        #expect(try !input.dropsScroll())
-        input.touch(2, at: 1.05)
-        input.filter.setOptions(.init(blockScroll: true))
-        #expect(try !input.dropsScroll())
-        input.touch(3, at: 1.08)
-        input.touch(0, at: 1.1)
-        #expect(try input.dropsScroll(momentum: .begin))
-        input.filter.setOptions(.init())
-        input.filter.setOptions(.init(blockScroll: true))
-        #expect(try !input.dropsScroll(momentum: .begin))
-        input.filter.setOptions(.init())
-        input.touch(3, at: 2)
-        input.filter.setOptions(.init(blockScroll: true))
-        input.touch(2, at: 2.05)
-        #expect(try input.dropsScroll())
-    }
-
-    @Test func rescanAndAnOverlappingSecondTrackpadDoNotInheritBlockedScroll() throws {
-        let input = ScrollFixture()
-        input.touch(3, at: 1)
-        #expect(try input.dropsScroll())
-        input.pipeline.reset()
-        #expect(try !input.dropsScroll(momentum: .begin))
-        input.touch(3, at: 2)
-        #expect(try input.dropsScroll())
-        input.touch(2, at: 2.1, device: 2)
-        #expect(try !input.dropsScroll())
-        input.touch(0, at: 2.2)
-        #expect(try !input.dropsScroll())
-        input.touch(0, at: 2.3, device: 2)
-        #expect(try !input.dropsScroll(momentum: .begin))
-    }
-
-    @Test func momentumFromAnotherIdentifiedPadPassesAfterItsFingersLift() throws {
-        let input = ScrollFixture()
-        input.filter.setClickDevices([100: 1, 200: 2])
-        input.touch(3, at: 1)
-        input.touch(2, at: 1.02, device: 2)
-        input.touch(0, at: 1.06, device: 2)
-        input.touch(3, at: 1.08)
-        #expect(try !input.dropsScroll(sender: 200, momentum: .begin))
-        #expect(try input.dropsScroll(sender: 100, phase: .changed))
-        input.touch(0, at: 1.10)
-        #expect(try !input.dropsScroll(sender: 200, momentum: .continuous, millisecondsAfterLift: 5))
-        #expect(try input.dropsScroll(sender: 100, momentum: .begin, millisecondsAfterLift: 8))
-    }
-
-    @Test func aReenabledTapDiscardsInterruptedMomentumButKeepsActivelyHeldThreeFingers() throws {
-        let input = ScrollFixture()
-        let disabled = try #require(CGEvent(source: nil))
-        input.touch(3, at: 1)
-        #expect(!input.filter.shouldDrop(.tapDisabledByTimeout, disabled))
-        #expect(try input.dropsScroll())
-        input.touch(0, at: 1.05)
-        #expect(try input.dropsScroll(momentum: .begin, millisecondsAfterLift: 2))
-        #expect(!input.filter.shouldDrop(.tapDisabledByTimeout, disabled))
-        #expect(try !input.dropsScroll(momentum: .continuous, millisecondsAfterLift: 3))
-        input.touch(3, at: 2)
-        #expect(try input.dropsScroll())
+        #expect(InputFilter.eventMask & (CGEventMask(1) << CGEventType.scrollWheel.rawValue) == 0)
+        #expect(!filter.shouldDrop(.scrollWheel, event))
     }
 
     private func makeFilter(onClick: @escaping @Sendable (UInt64) -> Bool = { $0 == 1 }) -> InputFilter {
-        let filter = InputFilter(fingerState: { .init(counts: [1: 3, 2: 1]) }, onClick: onClick)
+        let filter = InputFilter(fingerCount: { [1: 3, 2: 1][$0, default: 0] }, onClick: onClick)
         filter.setClickDevices([100: 1, 200: 2])
-        filter.setOptions(.init(captureClicks: true))
+        filter.setCaptureClicks(true)
         return filter
     }
 
@@ -211,10 +71,10 @@ struct InputFilterTests {
         let filter = makeFilter()
         let event = try clickEvent()
         #expect(filter.shouldDrop(.rightMouseDown, event))
-        filter.setOptions(.init())
+        filter.setCaptureClicks(false)
         #expect(!filter.shouldDrop(.leftMouseDown, event))
         #expect(!filter.shouldDrop(.leftMouseUp, event))
-        filter.setOptions(.init(captureClicks: true))
+        filter.setCaptureClicks(true)
         let generated = try clickEvent()
         generated.setIntegerValueField(.eventSourceUserData, value: ShortcutSender.commandClickEventTag)
         #expect(!filter.shouldDrop(.leftMouseDown, generated))

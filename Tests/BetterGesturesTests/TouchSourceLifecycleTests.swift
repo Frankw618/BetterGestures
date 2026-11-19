@@ -14,9 +14,12 @@ struct TouchSourceLifecycleTests {
                 TouchPoint(id: $0, phase: .touching, x: 0.3, y: 0.6)
             })
         }
+        func fingerCounts() -> [Int] {
+            [pipeline.fingerCount(on: 1), pipeline.fingerCount(on: 2)]
+        }
 
         let source = TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset, startDevices: { _ in
-            #expect(pipeline.fingerState().counts.isEmpty)
+            #expect(fingerCounts() == [0, 0])
             starts += 1
             if starts == 2 { return [] }
             let device: UInt64 = starts == 1 ? 1 : 2
@@ -29,18 +32,18 @@ struct TouchSourceLifecycleTests {
         })
 
         #expect(source.start().map(\.id) == [1])
-        #expect(pipeline.fingerState().counts == [1: 1])
+        #expect(fingerCounts() == [1, 0])
         #expect(source.start().isEmpty)
         #expect(source.isListening) // an empty device list must still permit a rescan
-        #expect(pipeline.fingerState().counts.isEmpty)
+        #expect(fingerCounts() == [0, 0])
         #expect(source.start().map(\.id) == [2])
-        #expect(pipeline.fingerState().counts == [2: 1])
+        #expect(fingerCounts() == [0, 1])
         #expect(drains == 2)
         source.stop()
         source.stop()
         #expect(drains == 3)
         #expect(!source.isListening)
-        #expect(pipeline.fingerState().counts.isEmpty)
+        #expect(fingerCounts() == [0, 0])
     }
 
     @Test func rescanCancelsQueuedActionsBeforeWaitingForCallbacks() throws {
@@ -62,7 +65,7 @@ struct TouchSourceLifecycleTests {
                 queued?()
                 #expect(cancelled.wait(timeout: .now() + 2) == .success)
                 pipeline.handle(frame(2, fingers))
-                #expect(pipeline.fingerState().counts.isEmpty)
+                #expect(pipeline.fingerCount(on: 1) == 0)
                 #expect(!pipeline.click(deviceID: 1))
                 #expect(pipeline.prepare(frame(2.05, [])) == nil)
             })

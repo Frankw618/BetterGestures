@@ -15,10 +15,6 @@ final class AppState {
     var isDebug: Bool {
         didSet { UserDefaults.standard.set(isDebug, forKey: "debug"); sync() }
     }
-    /// while gestures are on, swallow scrolls with 3+ fingers so three fingers only mean a gesture.
-    var blocksMultiFingerScroll: Bool {
-        didSet { UserDefaults.standard.set(blocksMultiFingerScroll, forKey: "blocksMultiFingerScroll"); sync() }
-    }
     /// keep listening while the settings window is open (live view, row highlights).
     var isSettingsOpen = false {
         didSet {
@@ -38,7 +34,7 @@ final class AppState {
     private(set) var configWarnings: [String] = []
     private(set) var configError: String?
     private(set) var lastError: String?
-    /// set when the event filter (scroll blocking, click gestures) couldn't be installed.
+    /// Set when the event filter for physical trackpad clicks couldn't be installed.
     private(set) var inputFilterError: String?
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
@@ -51,7 +47,7 @@ final class AppState {
     @ObservationIgnored private lazy var source = TouchSource(prepare: pipeline.prepare,
         beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset)
     @ObservationIgnored private lazy var inputFilter = InputFilter(
-        fingerState: { [pipeline] in pipeline.fingerState() },
+        fingerCount: { [pipeline] device in pipeline.fingerCount(on: device) },
         onClick: { [pipeline] device in pipeline.click(deviceID: device) })
     @ObservationIgnored private let logger = DebugLogger()
     @ObservationIgnored private var pollTimer: Timer?
@@ -61,9 +57,8 @@ final class AppState {
     @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
     init() {
-        UserDefaults.standard.register(defaults: ["enabled": true, "debug": false, "blocksMultiFingerScroll": true])
+        UserDefaults.standard.register(defaults: ["enabled": true, "debug": false])
         isEnabled = UserDefaults.standard.bool(forKey: "enabled")
-        blocksMultiFingerScroll = UserDefaults.standard.bool(forKey: "blocksMultiFingerScroll")
         isDebug = UserDefaults.standard.bool(forKey: "debug")
             || ProcessInfo.processInfo.arguments.contains("--debug")
         setvbuf(stdout, nil, _IOLBF, 0)
@@ -262,16 +257,13 @@ final class AppState {
     }
 
     private func syncInputFilter(enabled: Bool) {
-        // unmapped click gestures don't swallow the click anyway, so no separate setting.
-        let options = InputFilter.Options(blockScroll: enabled && blocksMultiFingerScroll, captureClicks: enabled)
-        let wanted = options != InputFilter.Options()
-        if !wanted || inputFilter.isInstalled {
+        if !enabled || inputFilter.isInstalled {
             inputFilterError = nil
             filterRetry.reset()
         } else if let installed = filterRetry.attemptIfDue(inputFilter.install) {
             inputFilterError = installed ? nil : String(localized: "Giriş filtresi başlatılamadı. Yeniden denenecek.")
         }
-        inputFilter.setOptions(options)
+        inputFilter.setCaptureClicks(enabled)
     }
 
     private func startListening() {

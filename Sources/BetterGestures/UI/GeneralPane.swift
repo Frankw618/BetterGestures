@@ -35,6 +35,9 @@ struct GeneralPane: View {
                         }
                     }
                 }
+                if let error = state.inputFilterError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
             }
 
             Section("Uygulama kısayolları") {
@@ -60,19 +63,6 @@ struct GeneralPane: View {
                 if let error = hotKeys.launchError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
-            }
-
-            Section {
-                Toggle(isOn: $state.blocksMultiFingerScroll) {
-                    Text("3 ve daha fazla parmakla kaydırmayı engelle")
-                    Text("Sistem 3 parmak jestleri kapalıyken üç parmağı kaydırmaya çevirir. Bu açıkken üç ve daha fazla parmakla yapılan hareket sayfayı kaydırmaz, yalnızca jest olarak algılanır. İki parmakla kaydırma ve fare tekerleği etkilenmez.")
-                }
-                .toggleStyle(.switch)
-                if let error = state.inputFilterError {
-                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
-            } header: {
-                Text("Kaydırma")
             }
 
             Section("Başlangıç") {

@@ -55,7 +55,7 @@ final class TouchPipeline: @unchecked Sendable {
     func latestEventID() -> UInt64 { lock.withLock { nextID } }
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "gesture")
     private let frames = OSAllocatedUnfairLock(initialState: [UInt64: TouchFrame]())
-    private let fingers = OSAllocatedUnfairLock(initialState: FingerState())
+    private let fingerCounts = OSAllocatedUnfairLock(initialState: [UInt64: Int]())
     private let eventHandler = OSAllocatedUnfairLock<(@Sendable (Event) -> Void)?>(initialState: nil)
     private let timerQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.flush")
 
@@ -95,7 +95,7 @@ final class TouchPipeline: @unchecked Sendable {
             recognizer.reset()
             scheduledDeadlines.removeAll()
             // Frames from a still-held contact must not start a fresh gesture in the new mode.
-            awaitingLift = fingers.withLock { Set($0.counts.filter { $0.value > 0 }.keys) }
+            awaitingLift = fingerCounts.withLock { Set($0.keys) }
         }
         let windowChanged = settings.tuning.doubleTapWindow != newValue.tuning.doubleTapWindow
         settings = newValue
@@ -139,47 +139,9 @@ final class TouchPipeline: @unchecked Sendable {
         frames.withLock { $0 }
     }
 
-    /// pressed (`making`/`touching`) fingers on each trackpad; read by the event filter.
-    struct FingerState: Sendable {
-        var counts: [UInt64: Int] = [:]
-        var maxCount: Int { counts.values.max() ?? 0 }
-
-        /// The most recent touch reached three fingers on a single, unambiguous trackpad.
-        /// Keep this through lift and momentum, even if no scroll event arrived before lift.
-        private(set) var threeFingerDevice: UInt64?
-        var touchHadThreeFingers: Bool { threeFingerDevice != nil }
-        private(set) var threeFingerEpoch = 0
-        private(set) var liftedAt: UInt64?
-
-        mutating func update(device: UInt64, pressed: Int) {
-            let previous = counts[device] ?? 0
-            if pressed > 0 { counts[device] = pressed } else { counts[device] = nil }
-
-            if counts.count > 1 || (previous == 0 && pressed > 0) {
-                // Sender metadata may be missing. Avoid guessing while both pads have contacts.
-                threeFingerDevice = nil
-                liftedAt = nil
-            }
-            if counts.count == 1, pressed >= 3, previous < 3 || !touchHadThreeFingers {
-                threeFingerEpoch += 1
-                threeFingerDevice = device
-            }
-            if touchHadThreeFingers, previous > 0, counts.isEmpty {
-                // Compare callback receipt times on the host, independently of device/event timestamps.
-                liftedAt = DispatchTime.now().uptimeNanoseconds
-            }
-        }
-
-        mutating func reset() {
-            counts.removeAll()
-            threeFingerDevice = nil
-            liftedAt = nil
-            // Epochs stay unique across rescans and changes to the scroll-blocking preference.
-        }
-    }
-
-    func fingerState() -> FingerState {
-        fingers.withLock { $0 }
+    /// Pressed contacts on the trackpad that reported a physical click.
+    func fingerCount(on device: UInt64) -> Int {
+        fingerCounts.withLock { $0[device] ?? 0 }
     }
 
     func handle(_ frame: TouchFrame) {
@@ -195,7 +157,7 @@ final class TouchPipeline: @unchecked Sendable {
         guard !drainingDevices else { return nil }
         frames.withLock { $0[frame.deviceID] = frame }
         let pressed = frame.pressedTouches.count
-        fingers.withLock { $0.update(device: frame.deviceID, pressed: pressed) }
+        fingerCounts.withLock { $0[frame.deviceID] = pressed > 0 ? pressed : nil }
 
         if settings.debug { logger.enqueue(frame) }
         if awaitingLift.contains(frame.deviceID) {
@@ -229,12 +191,12 @@ final class TouchPipeline: @unchecked Sendable {
             drainingDevices = true
             invalidateActions()
             scheduledDeadlines.removeAll()
-            fingers.withLock { $0.reset() }
+            fingerCounts.withLock { $0.removeAll() }
         }
     }
 
     /// when listening stops or devices are rescanned: fingers left "down" on a device that stopped
-    /// sending frames shouldn't fool the scroll and click filter.
+    /// sending frames shouldn't affect the next physical click.
     func reset() {
         lock.lock()
         defer { lock.unlock() }
@@ -245,7 +207,7 @@ final class TouchPipeline: @unchecked Sendable {
         clockOffsets = [:]
         scheduledDeadlines = [:]
         frames.withLock { $0 = [:] }
-        fingers.withLock { $0.reset() }
+        fingerCounts.withLock { $0.removeAll() }
     }
 
     /// if the second tap never comes the trackpad sends no frames; the pending single tap is

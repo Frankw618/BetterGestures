@@ -1187,46 +1187,6 @@
         }
       }
     },
-    "3 ve daha fazla parmakla kaydırmayı engelle" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scrollen mit 3 oder mehr Fingern blockieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Block scrolling with 3 or more fingers"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bloquear el desplazamiento con 3 dedos o más"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bloquer le défilement à 3 doigts ou plus"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本以上の指によるスクロールをブロック"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "阻止三指及以上滚动"
-          }
-        }
-      }
-    },
     "4 parmak aşağı kaydır" : {
       "localizations" : {
         "de" : {
@@ -5067,46 +5027,6 @@
         }
       }
     },
-    "Kaydırma" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scrollen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scrolling"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Desplazamiento"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Défilement"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スクロール"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "滚动"
-          }
-        }
-      }
-    },
     "Kaydırma hareketleri" : {
       "localizations" : {
         "de" : {
@@ -7063,46 +6983,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "系统"
-          }
-        }
-      }
-    },
-    "Sistem 3 parmak jestleri kapalıyken üç parmağı kaydırmaya çevirir. Bu açıkken üç ve daha fazla parmakla yapılan hareket sayfayı kaydırmaz, yalnızca jest olarak algılanır. İki parmakla kaydırma ve fare tekerleği etkilenmez." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sind die System-Gesten mit 3 Fingern deaktiviert, wandelt macOS Bewegungen mit drei Fingern in Scrollen um. Ist diese Option aktiviert, scrollen Bewegungen mit drei oder mehr Fingern die Seite nicht, sondern werden nur als Geste erkannt. Scrollen mit zwei Fingern und das Mausrad sind nicht betroffen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "When its own 3-finger gestures are off, macOS treats three fingers as scrolling. With this on, moving three or more fingers won’t scroll the page and is recognized only as a gesture. Two-finger scrolling and the mouse wheel aren’t affected."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Si los gestos de 3 dedos del sistema están desactivados, macOS convierte el movimiento de tres dedos en desplazamiento. Con esta opción activada, el movimiento con tres dedos o más no desplaza la página y solo se detecta como gesto. No afecta al desplazamiento con dos dedos ni a la rueda del ratón."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lorsque les gestes à 3 doigts du système sont désactivés, macOS transforme le mouvement à trois doigts en défilement. Si cette option est activée, un mouvement à trois doigts ou plus ne fait pas défiler la page et est uniquement détecté comme un geste. Le défilement à deux doigts et la molette de la souris ne sont pas concernés."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "システムの3本指ジェスチャがオフのとき、macOSは3本指の動きをスクロールとして扱います。これをオンにすると、3本以上の指による動きはページをスクロールせず、ジェスチャとしてのみ認識されます。2本指スクロールとマウスホイールには影響しません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭系统三指手势后，系统会将三指移动转为滚动。开启此项后，三指及以上的移动不会滚动页面，只会被识别为手势。双指滚动和鼠标滚轮不受影响。"
           }
         }
       }

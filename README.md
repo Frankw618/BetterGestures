@@ -6,7 +6,6 @@ This personal build of BetterGestures adds window-focused TipTap shortcuts, Comm
 
 - Assign a shortcut by recording it or by picking one of ~75 presets (tabs, browser, editing, windows, Spaces, screenshots…).
 - The Live view draws your fingers and shows recent gesture recognition and shortcut delivery results.
-- Three-finger scrolling can be blocked, so three fingers only ever mean a gesture.
 - Localized in English, Türkçe, Deutsch, Español, Français, 日本語 and 简体中文.
 
 > [!WARNING]
@@ -56,7 +55,7 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 17, 2026 update installed **1.1.11 (build 16)**, tagged `personal/v1.1.11-build.16`. Its rollback copy is **1.1.10 (build 15)**. The installed and staged apps matched, the build 15 executable matched its pre-update checksum, and the personal JSON config kept its original checksum.
+The November 19, 2026 update installed **1.1.12 (build 17)**. Its rollback copy is **1.1.11 (build 16)**, tagged `personal/v1.1.11-build.16`. The installed bundle matched the verified build, the rollback executable matched its pre-update checksum, and the personal gesture configuration kept its original checksum.
 
 Build 16 passed 181 Swift tests, the C touch-bridge tests, and the isolated packaging, rollback and release-recovery tests. On macOS 27.3, a temporary AppKit window received one ⌘W, one ⌘T and one paired Command-click from the installed process when the three default gestures were performed on the built-in trackpad. The fixture consumed these inputs in its own window. The Safari/Bilibili playback check was last performed with build 13 (`personal/v1.1.8-build.13`).
 
@@ -121,17 +120,15 @@ Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reo
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
 - **Live** shows finger positions and orders gestures by recognition time. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
-- **General**: menu bar visibility, permission, scroll blocking, launch at login, devices, config file, debug logging.
+- **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
 While Settings is in front, recognized trackpad gestures highlight their rows. Leaving preview discards pending taps and waits for fingers still touching the trackpad to lift. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts and any lifted tap still waiting for a possible double tap. The two global application hotkeys remain active.
 
-**Block scrolling with 3 or more fingers** is on by default. With the system's three-finger gestures turned off, macOS can turn three fingers into a scroll. BetterGestures remembers when a touch reaches three fingers and suppresses its scroll, even if the first event arrives as the fingers lift. It also suppresses the associated momentum. A new two-finger touch and ordinary mouse-wheel steps pass through. Continuous scrolling passes through while two trackpads have fingers down, or when the event identifies another trackpad as its source.
-
 ## Config
 
-Gesture bindings, recognition thresholds, and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. Menu bar visibility, gesture enablement, scroll blocking, and debug logging are saved in macOS user preferences. A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
+Gesture bindings, recognition thresholds, and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. Menu bar visibility, gesture enablement, and debug logging are saved in macOS user preferences. A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 
 ```json
 {
@@ -178,7 +175,7 @@ To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without
 
 - `Sources/GestureCore`: pure logic with no AppKit dependency: touch frame model, the gesture recognizer state machine (`GestureRecognizer`), config and shortcut parsing. Covered by `swift test`.
 - `Sources/MultitouchBridge`: a small C bridge to `MultitouchSupport.framework` (loaded with `dlopen`). It listens to every connected trackpad and rescans on plug/unplug and wake. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
-- `Sources/BetterGestures`: the menu bar app. Touch pipeline, shortcut sender (CGEvent), event tap that filters scrolls and clicks, SwiftUI settings window.
+- `Sources/BetterGestures` contains the menu bar app, touch pipeline, shortcut sender (CGEvent), event tap for physical clicks, and SwiftUI settings window.
 - `Support/BetterGestures.icon`: editable Icon Composer document with a pine-green trackpad and three sage-green fingertip contacts for the Finder and Dock icon. The build compiles the layered asset and a fallback icon for earlier macOS releases. The monochrome status item is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
 - `Support/`: `Info.plist`, the string catalog `Localizable.xcstrings`, and `build-app.sh`, which assembles, localizes and signs the `.app`.
 

@@ -2,31 +2,24 @@ import CoreGraphics
 import Foundation
 import os
 
-/// filters trackpad scroll and click events before they reach apps:
-///
-/// - scroll: swallows scrolls while 3+ fingers are down. with the system's 3-finger gestures off,
-///   macos turns three fingers into a scroll; this way the movement is only our gesture.
-///   two-finger scrolling and mouse wheels aren't touched.
-/// - click: asks `onClick` on every press; if the click was used as a gesture, the press, drags
-///   and release are swallowed.
-///
-/// The event tap's thread owns the scroll tail and captured-button state.
+/// Captures a trackpad button press and its matching drags and release when a mapped
+/// click gesture uses the press. The event tap's thread owns the captured-button state.
 final class InputFilter: @unchecked Sendable {
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "input")
 
-    struct Options: Sendable, Equatable {
-        var blockScroll = false
-        var captureClicks = false
-    }
+    static let eventMask: CGEventMask = {
+        let buttons: [CGEventType] = [.leftMouseDown, .leftMouseUp, .leftMouseDragged,
+                                      .rightMouseDown, .rightMouseUp, .rightMouseDragged]
+        return buttons.reduce(CGEventMask(0)) { $0 | CGEventMask(1) << $1.rawValue }
+    }()
 
-    private let fingerState: @Sendable () -> TouchPipeline.FingerState
-    private let uptime: @Sendable () -> UInt64
+    private let fingerCount: @Sendable (UInt64) -> Int
     /// true if the click was used as a gesture; the click is swallowed then.
     private let onClick: @Sendable (UInt64) -> Bool
     private let clickDevices = OSAllocatedUnfairLock(initialState: [UInt64: UInt64]())
-    private let options = OSAllocatedUnfairLock(initialState: (value: Options(), ignoredScrollEpoch: Int?.none))
+    private let captureClicks = OSAllocatedUnfairLock(initialState: false)
     private var tap: CFMachPort?
-    // A replacement Mach port uses the same event thread, including its button and scroll state.
+    // A replacement Mach port uses the same event thread, including its button state.
     private lazy var eventLoop: CFRunLoop = {
         let ready = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var loop: CFRunLoop!
@@ -43,11 +36,6 @@ final class InputFilter: @unchecked Sendable {
         ready.wait()
         return loop
     }()
-    private enum ScrollTail {
-        case direct, waitingForMomentum, momentum(lastEvent: UInt64), finished
-    }
-    private var scrollEpoch: Int?
-    private var scrollTail = ScrollTail.direct
     private struct ButtonPress: Hashable {
         var sender: UInt64
         var button: CGMouseButton
@@ -59,11 +47,9 @@ final class InputFilter: @unchecked Sendable {
     }
     private var swallowedButtons: [ButtonPress: CapturedPress] = [:]
 
-    init(fingerState: @escaping @Sendable () -> TouchPipeline.FingerState, onClick: @escaping @Sendable (UInt64) -> Bool,
-         uptime: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
-        self.fingerState = fingerState
+    init(fingerCount: @escaping @Sendable (UInt64) -> Int, onClick: @escaping @Sendable (UInt64) -> Bool) {
+        self.fingerCount = fingerCount
         self.onClick = onClick
-        self.uptime = uptime
     }
 
     var isInstalled: Bool {
@@ -75,16 +61,8 @@ final class InputFilter: @unchecked Sendable {
         clickDevices.withLock { $0 = senders }
     }
 
-    /// with options off events pass through untouched; the tap stays installed.
-    func setOptions(_ value: Options) {
-        options.withLock { current in
-            if value.blockScroll, !current.value.blockScroll {
-                let fingers = fingerState()
-                // A tail that started while filtering was off belongs to the previous mode.
-                current.ignoredScrollEpoch = fingers.maxCount < 3 ? fingers.threeFingerEpoch : nil
-            }
-            current.value = value
-        }
+    func setCaptureClicks(_ enabled: Bool) {
+        captureClicks.withLock { $0 = enabled }
     }
 
     /// installs the event tap. fails (false) without the accessibility permission.
@@ -96,12 +74,9 @@ final class InputFilter: @unchecked Sendable {
             CFMachPortInvalidate(tap)
         }
         tap = nil
-        let types: [CGEventType] = [.scrollWheel, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
-                                    .rightMouseDown, .rightMouseUp, .rightMouseDragged]
-        let mask = types.reduce(CGEventMask(0)) { $0 | CGEventMask(1) << $1.rawValue }
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: mask, callback: inputTapCallback,
+            eventsOfInterest: Self.eventMask, callback: inputTapCallback,
             userInfo: Unmanaged.passUnretained(self).toOpaque()
         ) else { return false }
         self.tap = tap
@@ -109,7 +84,7 @@ final class InputFilter: @unchecked Sendable {
         let loop = eventLoop
         let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
         CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
-            discardInterruptedInput()
+            swallowedButtons.removeAll(keepingCapacity: true)
             CFRunLoopAddSource(loop, source, .commonModes)
         }
         CFRunLoopWakeUp(loop)
@@ -130,11 +105,9 @@ final class InputFilter: @unchecked Sendable {
             DispatchQueue.main.async { [weak self] in
                 if let tap = self?.tap, CFMachPortIsValid(tap) { CGEvent.tapEnable(tap: tap, enable: true) }
             }
-            discardInterruptedInput()
+            swallowedButtons.removeAll(keepingCapacity: true)
             Self.log.notice("event filter was disabled by the system, turned it back on")
             return false
-        case .scrollWheel:
-            return shouldDropScroll(event)
         case .leftMouseDown, .rightMouseDown:
             let button: CGMouseButton = type == .leftMouseDown ? .left : .right
             let sender = TrackpadClickSource.sender(of: event)
@@ -144,8 +117,7 @@ final class InputFilter: @unchecked Sendable {
             if let old = capturedButton(button, sender: sender) { swallowedButtons[old] = nil }
             guard sender != 0, let device = devices[sender] else { return false }
             let key = ButtonPress(sender: sender, button: button)
-            let swallow = options.withLock({ $0.value.captureClicks })
-                && fingerState().counts[device, default: 0] >= 3 && onClick(device)
+            let swallow = captureClicks.withLock { $0 } && fingerCount(device) >= 3 && onClick(device)
             if swallow {
                 // A disconnected device may never send an up. Keep enough room for all eight
                 // devices' two buttons plus their previous generation of outstanding releases.
@@ -155,7 +127,7 @@ final class InputFilter: @unchecked Sendable {
                 }
                 let sources = Set(devices.compactMap { $0.value == device ? $0.key : nil })
                 swallowedButtons[key] = CapturedPress(number: event.getIntegerValueField(.mouseEventNumber),
-                                                       senders: sources, started: uptime())
+                                                       senders: sources, started: DispatchTime.now().uptimeNanoseconds)
             } else {
                 swallowedButtons[key] = nil
             }
@@ -167,15 +139,6 @@ final class InputFilter: @unchecked Sendable {
         default:
             return false
         }
-    }
-
-    private func discardInterruptedInput() {
-        // The tap may have missed both a mouse-up and the end of momentum while disabled.
-        swallowedButtons.removeAll(keepingCapacity: true)
-        scrollEpoch = nil
-        scrollTail = .direct
-        let fingers = fingerState()
-        options.withLock { $0.ignoredScrollEpoch = fingers.maxCount < 3 ? fingers.threeFingerEpoch : nil }
     }
 
     private func capturedButton(_ button: CGMouseButton, sender: UInt64, releaseNumber: Int64 = 0) -> ButtonPress? {
@@ -207,64 +170,6 @@ final class InputFilter: @unchecked Sendable {
             key = match
         }
         if released { swallowedButtons[key] = nil }
-        return true
-    }
-
-    private func shouldDropScroll(_ event: CGEvent) -> Bool {
-        // leave mouse wheel (non-continuous) scrolls alone.
-        guard event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0 else { return false }
-
-        let current = options.withLock { $0 }
-        guard current.value.blockScroll else { return false }
-        let fingers = fingerState()
-        guard let device = fingers.threeFingerDevice, fingers.threeFingerEpoch != current.ignoredScrollEpoch else { return false }
-        let sender = TrackpadClickSource.sender(of: event)
-        if sender != 0, let knownDevice = clickDevices.withLock({ $0[sender] }), knownDevice != device {
-            return false
-        }
-        let firstScroll = scrollEpoch != fingers.threeFingerEpoch
-        if firstScroll {
-            scrollEpoch = fingers.threeFingerEpoch
-            scrollTail = .direct
-        }
-        let drop = fingers.liftedAt.map { shouldDropScrollAfterLift(event, lift: $0) } ?? true
-        if firstScroll, drop { Self.log.info("blocked a 3+ finger scroll") }
-        return drop
-    }
-
-    private func shouldDropScrollAfterLift(_ event: CGEvent, lift: UInt64) -> Bool {
-        if case .finished = scrollTail { return false }
-        let phase = CGScrollPhase(rawValue: UInt32(clamping: event.getIntegerValueField(.scrollWheelEventScrollPhase)))
-        let rawMomentum = event.getIntegerValueField(.scrollWheelEventMomentumPhase)
-        guard let momentum = CGMomentumScrollPhase(rawValue: UInt32(clamping: rawMomentum)) else { return false }
-        // Allow a 150 ms handoff at lift or between momentum updates. Both callbacks stamp receipt
-        // on the host clock, so synthetic events with no device timestamp work the same way.
-        let time = uptime()
-        func near(_ earlier: UInt64) -> Bool { time >= earlier && time - earlier <= 150_000_000 }
-        if phase == .began || phase == .mayBegin {
-            scrollTail = .finished
-            return false
-        }
-        var attributable = near(lift)
-        if case .momentum(let previous) = scrollTail, momentum != .begin {
-            attributable = near(previous)
-        }
-        guard attributable else {
-            scrollTail = .finished
-            return false
-        }
-        switch momentum {
-        case .begin, .continuous:
-            scrollTail = .momentum(lastEvent: time)
-        case .end:
-            scrollTail = .finished
-        case .none:
-            guard case .direct = scrollTail else { return false }
-            if phase == .cancelled { scrollTail = .finished }
-            if phase == .ended { scrollTail = .waitingForMomentum }
-        @unknown default:
-            return false
-        }
         return true
     }
 }
