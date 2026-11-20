@@ -117,7 +117,7 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 | `threeFingerSwipeLeft` / `Right` / `Up` / `Down`, same for `fourFinger…` and `fiveFinger…` | Swipe with 3 / 4 / 5 fingers; fires once, as soon as the distance is reached |
 | `threeFingerClick` / `fourFingerClick` / `fiveFingerClick` | Press the trackpad down (physical click) with 3 / 4 / 5 fingers on it. When mapped, the click itself never reaches the app |
 
-Unmapped gestures add no delay: a single tap waits for a possible second tap only when that double tap has a shortcut.
+During normal use, a single tap waits for a possible second tap only when the double tap with the same finger count is mapped. Settings preview also waits for unassigned double taps so you can try them in Live.
 
 Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate in gestures. On the built-in trackpad, a contact resting alone in a lower corner can be identified as a palm when fingers land well away from it on both axes. A two-resting-finger TipTap can also ignore one distant, steady corner contact that arrives with the fingers or during the tap. This second rule applies to that TipTap only. Live outlines the ignored contact and counts the participating fingers. Magic Trackpad keeps its normal contact counting, and a Magic Mouse is ignored.
 
@@ -134,7 +134,7 @@ Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reo
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
-While Settings is in front, recognized trackpad gestures highlight their rows. Leaving preview discards pending taps and waits for fingers still touching the trackpad to lift. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts and any lifted tap still waiting for a possible double tap. The two global application hotkeys remain active.
+While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. With click capture active, preview consumes recognized three-, four- and five-finger physical clicks, including unassigned ones. Leaving preview discards pending taps and waits for fingers still touching the trackpad to lift. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts and any lifted tap still waiting for a possible double tap. The two global application hotkeys remain active.
 
 ## Config
 
