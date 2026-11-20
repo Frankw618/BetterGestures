@@ -32,6 +32,11 @@ final class TouchPipeline: @unchecked Sendable {
         var sent: Bool { outcome == .sent }
     }
 
+    struct LiveSnapshot: Sendable {
+        let frames: [UInt64: TouchFrame]
+        let heldButtons: [UInt64: Set<CGMouseButton>]
+    }
+
     typealias CaptureAction = @Sendable (GestureAction, ActionContext, DispatchTime) -> ShortcutSender.Prepared
     typealias Work = @Sendable () -> Void
 
@@ -152,7 +157,14 @@ final class TouchPipeline: @unchecked Sendable {
         eventHandler.withLock { $0 = handler }
     }
 
-    /// latest frame of each device, for the live view.
+    /// A matching button-up can arrive after the last touch frame.
+    func liveSnapshot() -> LiveSnapshot {
+        lock.withLock {
+            let previewFrames = latestFrames().mapValues { recognizer.tipTapFrame(for: $0) }
+            return LiveSnapshot(frames: previewFrames, heldButtons: heldButtons.mapValues { Set($0.tokens.keys) })
+        }
+    }
+
     func latestFrames() -> [UInt64: TouchFrame] {
         frames.withLock { $0 }
     }

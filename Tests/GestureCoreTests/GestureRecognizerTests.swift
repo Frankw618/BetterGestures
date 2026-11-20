@@ -45,6 +45,184 @@ private func touch(_ id: Int, _ x: Double, _ y: Double, _ phase: TouchPoint.Phas
 private let fourFingers = [touch(1, 0.2, 0.5), touch(2, 0.4, 0.6), touch(3, 0.6, 0.6), touch(4, 0.8, 0.5)]
 private let fiveFingers = fourFingers + [touch(5, 0.5, 0.1)]
 
+struct CornerTipTapTests {
+    let anchors = [touch(1, 0.40, 0.65), touch(2, 0.55, 0.70)]
+    let left = touch(3, 0.26, 0.55), right = touch(4, 0.65, 0.56)
+    let corner = touch(7, 0.98, 0.05)
+
+    enum Arrival: CaseIterable { case withAnchors, afterAnchors, withTapper, duringTap }
+    @Test(arguments: Arrival.allCases, [false, true])
+    func firstTapAndAlternatingRepeatsWorkInBothCorners(arrival: Arrival, mirror: Bool) {
+        var r = GestureRecognizer()
+        var events: [RecognitionEvent] = []
+        @discardableResult
+        func send(_ time: Double, _ points: [TouchPoint]) -> TouchFrame {
+            let contacts = points.map { point in
+                var p = point
+                if mirror { p.x = 1 - p.x }
+                return p
+            }
+            let frame = TouchFrame(timestamp: time, deviceID: 1, builtIn: true, touches: contacts)
+            events += r.process(frame)
+            return r.tipTapFrame(for: frame)
+        }
+        send(0, arrival == .withAnchors ? anchors + [corner] : anchors)
+        if arrival == .afterAnchors { send(0.20, anchors + [corner]) }
+        if arrival == .duringTap { send(0.24, anchors + [left]) }
+        let active = send(0.26, anchors + [left, corner])
+        #expect(active.ignoredPalmID == corner.id)
+        #expect(active.touches.count == 4)
+        #expect(active.pressedTouches.map(\.id) == [1, 2, 3])
+        // The next tap can land in the very frame in which the first one lifts.
+        let next = send(0.28, anchors + [right, corner])
+        #expect(next.ignoredPalmID == corner.id)
+        let released = send(0.31, anchors + [corner])
+        #expect(released.ignoredPalmID == nil)
+        send(0.32, [])
+        let expected: [Gesture] = mirror ? [.twoAnchorTipTapRight, .twoAnchorTipTapLeft]
+            : [.twoAnchorTipTapLeft, .twoAnchorTipTapRight]
+        #expect(events == expected.map(RecognitionEvent.recognized))
+    }
+
+    enum Change: CaseIterable { case moved, lifted, changedID, secondCorner, tooNear }
+    @Test(arguments: Change.allCases)
+    func changingTheCornerCancelsOnlyThatAttempt(change: Change) {
+        var r = GestureRecognizer()
+        func frame(_ time: Double, _ points: [TouchPoint]) -> TouchFrame {
+            TouchFrame(timestamp: time, builtIn: true, touches: points)
+        }
+        _ = r.process(frame(0, anchors))
+        _ = r.process(frame(0.20, anchors + [left, corner]))
+        var others = [left, corner]
+        switch change {
+        case .moved: others[1].y += 0.04
+        case .lifted: others.removeLast()
+        case .changedID: others[1].id = 10
+        case .secondCorner: others.append(touch(8, 0.03, 0.06))
+        case .tooNear: others[0].y = 0.34
+        }
+        let changed = frame(0.23, anchors + others)
+        #expect(r.process(changed) == [.rejected(.twoAnchorTipTapLeft, reason: .cornerContactChanged)])
+        #expect(r.tipTapFrame(for: changed).ignoredPalmID == nil)
+        // Both anchors remain. A fresh normal tap can start again.
+        #expect(r.process(frame(0.26, anchors)).isEmpty)
+        #expect(r.process(frame(0.30, anchors + [right])).isEmpty)
+        #expect(r.process(frame(0.34, anchors)) == [.recognized(.twoAnchorTipTapRight)])
+    }
+
+    @Test func aStableCornerMayLiftWithTheTapperWhenBothAnchorsRemain() {
+        var r = GestureRecognizer()
+        func send(_ time: Double, _ points: [TouchPoint]) -> [RecognitionEvent] {
+            r.process(TouchFrame(timestamp: time, builtIn: true, touches: points))
+        }
+        #expect(send(0, anchors).isEmpty)
+        #expect(send(0.20, anchors + [corner, left]).isEmpty)
+        var atLift = anchors
+        atLift[0].y += 0.024  // the usual isolated anchor deflection on tapper lift
+        #expect(send(0.23, atLift) == [.recognized(.twoAnchorTipTapLeft)])
+        #expect(send(0.25, []).isEmpty)
+    }
+
+    enum CornerIDChange: CaseIterable { case beforeTapperLift, withTapperLift, afterTapperLift }
+    @Test(arguments: CornerIDChange.allCases, [false, true])
+    func aReplacementPalmNeverFiresTheOppositeShortcut(change: CornerIDChange, mirror: Bool) {
+        var r = GestureRecognizer()
+        var events: [RecognitionEvent] = []
+        func send(_ time: Double, _ points: [TouchPoint]) {
+            let touches = points.map { point in
+                var p = point
+                if mirror { p.x = 1 - p.x }
+                return p
+            }
+            events += r.process(TouchFrame(timestamp: time, builtIn: true, touches: touches))
+        }
+        var replacement = corner
+        replacement.id = 8
+        send(0, anchors)
+        send(0.20, anchors + [left, corner])
+        send(0.212, anchors + [left, corner])
+        if change == .beforeTapperLift { send(0.216, anchors + [left, replacement]) }
+        if change == .afterTapperLift { send(0.224, anchors + [corner]) }
+        send(0.232, anchors + [replacement])
+        // Another ID can replace that same corner before the hand lifts.
+        replacement.id = 9
+        send(0.240, anchors + [replacement])
+        send(0.256, anchors)
+        let attempted: Gesture = mirror ? .twoAnchorTipTapRight : .twoAnchorTipTapLeft
+        let settled: RecognitionEvent = change == .afterTapperLift
+            ? .recognized(attempted) : .rejected(attempted, reason: .cornerContactChanged)
+        #expect(events == [settled])
+        // With an observed gap, a new deliberate corner tap is still a real right/left tap.
+        send(0.30, anchors + [replacement])
+        send(0.33, anchors)
+        #expect(events == [settled, .recognized(mirror ? .twoAnchorTipTapLeft : .twoAnchorTipTapRight)])
+    }
+
+    enum NewEdgeTouch: CaseIterable { case timeGap, skippedFrame, differentPosition }
+    @Test(arguments: NewEdgeTouch.allCases)
+    func aFreshTouchInTheSameCornerCanStillTap(reason: NewEdgeTouch) {
+        var r = GestureRecognizer()
+        func send(_ time: Double, _ index: Int, _ points: [TouchPoint]) -> [RecognitionEvent] {
+            r.process(TouchFrame(timestamp: time, frameID: index, builtIn: true, touches: points))
+        }
+        #expect(send(0, 1, anchors).isEmpty)
+        #expect(send(0.20, 2, anchors + [corner, left]).isEmpty)
+        #expect(send(0.224, 3, anchors + [corner]) == [.recognized(.twoAnchorTipTapLeft)])
+        var edge = corner
+        edge.id = 10
+        if reason == .differentPosition { edge.x -= 0.05 }
+        let time = reason == .timeGap ? 0.420 : 0.232
+        let index = reason == .skippedFrame ? 6 : 4
+        #expect(send(time, index, anchors + [edge]).isEmpty)
+        #expect(send(time + 0.032, index + 1, anchors) == [.recognized(.twoAnchorTipTapRight)])
+    }
+
+    @Test func cornerRemainsAvailableForAnIntentionalTapAndAnOrdinaryFourFingerGesture() {
+        var r = GestureRecognizer()
+        func send(_ time: Double, _ points: [TouchPoint]) -> [RecognitionEvent] {
+            r.process(TouchFrame(timestamp: time, builtIn: true, touches: points))
+        }
+        #expect(send(0, anchors).isEmpty)
+        #expect(send(0.20, anchors + [corner]).isEmpty)
+        #expect(send(0.23, anchors) == [.recognized(.twoAnchorTipTapRight)])
+        #expect(send(0.25, []).isEmpty)
+        let all = anchors + [left, corner]
+        #expect(send(1, all).isEmpty)
+        #expect(send(1.05, []) == [.recognized(.fourFingerTap)])
+        #expect(send(2, all).isEmpty)
+        #expect(send(2.6, all) == [.recognized(.fourFingerHold)])
+        #expect(send(2.7, []).isEmpty)
+        #expect(send(3, all).isEmpty)
+        let swiped = all.map { var point = $0; point.x -= 0.15; return point }
+        #expect(send(3.05, swiped) == [.recognized(.fourFingerSwipeLeft)])
+    }
+
+    @Test func physicalPressAndDragRetainAllFourContactsDuringACandidate() {
+        var r = GestureRecognizer()
+        let all = TouchFrame(timestamp: 0.3, builtIn: true, touches: anchors + [left, corner])
+        _ = r.process(TouchFrame(timestamp: 0, builtIn: true, touches: anchors))
+        _ = r.process(all)
+        #expect(r.tipTapFrame(for: all).pressedTouches.count == 3)
+        #expect(r.click(deviceID: 0) == [.recognized(.fourFingerClick)])
+        #expect(r.tipTapFrame(for: all).pressedTouches.count == 4)
+        let resting = TouchFrame(timestamp: 0.4, builtIn: true, touches: anchors + [corner])
+        #expect(r.process(resting, physicalButtonHeld: true).isEmpty)
+        let later = TouchFrame(timestamp: 1, builtIn: true, touches: anchors + [right, corner])
+        #expect(r.process(later, physicalButtonHeld: true).isEmpty)
+        #expect(r.tipTapFrame(for: later).ignoredPalmID == nil)
+    }
+
+    @Test func unfilteredExternalPadKeepsFourContacts() {
+        var r = GestureRecognizer()
+        _ = r.process(TouchFrame(timestamp: 0, builtIn: false, touches: anchors))
+        let four = TouchFrame(timestamp: 0.20, builtIn: false, touches: anchors + [left, corner])
+        #expect(r.process(four).isEmpty)
+        #expect(r.tipTapFrame(for: four) == four)
+        #expect(r.process(TouchFrame(timestamp: 0.24, builtIn: false, touches: anchors + [corner])).isEmpty)
+        #expect(r.process(TouchFrame(timestamp: 0.26, builtIn: false, touches: [])) == [.recognized(.fourFingerTap)])
+    }
+}
+
 @Test func pressedContactsStayInFrameOrderWhenRawTouchesChange() {
     let making = touch(1, 0.2, 0.5, .making), touching = touch(2, 0.3, 0.5)
     let hover = touch(3, 0.4, 0.5, .hovering), lifted = touch(4, 0.5, 0.5, .breaking)

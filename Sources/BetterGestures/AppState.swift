@@ -64,7 +64,11 @@ final class AppState {
 
         pipeline.setEventHandler { [weak self] event in
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { self?.gestureHistory.record(event) }
+                guard let self else { return }
+                if event.requestsHapticFeedback {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                }
+                self.gestureHistory.record(event)
             }
         }
         source.observeDeviceChanges { [weak self] in self?.scheduleRescan() }
@@ -225,8 +229,8 @@ final class AppState {
     // MARK: - touch source
 
     /// latest frame of each device (the live view reads it every frame).
-    func latestFrames() -> [UInt64: TouchFrame] {
-        pipeline.latestFrames()
+    func liveSnapshot() -> TouchPipeline.LiveSnapshot {
+        pipeline.liveSnapshot()
     }
 
     func clearHistory() {

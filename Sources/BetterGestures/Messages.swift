@@ -91,6 +91,7 @@ extension RejectionReason {
     var text: String {
         switch self {
         case .extraFingerLanded: return String(localized: "fazladan parmak indi")
+        case .cornerContactChanged: return String(localized: "köşe teması artık avuç içi olarak ayırt edilemiyor")
         case .anchorLifted: return String(localized: "sabit parmak kalktı")
         case .anchorMoved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)

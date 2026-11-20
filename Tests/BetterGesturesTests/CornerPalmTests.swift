@@ -51,6 +51,31 @@ struct CornerPalmTests {
         #expect(pipeline.latestFrames()[1]?.ignoredPalmID == nil)
     }
 
+    @Test func liveShowsTheTipTapPalmAndPhysicalClicksKeepTheirOriginalCount() throws {
+        let pipeline = TouchPipeline(hardwareButtonDown: { _ in true })
+        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.handle(frame(0, [left, right]))
+        pipeline.handle(frame(0.24, [left, right, tap, palm]))
+        let displayed = try #require(pipeline.liveSnapshot().frames[1])
+        #expect(displayed.ignoredPalmID == palm.id)
+        #expect(displayed.pressedTouches.map(\.id) == [left.id, right.id, tap.id])
+        #expect(pipeline.latestFrames()[1]?.pressedTouches.count == 4)
+
+        let press = TrackpadPress(device: 1, button: .left, id: 1, generation: pipeline.clickDeviceGeneration)
+        let events = OSAllocatedUnfairLock(initialState: [Gesture]())
+        let reported = DispatchSemaphore(value: 0)
+        pipeline.setEventHandler { event in
+            events.withLock { $0.append(event.gesture) }
+            reported.signal()
+        }
+        #expect(pipeline.handlePress(press, .down))
+        #expect(reported.wait(timeout: .now() + 2) == .success)
+        #expect(events.withLock { $0 } == [.fourFingerClick])
+        #expect(pipeline.liveSnapshot().frames[1]?.ignoredPalmID == nil)
+        #expect(pipeline.liveSnapshot().heldButtons == [1: [.left]])
+        _ = pipeline.handlePress(press, .up)
+    }
+
     @Test func nearbyAnchorRetainsItsOriginalHoldAndLateCornerTapperCounts() {
         var filter = CornerPalmFilter()
         var recognizer = GestureRecognizer()

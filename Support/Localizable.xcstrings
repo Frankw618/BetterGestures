@@ -1,6 +1,46 @@
 {
   "sourceLanguage" : "tr",
   "strings" : {
+    "köşe teması artık avuç içi olarak ayırt edilemiyor" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "corner contact could no longer be identified as a resting palm"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "der Kontakt in der Ecke ließ sich nicht mehr als Handballen erkennen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "el contacto de la esquina ya no se pudo identificar como la palma de la mano"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "le contact dans le coin ne correspond plus à une paume au repos"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隅の接触を手のひらとして判別できなくなりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法继续将角落触点判定为掌缘"
+          }
+        }
+      }
+    },
     "Sırada" : {
       "localizations" : {
         "en" : {
@@ -2023,6 +2063,126 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快速连续轻点两下。如果映射了轻点两下，相同手指数的单次轻点会稍作延迟，以等待第二次轻点。未映射的轻点两下仅在此窗口位于最前面时识别。"
+          }
+        }
+      }
+    },
+    "Sol düğme basılı, TipTap duraklatıldı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left button held · TipTap paused"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linke Taste gedrückt · TipTap pausiert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Botón izquierdo pulsado · TipTap en pausa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bouton gauche enfoncé · TipTap en pause"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左ボタン押下中 · TipTap 一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左键按住，TipTap 已暂停"
+          }
+        }
+      }
+    },
+    "Sağ düğme basılı, TipTap duraklatıldı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right button held · TipTap paused"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rechte Taste gedrückt · TipTap pausiert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Botón derecho pulsado · TipTap en pausa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bouton droit enfoncé · TipTap en pause"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右ボタン押下中 · TipTap 一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "右键按住，TipTap 已暂停"
+          }
+        }
+      }
+    },
+    "Düğmeler basılı, TipTap duraklatıldı" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buttons held · TipTap paused"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beide Tasten gedrückt · TipTap pausiert"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ambos botones pulsados · TipTap en pausa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deux boutons enfoncés · TipTap en pause"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左右ボタン押下中 · TipTap 一時停止"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左右键按住，TipTap 已暂停"
           }
         }
       }

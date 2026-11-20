@@ -142,6 +142,73 @@ struct TouchPipelineModeTests {
         #expect(events[1].timing.capture != nil && events[1].timing.queue != nil && events[1].timing.dispatch != nil)
     }
 
+    @Test(arguments: [GestureCore.Gesture.twoAnchorTipTapLeft, .twoAnchorTipTapRight],
+          [GestureOutcome.preview, .sent, .cancelled])
+    func mappedTipTapRequestsOnePulseOnLiftBeforeTargetCapture(gesture: GestureCore.Gesture, final: GestureOutcome) throws {
+        let received = DispatchSemaphore(value: 0)
+        let events = OSAllocatedUnfairLock(initialState: [TouchPipeline.Event]())
+        let pipeline = TouchPipeline(actionLifetime: .seconds(5)) { _, _, _ in { .sent } }
+        pipeline.setEventHandler { event in
+            events.withLock { $0.append(event) }
+            received.signal()
+        }
+        var settings = TouchPipeline.Settings(enabled: true, previewing: final == .preview,
+                                              bindings: [gesture: try .init(parsing: "focus+cmd+w")])
+        pipeline.apply(settings)
+        let anchors = frame(1, device: 1, fingers: 2)
+        let tapper = TouchPoint(id: 2, phase: .touching, x: gesture == .twoAnchorTipTapLeft ? 0.1 : 0.4, y: 0.5)
+        pipeline.handle(anchors)
+        pipeline.handle(.init(timestamp: 1.3, deviceID: 1, touches: anchors.touches + [tapper]))
+        #expect(pipeline.latestEventID() == 0)
+        let work = pipeline.prepare(frame(1.35, device: 1, fingers: 2))
+
+        // Hold the actual capture work until the recognition feedback has arrived.
+        try #require(received.wait(timeout: .now() + 2) == .success)
+        let first = try #require(events.withLock { $0.first })
+        #expect(first.gesture == gesture)
+        #expect(first.requestsHapticFeedback)
+        if final == .preview {
+            #expect(first.outcome == .preview)
+            #expect(work == nil)
+            return
+        }
+        #expect(first.outcome == .pending)
+        let capture = try #require(work)
+        if final == .cancelled {
+            settings.enabled = false
+            pipeline.apply(settings)
+        }
+        capture()
+        try #require(received.wait(timeout: .now() + 2) == .success)
+        let updates = events.withLock { $0 }
+        #expect(updates.map(\.outcome) == [.pending, final])
+        #expect(updates.allSatisfy { $0.id == first.id })
+        #expect(updates.filter(\.requestsHapticFeedback).count == 1)
+    }
+
+    @Test func feedbackRespectsTheGestureBindingAndOutcome() throws {
+        let chord = try KeyShortcut(parsing: "cmd+t")
+        func requestsFeedback(_ gesture: GestureCore.Gesture, _ action: GestureAction?, _ outcome: GestureOutcome) -> Bool {
+            TouchPipeline.Event(id: 1, date: .now, gesture: gesture, action: action, outcome: outcome,
+                                timing: .init(recognition: 0)).requestsHapticFeedback
+        }
+        #expect(!requestsFeedback(.twoAnchorTipTapLeft, nil, .preview))
+        for outcome in [GestureOutcome.disabled, .excludedApplication, .permissionDenied, .rejected(.anchorLifted)] {
+            #expect(!requestsFeedback(.twoAnchorTipTapLeft, .commandClick, outcome))
+        }
+        for action in [GestureAction.shortcut(chord), .commandClick] {
+            #expect(requestsFeedback(.twoAnchorTipTapRight, action, .pending))
+            #expect(!requestsFeedback(.twoAnchorTipTapRight, action, .sent))
+        }
+        for action in [GestureAction.focusedShortcut(chord), .commandClick] {
+            #expect(!requestsFeedback(.threeFingerTap, action, .pending))
+            #expect(!requestsFeedback(.threeFingerTap, action, .preview))
+            #expect(!requestsFeedback(.threeFingerTap, action, .targetChanged))
+            #expect(requestsFeedback(.threeFingerTap, action, .sent))
+        }
+        #expect(!requestsFeedback(.threeFingerTap, .shortcut(chord), .sent))
+    }
+
     @Test func leavingPreviewDiscardsAnAlreadyLiftedTapBeforeTheTimerFires() {
         let pipeline = TouchPipeline()
         let decisions = OSAllocatedUnfairLock(initialState: [GestureCore.Gesture]())

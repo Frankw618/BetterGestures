@@ -8,13 +8,14 @@ struct LivePane: View {
     var body: some View {
         VStack(spacing: 0) {
             TimelineView(.animation(minimumInterval: 1.0 / 60)) { _ in
-                let frames = state.latestFrames()
+                let live = state.liveSnapshot()
                 HStack(alignment: .top, spacing: 20) {
                     if state.devices.isEmpty {
                         ContentUnavailableView("Trackpad bulunamadı", systemImage: "rectangle.dashed")
                     }
                     ForEach(state.devices) { device in
-                        TrackpadView(device: device, frame: frames[device.id])
+                        TrackpadView(device: device, frame: live.frames[device.id],
+                                     heldButtons: live.heldButtons[device.id] ?? [])
                     }
                 }
             }
@@ -30,9 +31,17 @@ struct LivePane: View {
 private struct TrackpadView: View {
     let device: TouchSource.Device
     let frame: TouchFrame?
+    let heldButtons: Set<CGMouseButton>
 
     private var touches: [TouchPoint] { frame?.touches ?? [] }
     private var fingerCount: Int { frame?.pressedTouches.count ?? 0 }
+
+    private var pauseMessage: LocalizedStringKey? {
+        if heldButtons.isEmpty { return nil }
+        if heldButtons == [.left] { return "Sol düğme basılı, TipTap duraklatıldı" }
+        if heldButtons == [.right] { return "Sağ düğme basılı, TipTap duraklatıldı" }
+        return "Düğmeler basılı, TipTap duraklatıldı"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -78,6 +87,17 @@ private struct TrackpadView: View {
                 }
             }
             .aspectRatio(device.previewAspectRatio, contentMode: .fit)
+            .overlay(alignment: .topLeading) {
+                if let pauseMessage {
+                    Label(pauseMessage, systemImage: "pause.circle.fill")
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                        .padding(6)
+                        .allowsHitTesting(false)
+                }
+            }
         }
         .frame(maxWidth: 360)
     }

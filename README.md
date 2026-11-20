@@ -35,9 +35,11 @@ Immediately before posting a shortcut's main key, BetterGestures checks the live
 
 Command-click presses Command 80 ms before sending the mouse click and releases it immediately afterward. This timing lets a three-finger tap open a Bilibili recommendation in a new Safari tab while the original video keeps playing. If Command is already held, the gesture sends the click immediately and leaves the key held.
 
-The click uses the original pointer position. If the window receiving the click or the foreground app changes before mouse-down, BetterGestures cancels it without haptic feedback. A window in the background can still receive a Command-click. Keyboard shortcuts also borrow requested modifiers that are already held.
+The click uses the original pointer position. If the window receiving the click or the foreground app changes before mouse-down, BetterGestures cancels it. A window in the background can still receive a Command-click. Keyboard shortcuts also borrow requested modifiers that are already held.
 
-The three default gesture actions give alignment haptic feedback when sent. The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
+A mapped two-resting-finger TipTap gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. The action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
+
+The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
 
 ## Install the personal build
 
@@ -57,7 +59,9 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 19, 2026 closeout installed **1.1.14 (build 19)** with **1.1.13 (build 18)** in the rollback slot. The installed bundle matched the signed candidate, the rollback executable matched the previous installation, and the personal gesture configuration kept its original checksum. Build 17 is archived with a checksum in `rollbacks.noindex/bettergestures-personal-1.1.12-build-17-06ae8d0.zip`.
+The November 19, 2026 update installed **1.1.15 (build 21)** with **1.1.14 (build 19)** in the rollback slot. The installed bundle matched the signed candidate and the gesture configuration kept its original checksum. Build 21 passed 218 Swift tests, the touch-bridge tests and the isolated packaging and rollback suite. Recorded and derived replay results are in `build.noindex/validation/build-21/`.
+
+Build 19 previously kept **1.1.13 (build 18)** in its rollback slot. Build 17 is archived with a checksum in `rollbacks.noindex/bettergestures-personal-1.1.12-build-17-06ae8d0.zip`.
 
 Build 19 passed 207 Swift tests, the C touch-bridge tests, and the isolated packaging and rollback suite. Replaying the original six-tap palm and control sequences produced three left and three right TipTaps in each. Local validation records are kept under `build.noindex/validation/`.
 
@@ -115,7 +119,7 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 
 Unmapped gestures add no delay: a single tap waits for a possible second tap only when that double tap has a shortcut.
 
-Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate in gestures. On the built-in trackpad, a contact resting alone in a lower corner can be identified as a palm when fingers land well away from it on both axes. Live marks that contact and counts the participating fingers. A nearby corner fingertip or one that lands as part of the gesture can still participate. Magic Trackpad keeps its normal contact counting, and a Magic Mouse is ignored.
+Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate in gestures. On the built-in trackpad, a contact resting alone in a lower corner can be identified as a palm when fingers land well away from it on both axes. A two-resting-finger TipTap can also ignore one distant, steady corner contact that arrives with the fingers or during the tap. This second rule applies to that TipTap only. Live outlines the ignored contact and counts the participating fingers. Magic Trackpad keeps its normal contact counting, and a Magic Mouse is ignored.
 
 A hold requires the fingers to remain inside the movement tolerance throughout the hold. A two-finger TipTap requires a frame where both tapping fingers are down. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
 
@@ -124,7 +128,7 @@ A hold requires the fingers to remain inside the movement tolerance throughout t
 Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
-- **Live** shows finger positions and orders gestures by recognition time. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
+- **Live** shows finger positions and orders gestures by recognition time. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
 

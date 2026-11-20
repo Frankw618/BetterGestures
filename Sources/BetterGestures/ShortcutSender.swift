@@ -139,7 +139,6 @@ enum ShortcutSender {
                                                 post: { $0.postToPid(window.pid) })
                         return sent || check.reject(.eventCreationFailed)
                     })
-                if sent { alignmentFeedback() }
                 return check.outcome(sent, otherwise: .targetChanged)
             }
         }
@@ -225,7 +224,6 @@ enum ShortcutSender {
             return events
         }
         let sent = postCommandClick(events(), deadline: check.deadline, canClick: canClick, permitsInput: check.current)
-        if sent { alignmentFeedback() }
         return check.outcome(sent, otherwise: .timedOut)
     }
 
@@ -289,12 +287,6 @@ enum ShortcutSender {
         }
         for event in events where event.type == .leftMouseDown || event.type == .leftMouseUp { emit(event) }
         return true
-    }
-
-    private static func alignmentFeedback() {
-        DispatchQueue.main.async {
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-        }
     }
 
     static func postShortcut(_ shortcut: KeyShortcut, heldFlags: CGEventFlags,

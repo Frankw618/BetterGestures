@@ -121,12 +121,14 @@ struct InputFilterTests {
         input.touch(3, at: 1.3)
         let press = try clickEvent()
         #expect(input.filter.shouldDrop(.leftMouseDown, press) == preview)
+        #expect(input.pipeline.liveSnapshot().heldButtons == [1: [.left]])
         #expect(input.pipeline.latestEventID() == 1) // recognized, also when unmapped and passed through
         input.touch(2, at: 1.32)
         input.tip(at: 3)
         #expect(input.pipeline.latestEventID() == 1)
         input.touch(3, at: 3.1)
         #expect(input.filter.shouldDrop(.leftMouseUp, press) == preview)
+        #expect(input.pipeline.liveSnapshot().heldButtons.isEmpty)
         input.touch(2, at: 3.12) // the contact already down on release cannot trigger
         #expect(input.pipeline.latestEventID() == 1)
         input.tip(at: 3.2)
@@ -159,16 +161,20 @@ struct InputFilterTests {
         let right = try clickEvent(number: 2)
         #expect(!input.filter.shouldDrop(.leftMouseDown, left))
         #expect(!input.filter.shouldDrop(.rightMouseDown, right))
+        #expect(input.pipeline.liveSnapshot().heldButtons == [1: [.left, .right]])
         #expect(!input.filter.shouldDrop(.leftMouseUp, left))
+        #expect(input.pipeline.liveSnapshot().heldButtons == [1: [.right]])
         input.tip(at: 1.3)
         input.tip(at: 1.3, device: 2)
         #expect(input.pipeline.latestEventID() == 1)
         let newer = try clickEvent(number: 3)
         #expect(!input.filter.shouldDrop(.rightMouseDown, newer))
         #expect(!input.filter.shouldDrop(.rightMouseUp, right))
+        #expect(input.pipeline.liveSnapshot().heldButtons == [1: [.right]])
         input.tip(at: 1.4)
         #expect(input.pipeline.latestEventID() == 1)
         #expect(!input.filter.shouldDrop(.rightMouseUp, newer))
+        #expect(input.pipeline.liveSnapshot().heldButtons.isEmpty)
         input.tip(at: 1.5)
         #expect(input.pipeline.latestEventID() == 2)
     }
@@ -184,6 +190,7 @@ struct InputFilterTests {
                 input.touch(2, at: 2)
             }
             input.tip(at: 2.3)
+            #expect(input.pipeline.liveSnapshot().heldButtons.isEmpty)
             #expect(input.pipeline.latestEventID() == 1)
         }
     }
@@ -194,6 +201,7 @@ struct InputFilterTests {
         let press = try clickEvent()
         #expect(!input.filter.shouldDrop(.leftMouseDown, press))
         input.touch(0, at: 2)
+        #expect(input.pipeline.liveSnapshot().heldButtons == [1: [.left]])
         input.touch(2, at: 3)
         input.tip(at: 10)
         #expect(input.pipeline.latestEventID() == 0)
