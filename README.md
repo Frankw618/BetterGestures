@@ -59,9 +59,9 @@ The [original author's releases](https://github.com/ozberkdicle/BetterGestures/r
 
 ## Roll back
 
-The November 19, 2026 update installed **1.1.15 (build 21)** with **1.1.14 (build 19)** in the rollback slot. The installed bundle matched the signed candidate and the gesture configuration kept its original checksum. Build 21 passed 218 Swift tests, the touch-bridge tests and the isolated packaging and rollback suite. Recorded and derived replay results are in `build.noindex/validation/build-21/`.
+The November 20, 2026 update installed **1.1.15 (build 22)**. The default staged app matches the installation. The installed rollback slot contains **1.1.15 (build 21)**. Build 22 consolidated frame and recognizer locking and passed all 218 Swift tests, the touch-bridge and packaging suites, and 49 tests under Thread Sanitizer.
 
-Build 19 previously kept **1.1.13 (build 18)** in its rollback slot. Build 17 is archived with a checksum in `rollbacks.noindex/bettergestures-personal-1.1.12-build-17-06ae8d0.zip`.
+Build 21 was tested on the built-in trackpad for left and right TipTaps, haptic feedback and three-finger dragging. Its recording inputs and replay results are under `build.noindex/validation/build-21/`. Builds 17 and 18 have signed app backups and archive checksums under `rollbacks.noindex/`.
 
 Build 19 passed 207 Swift tests, the C touch-bridge tests, and the isolated packaging and rollback suite. Replaying the original six-tap palm and control sequences produced three left and three right TipTaps in each. Local validation records are kept under `build.noindex/validation/`.
 

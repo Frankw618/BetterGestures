@@ -67,12 +67,12 @@ final class TouchPipeline: @unchecked Sendable {
     private var nextID: UInt64 = 0
     func latestEventID() -> UInt64 { lock.withLock { nextID } }
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "gesture")
-    private let frames = OSAllocatedUnfairLock(initialState: [UInt64: TouchFrame]())
     private let eventHandler = OSAllocatedUnfairLock<(@Sendable (Event) -> Void)?>(initialState: nil)
     private let timerQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.flush")
 
     private let lock = NSLock()
     // Mode changes, frames and scheduled tap delivery share one ordering.
+    private var frames: [UInt64: TouchFrame] = [:]
     private var settings = Settings()
     private var drainingDevices = false
     // The Quartz sender lookup is published after the new touch listeners start.
@@ -116,9 +116,7 @@ final class TouchPipeline: @unchecked Sendable {
             recognizer.reset()
             scheduledDeadlines.removeAll()
             // Frames from a still-held contact must not start a fresh gesture in the new mode.
-            awaitingLift = frames.withLock { latest in
-                Set(latest.compactMap { device, frame in frame.pressedTouches.isEmpty ? nil : device })
-            }
+            awaitingLift = Set(frames.compactMap { device, frame in frame.pressedTouches.isEmpty ? nil : device })
         }
         let windowChanged = settings.tuning.doubleTapWindow != newValue.tuning.doubleTapWindow
         settings = newValue
@@ -160,13 +158,13 @@ final class TouchPipeline: @unchecked Sendable {
     /// A matching button-up can arrive after the last touch frame.
     func liveSnapshot() -> LiveSnapshot {
         lock.withLock {
-            let previewFrames = latestFrames().mapValues { recognizer.tipTapFrame(for: $0) }
+            let previewFrames = frames.mapValues { recognizer.tipTapFrame(for: $0) }
             return LiveSnapshot(frames: previewFrames, heldButtons: heldButtons.mapValues { Set($0.tokens.keys) })
         }
     }
 
     func latestFrames() -> [UInt64: TouchFrame] {
-        frames.withLock { $0 }
+        lock.withLock { frames }
     }
 
     func handle(_ frame: TouchFrame) {
@@ -182,7 +180,7 @@ final class TouchPipeline: @unchecked Sendable {
         guard !drainingDevices else { return nil }
         let buttonHeld = physicalButtonHeld(in: rawFrame)
         let (frame, transition) = palmFilter.process(rawFrame)
-        frames.withLock { $0[frame.deviceID] = frame }
+        frames[frame.deviceID] = frame
         let pressed = frame.pressedTouches.count
 
         if settings.debug { logger.enqueue(rawFrame) }
@@ -220,7 +218,7 @@ final class TouchPipeline: @unchecked Sendable {
     private func physicalButtonHeld(in frame: TouchFrame) -> Bool {
         let device = frame.deviceID
         guard var held = heldButtons[device] else { return false }
-        let previous = frames.withLock { $0[device] }
+        let previous = frames[device]
         let shouldProbe: Bool
         if frame.pressedTouches.isEmpty {
             shouldProbe = previous?.touches.contains(where: { $0.phase.isPressed }) == true
@@ -252,7 +250,7 @@ final class TouchPipeline: @unchecked Sendable {
             guard settings.enabled, settings.accessibilityTrusted, !awaitingLift.contains(device) else { return (nil, false) }
             if phase == .drag, heldButtons[device]?.tokens[press.button] == press.id { return (nil, false) }
             heldButtons[device, default: HeldButtons()].tokens[press.button] = press.id
-            heldButtons[device]?.lastProbe = frames.withLock { $0[device]?.timestamp ?? -.infinity }
+            heldButtons[device]?.lastProbe = frames[device]?.timestamp ?? -.infinity
             if phase == .drag {
                 recognizer.physicalDrag(deviceID: device)
                 return (nil, false)
@@ -274,7 +272,7 @@ final class TouchPipeline: @unchecked Sendable {
             heldButtons.removeAll()
             invalidateActions()
             scheduledDeadlines.removeAll()
-            frames.withLock { $0.removeAll() }
+            frames.removeAll()
         }
     }
 
@@ -292,7 +290,7 @@ final class TouchPipeline: @unchecked Sendable {
         awaitingLift.removeAll()
         clockOffsets = [:]
         scheduledDeadlines = [:]
-        frames.withLock { $0 = [:] }
+        frames.removeAll()
     }
 
     /// if the second tap never comes the trackpad sends no frames; the pending single tap is

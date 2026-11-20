@@ -264,7 +264,9 @@ struct TouchPipelineModeTests {
         pointer.withLock { $0 = "second" }
         pipeline.handle(frame(2, device: 2, fingers: 4))
         pipeline.handle(frame(2.05, device: 2, fingers: 0))
-        #expect(pipeline.latestFrames()[2]?.timestamp == 2.05)
+        let rawFrames = pipeline.latestFrames()
+        #expect(rawFrames[2]?.timestamp == 2.05)
+        #expect(pipeline.liveSnapshot().frames == rawFrames)
         #expect(originalTargets.withLock { $0.isEmpty })
         pointer.withLock { $0 = "replacement" }
         resume.signal()
