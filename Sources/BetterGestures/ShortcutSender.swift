@@ -112,8 +112,9 @@ enum ShortcutSender {
                             _ = check.reject(.targetUnavailable)
                             return nil
                         }
-                        guard hit() == target.id else { return nil }
-                        guard window.focus(while: check.current, permitsInput: { check.allowed() })
+                        guard window.focus(while: check.current,
+                                           permitsRaise: { hit() == target.id || check.reject(.targetChanged) },
+                                           permitsInput: { check.allowed() })
                         else { _ = check.reject(.focusFailed); return nil }
                         return window
                     },
@@ -282,9 +283,7 @@ enum ShortcutSender {
             }
         }
         // Never cancel between a mouse press and its release.
-        if ownsCommand {
-            guard permitsInput(), canClick(), permitsInput(), now() < deadline.uptimeNanoseconds else { return false }
-        }
+        guard permitsInput(), canClick(), permitsInput(), now() < deadline.uptimeNanoseconds else { return false }
         for event in events where event.type == .leftMouseDown || event.type == .leftMouseUp { emit(event) }
         return true
     }
@@ -388,11 +387,13 @@ enum ShortcutSender {
         return true
     }
 
-    /// a real keyboard sends numericPad+fn with arrow keys and fn with f/navigation keys.
-    /// system shortcuts (e.g. ⌃← for spaces) are registered with these flags and won't match without them.
+    /// Preserve the key's intrinsic flags, including for physical keys recorded as "keycode:N".
     private static func hardwareFlags(for keyCode: UInt16) -> CGEventFlags {
-        if (123...126).contains(keyCode) { return [.maskNumericPad, .maskSecondaryFn] }
-        return KeyShortcut.hardwareSetsFunctionFlag(keyCode: keyCode) ? [.maskSecondaryFn] : []
+        switch keyCode {
+        case 123...126: return [.maskNumericPad, .maskSecondaryFn] // arrows
+        case 65, 67, 69, 71, 75, 76, 78, 81...89, 91, 92, 95: return .maskNumericPad // ANSI/JIS keypad
+        default: return KeyShortcut.hardwareSetsFunctionFlag(keyCode: keyCode) ? [.maskSecondaryFn] : []
+        }
     }
 
     private static func keyEvent(_ source: CGEventSource?, _ code: CGKeyCode, down: Bool, flags: CGEventFlags) -> CGEvent? {

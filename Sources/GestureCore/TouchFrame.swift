@@ -43,13 +43,32 @@ public struct TouchFrame: Sendable, Equatable {
     public var touches: [TouchPoint] {
         didSet {
             ignoredPalmID = nil
+            hasUncertainPalm = false
             pressedTouches = Self.pressed(in: touches)
+            pressedIDs = Set(pressedTouches.lazy.map(\.id))
         }
     }
     /// Raw points remain available for the Live view and debug log.
     public private(set) var ignoredPalmID: Int?
     /// Contacts used for recognition and physical click counting.
     public private(set) var pressedTouches: [TouchPoint]
+    public private(set) var pressedIDs: Set<Int>
+    /// A lost frame broke an edge contact's identity. Keep showing raw points until all lift.
+    public private(set) var hasUncertainPalm = false
+
+    var hasRawPress: Bool { ignoredPalmID != nil || !pressedTouches.isEmpty }
+
+    func skipsFrames(after previous: Int) -> Bool {
+        frameID > 0 && previous > 0 && frameID - 1 != previous
+    }
+
+    func restartsSequence(after previous: Int) -> Bool {
+        frameID > 0 && previous > 0 && frameID < previous
+    }
+
+    func breaksClock(after previous: Double) -> Bool {
+        !timestamp.isFinite || (previous.isFinite && timestamp < previous)
+    }
 
     public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, builtIn: Bool = false, touches: [TouchPoint]) {
         self.timestamp = timestamp
@@ -58,13 +77,21 @@ public struct TouchFrame: Sendable, Equatable {
         self.builtIn = builtIn
         self.touches = touches
         pressedTouches = Self.pressed(in: touches)
+        pressedIDs = Set(pressedTouches.lazy.map(\.id))
     }
 
     func ignoringPalm(_ id: Int) -> TouchFrame {
         var effective = self
         effective.ignoredPalmID = id
         effective.pressedTouches.removeAll { $0.id == id }
+        effective.pressedIDs.remove(id)
         return effective
+    }
+
+    func suspendingPalmRecognition() -> TouchFrame {
+        var frame = self
+        frame.hasUncertainPalm = true
+        return frame
     }
 
     private static func pressed(in touches: [TouchPoint]) -> [TouchPoint] {

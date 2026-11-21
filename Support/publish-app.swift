@@ -43,6 +43,13 @@ private func verify(_ bundle: URL) throws {
     }
 }
 
+private func requireDirectory(_ directory: URL) throws {
+    let kind = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+    guard kind.isDirectory == true, kind.isSymbolicLink != true else {
+        throw PublishError("Unrecognized rollback directory at \(directory.path)")
+    }
+}
+
 // macOS can atomically exchange two nonempty directories. Both names always refer to whole bundles.
 private func moveOrExchange(_ candidate: URL, _ target: URL) throws {
     let exists = files.fileExists(atPath: target.path)
@@ -81,6 +88,59 @@ private struct Publisher {
     var staged: URL { transaction.appendingPathComponent("BetterGestures.app") }
     var journal: URL { transaction.appendingPathComponent("previous-inode") }
 
+    private func regularFileInfo(_ url: URL) throws -> stat {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw PublishError("Expected a regular transaction file at \(url.path)")
+        }
+        return info
+    }
+
+    private func markerPrefix() throws -> String {
+        ".publisher-v1-\(try fileNumber(transaction))-"
+    }
+
+    // The empty, private marker is bound to this transaction and the exact directory ditto fills.
+    // A rename records the new directory's inode atomically, before any copy starts.
+    private func prepareStaging() throws {
+        let prefix = try markerPrefix()
+        let initial = transaction.appendingPathComponent(prefix + "0")
+        let fd = open(initial.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw PublishError("Cannot mark the new transaction at \(transaction.path)") }
+        let permissions = fchmod(fd, 0o600)
+        close(fd)
+        guard permissions == 0 else { throw PublishError("Cannot secure the marker at \(initial.path)") }
+        try files.createDirectory(at: staged, withIntermediateDirectories: false)
+        let bound = transaction.appendingPathComponent(prefix + (try fileNumber(staged)))
+        try files.moveItem(at: initial, to: bound)
+    }
+
+    private func copyMarker(in names: Set<String>) throws -> (url: URL, inode: String)? {
+        let extra = names.subtracting([staged.lastPathComponent, journal.lastPathComponent])
+        guard !extra.isEmpty else { return nil } // Transactions from versions without markers.
+        let prefix = try markerPrefix()
+        guard extra.count == 1, let name = extra.first, name.hasPrefix(prefix),
+              let id = UInt64(name.dropFirst(prefix.count)), name == prefix + String(id) else {
+            throw PublishError("Unrecognized files in the transaction at \(transaction.path)")
+        }
+        let url = transaction.appendingPathComponent(name)
+        let info = try regularFileInfo(url)
+        guard info.st_size == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+              info.st_mode & 0o777 == 0o600 else { throw PublishError("Invalid transaction marker at \(url.path)") }
+        return (url, String(id))
+    }
+
+    private func previousInode() throws -> String {
+        let info = try regularFileInfo(journal)
+        guard (1...21).contains(info.st_size) else { throw PublishError("Invalid inode journal at \(journal.path)") }
+        var text = try String(contentsOf: journal, encoding: .utf8)
+        if text.last == "\n" { text.removeLast() }
+        guard let id = UInt64(text), id != 0, text == String(id) else {
+            throw PublishError("Invalid inode journal at \(journal.path)")
+        }
+        return text
+    }
+
     private func requireAvailableRollbackSlot() throws {
         if files.fileExists(atPath: previous.path) { try requireIdentity(previous) }
         try requireStopped(previous)
@@ -89,20 +149,50 @@ private struct Publisher {
     // Before the swap, staged is the new app. Afterwards it holds the old target's inode.
     // This distinction also recovers a process interrupted between publishing and saving the backup.
     func finishTransaction() throws {
-        guard files.fileExists(atPath: transaction.path) else { return }
-        if files.fileExists(atPath: journal.path), files.fileExists(atPath: staged.path) {
-            let oldNumber = try String(contentsOf: journal, encoding: .utf8)
-            if try fileNumber(staged) == oldNumber {
+        var existing = stat()
+        guard lstat(transaction.path, &existing) == 0 else {
+            if errno == ENOENT { return }
+            throw PublishError("Cannot inspect the transaction at \(transaction.path)")
+        }
+        try requireDirectory(transaction)
+        let contents = Set(try files.contentsOfDirectory(atPath: transaction.path))
+        let marker = try copyMarker(in: contents)
+        let oldNumber = contents.contains(journal.lastPathComponent) ? try previousInode() : nil
+        if contents.contains(staged.lastPathComponent) {
+            try requireDirectory(staged)
+            let id = try fileNumber(staged)
+            if id == oldNumber {
+                try verify(staged)
                 try requireAvailableRollbackSlot()
                 try moveOrExchange(staged, previous)
+            } else if marker?.inode != id {
+                // An interruption between mkdir and binding the marker can only leave an empty stage.
+                if marker?.inode == "0" {
+                    guard try files.contentsOfDirectory(atPath: staged.path).isEmpty else {
+                        throw PublishError("Unrecognized contents in the unbound stage at \(staged.path)")
+                    }
+                } else {
+                    // After a swap, our original staging inode is now at the target. Otherwise
+                    // a different directory under the same staging name belongs to someone else.
+                    if let marker, try fileNumber(target) != marker.inode {
+                        throw PublishError("The marked staging directory was replaced at \(staged.path)")
+                    }
+                    try requireDirectory(staged.appendingPathComponent("Contents"))
+                    _ = try regularFileInfo(staged.appendingPathComponent("Contents/Info.plist"))
+                    try requireIdentity(staged)
+                }
             }
+            if files.fileExists(atPath: staged.path) { try files.removeItem(at: staged) }
         }
-        try files.removeItem(at: transaction)
+        if oldNumber != nil { try files.removeItem(at: journal) }
+        if let marker { try files.removeItem(at: marker.url) }
+        guard rmdir(transaction.path) == 0 else { throw PublishError("Cannot remove the transaction directory at \(transaction.path)") }
     }
 
     func update(from source: URL) throws {
         try files.createDirectory(at: transaction, withIntermediateDirectories: false)
         do {
+            try prepareStaging()
             guard try run("/usr/bin/ditto", [source.path, staged.path]) == 0 else {
                 throw PublishError("Copy failed: \(source.path)")
             }
@@ -148,6 +238,7 @@ private struct Publisher {
 
     func perform(source: URL?) throws {
         try files.createDirectory(at: history, withIntermediateDirectories: true)
+        try requireDirectory(history)
         // Keep the lock file so all concurrent publishers wait on the same inode.
         let descriptor = open(history.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_EXLOCK | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw PublishError("Cannot open the update lock at \(history.path)") }

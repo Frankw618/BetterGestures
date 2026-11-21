@@ -5,11 +5,15 @@ INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
-.PHONY: app install install-built rollback run settings debug logs test test-packaging clean stop strings release
+.PHONY: app verify install install-built rollback run settings debug logs test test-packaging clean stop strings release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
 	APP_BUILD_DIR="$(APP_BUILD_DIR)" ./Support/build-app.sh
+
+# Associate the exact source and test inputs with a tested and signed local bundle.
+verify:
+	APP_BUILD_DIR="$(APP_BUILD_DIR)" zsh Support/verify-build.zsh
 
 # Keep the installation path stable. A running copy is never killed to install an update.
 install: app
@@ -47,6 +51,7 @@ test:
 
 test-packaging:
 	zsh Tests/Packaging/package-update-tests.zsh
+	zsh Tests/Packaging/verification-inputs.zsh
 
 # universal, developer id signed, notarized zip in build.noindex/ for a github release (see Support/release.sh).
 release:

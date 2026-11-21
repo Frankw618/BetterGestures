@@ -210,18 +210,18 @@ struct TouchPipelineModeTests {
     }
 
     @Test func leavingPreviewDiscardsAnAlreadyLiftedTapBeforeTheTimerFires() {
-        let pipeline = TouchPipeline()
+        let pipeline = TouchPipeline { _, _, _ in { .sent } }
         let decisions = OSAllocatedUnfairLock(initialState: [GestureCore.Gesture]())
         let liveTimerFired = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
-            guard event.recognized else { return }
+            guard event.outcome != .pending, event.recognized else { return }
             decisions.withLock { $0.append(event.gesture) }
             if event.gesture == .fourFingerTap { liveTimerFired.signal() }
         }
-        // Only a possible *double* is bound. The live four-finger single tap on another
-        // device serves as a witness that the pending-tap timer actually ran after the switch.
+        // The four-finger single on another device proves that its live timer ran after the switch.
         var settings = TouchPipeline.Settings(enabled: true, previewing: true,
-                                              bindings: [.fourFingerDoubleTap: .commandClick])
+                                              bindings: [.threeFingerTap: .commandClick, .threeFingerDoubleTap: .commandClick,
+                                                         .fourFingerTap: .commandClick, .fourFingerDoubleTap: .commandClick])
         pipeline.apply(settings)
         pipeline.handle(frame(10, device: 1, fingers: 3))
         pipeline.handle(frame(10.05, device: 1, fingers: 0))
@@ -285,15 +285,64 @@ struct TouchPipelineModeTests {
             results.withLock { $0.append(event.outcome) }
             received.signal()
         }
-        let modes = [TouchPipeline.Settings(enabled: true), .init(enabled: true, previewing: true),
-                     .init(enabled: false), .init(enabled: false, frontmostExcluded: true)]
+        for preview in [false, true] {
+            pipeline.apply(.init(enabled: true, previewing: preview))
+            pipeline.handle(frame(0, device: 1, fingers: 3))
+            pipeline.handle(frame(0.05, device: 1, fingers: 0))
+            #expect(pipeline.latestEventID() == 0)
+        }
+        let mapped: [GestureCore.Gesture: GestureAction] = [.threeFingerTap: .commandClick]
+        let modes = [TouchPipeline.Settings(enabled: true, previewing: true, bindings: mapped),
+                     .init(enabled: false, bindings: mapped),
+                     .init(enabled: false, bindings: mapped, frontmostExcluded: true),
+                     .init(enabled: false, previewing: true, bindings: mapped),
+                     .init(enabled: false, previewing: true, bindings: mapped, frontmostExcluded: true)]
         for settings in modes {
             pipeline.apply(settings)
             pipeline.handle(frame(1, device: 1, fingers: 3))
             pipeline.handle(frame(1.05, device: 1, fingers: 0))
             try #require(received.wait(timeout: .now() + 2) == .success)
         }
-        #expect(results.withLock { $0 } == [.unmapped, .preview, .disabled, .excludedApplication])
+        #expect(results.withLock { $0 } == [.preview, .disabled, .excludedApplication, .disabled, .excludedApplication])
+    }
+
+    @Test(arguments: [false, true])
+    func rapidThreeFingerTapsProduceTwoImmediateCommandClicksWhenDoubleIsUnassigned(preview: Bool) throws {
+        let pipeline = TouchPipeline { _, _, _ in { .sent } }
+        let finished = DispatchSemaphore(value: 0)
+        let events = OSAllocatedUnfairLock(initialState: [TouchPipeline.Event]())
+        pipeline.setEventHandler { event in
+            if event.outcome != .pending {
+                events.withLock { $0.append(event) }
+                finished.signal()
+            }
+        }
+        pipeline.apply(.init(enabled: true, previewing: preview, bindings: [.threeFingerTap: .commandClick,
+                             .twoAnchorTipTapLeft: .commandClick, .twoAnchorTipTapRight: .commandClick]))
+        for (i, start) in [1.0, 1.1].enumerated() {
+            pipeline.handle(frame(start, device: 1, fingers: 3))
+            pipeline.handle(frame(start + 0.035, device: 1, fingers: 0))
+            #expect(pipeline.latestEventID() == UInt64(i + 1)) // no double-tap timer is required
+        }
+        for _ in 0..<2 { try #require(finished.wait(timeout: .now() + 2) == .success) }
+        #expect(events.withLock { $0.map(\.gesture) } == [.threeFingerTap, .threeFingerTap])
+        #expect(events.withLock { $0.allSatisfy { $0.action == .commandClick && $0.outcome == (preview ? .preview : .sent) } })
+    }
+
+    @Test func anUnassignedPhysicalClickCanFlushAPreviousTapWithoutSwallowingTheButton() {
+        let pipeline = TouchPipeline { _, _, _ in { .sent } }
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [
+            .threeFingerTap: .commandClick, .threeFingerDoubleTap: .commandClick
+        ]))
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        pipeline.handle(frame(1.05, device: 1, fingers: 0))
+        pipeline.handle(frame(1.1, device: 1, fingers: 3))
+        let press = TrackpadPress(device: 1, button: .left, id: 1, generation: pipeline.clickDeviceGeneration)
+        #expect(!pipeline.handlePress(press, .down))
+        #expect(pipeline.latestEventID() == 1)
+        #expect(!pipeline.handlePress(press, .up))
+        pipeline.handle(frame(1.15, device: 1, fingers: 0))
+        #expect(pipeline.latestEventID() == 1)
     }
 
     @Test func removingLastDoubleBindingCancelsPendingTapAndDispatchesTheNextSingleOnLift() {
@@ -312,13 +361,14 @@ struct TouchPipelineModeTests {
         #expect(pipeline.latestEventID() == 1)
     }
 
-    @Test func shorteningTheDoubleTapWindowReschedulesALiftedTapWithoutAnotherFrame() {
-        let pipeline = TouchPipeline()
+    @Test(arguments: [false, true])
+    func shorteningTheDoubleTapWindowReschedulesALiftedTapWithoutAnotherFrame(slider: Bool) {
+        let pipeline = TouchPipeline { _, _, _ in { .sent } }
         let released = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
             if event.recognized && event.gesture == .threeFingerTap { released.signal() }
         }
-        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerDoubleTap: .commandClick])
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: .commandClick, .threeFingerDoubleTap: .commandClick])
         settings.tuning.doubleTapWindow = 30
         pipeline.apply(settings)
         pipeline.handle(frame(10, device: 1, fingers: 3))
@@ -326,7 +376,7 @@ struct TouchPipelineModeTests {
         #expect(released.wait(timeout: .now()) == .timedOut)
 
         settings.tuning.doubleTapWindow = 0.03
-        pipeline.apply(settings)
+        if slider { pipeline.updateTuning(settings.tuning) } else { pipeline.apply(settings) }
         #expect(released.wait(timeout: .now() + 2) == .success)
     }
 
@@ -355,22 +405,22 @@ struct TouchPipelineModeTests {
         }
         pipeline.handle(frame(9, device: 1, fingers: 4))
         pipeline.handle(frame(9.05, device: 1, fingers: 0))
-        #expect(pipeline.latestEventID() == 1) // only the unrelated, unmapped four-finger tap
+        #expect(pipeline.latestEventID() == 0) // the unrelated four-finger tap has no mapping
     }
 
     @Test func fingersHeldAcrossPreviewExitMustLiftBeforeTheyCanTriggerAgain() throws {
-        let pipeline = TouchPipeline()
+        let pipeline = TouchPipeline { _, _, _ in { .sent } }
         let decisions = OSAllocatedUnfairLock(initialState: [GestureCore.Gesture]())
         let reported = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
-            if event.recognized {
+            if event.recognized && event.outcome != .pending {
                 decisions.withLock { $0.append(event.gesture) }
                 reported.signal()
             }
         }
-        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
         pipeline.handle(frame(10, device: 1, fingers: 3))
-        pipeline.apply(.init(enabled: true))
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: .commandClick]))
         pipeline.handle(frame(10.02, device: 1, fingers: 3))
         pipeline.handle(frame(20, device: 2, fingers: 3))
         pipeline.handle(frame(20.04, device: 2, fingers: 0))

@@ -4,19 +4,19 @@ import SwiftUI
 /// draws fingers on each trackpad live and lists gesture decisions; the place to look when tuning.
 struct LivePane: View {
     @Bindable var state: AppState
+    @State private var live = TouchPipeline.LiveSnapshot()
+    @State private var subscription: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
-            TimelineView(.animation(minimumInterval: 1.0 / 60)) { _ in
-                let live = state.liveSnapshot()
-                HStack(alignment: .top, spacing: 20) {
-                    if state.devices.isEmpty {
-                        ContentUnavailableView("Trackpad bulunamadı", systemImage: "rectangle.dashed")
-                    }
-                    ForEach(state.devices) { device in
-                        TrackpadView(device: device, frame: live.frames[device.id],
-                                     heldButtons: live.heldButtons[device.id] ?? [])
-                    }
+            HStack(alignment: .top, spacing: 20) {
+                if state.devices.isEmpty {
+                    ContentUnavailableView("Trackpad bulunamadı", systemImage: "rectangle.dashed")
+                }
+                ForEach(state.devices) { device in
+                    TrackpadView(device: device, frame: live.frames[device.id],
+                                 tipTapOnlyPalm: live.tipTapOnlyPalmIDs[device.id] != nil,
+                                 heldButtons: live.heldButtons[device.id] ?? [])
                 }
             }
             .frame(height: 250)
@@ -25,12 +25,22 @@ struct LivePane: View {
             Divider()
             HistoryView(state: state)
         }
+        .onAppear {
+            let (token, initial) = state.observeLive { live = $0 }
+            subscription = token
+            live = initial
+        }
+        .onDisappear {
+            if let subscription { state.stopObservingLive(subscription) }
+            subscription = nil
+        }
     }
 }
 
 private struct TrackpadView: View {
     let device: TouchSource.Device
     let frame: TouchFrame?
+    let tipTapOnlyPalm: Bool
     let heldButtons: Set<CGMouseButton>
 
     private var touches: [TouchPoint] { frame?.touches ?? [] }
@@ -48,14 +58,20 @@ private struct TrackpadView: View {
             HStack {
                 Text(device.name).font(.headline)
                 Spacer()
-                if frame?.ignoredPalmID != nil {
-                    Label("Avuç içi yok sayıldı", systemImage: "circle")
+                if tipTapOnlyPalm {
+                    Label("TipTap: \(fingerCount) · Tıklama: \(fingerCount + 1)", systemImage: "circle")
                         .font(.caption)
                         .foregroundStyle(.orange)
+                } else {
+                    if frame?.ignoredPalmID != nil {
+                        Label("Avuç içi yok sayıldı", systemImage: "circle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    Text(fingerCount == 0 ? "boş" : "\(fingerCount) parmak")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
-                Text(fingerCount == 0 ? "boş" : "\(fingerCount) parmak")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
             }
             Canvas { context, size in
                 let pad = RoundedRectangle(cornerRadius: 14).path(in: CGRect(origin: .zero, size: size))
@@ -82,8 +98,11 @@ private struct TrackpadView: View {
                                        style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
                     }
                     let labelColor: Color = ignored ? .orange : (pressed ? .white : .secondary)
+                    // Keep the ID readable even when its marker is centered on an edge.
+                    let labelPoint = CGPoint(x: min(max(p.x, 8), size.width - 8),
+                                             y: min(max(p.y, 7), size.height - 7))
                     context.draw(Text(verbatim: "\(t.id)").font(.caption2.monospacedDigit()).foregroundStyle(labelColor),
-                                 at: p)
+                                 at: labelPoint)
                 }
             }
             .aspectRatio(device.previewAspectRatio, contentMode: .fit)
@@ -120,7 +139,7 @@ private struct HistoryView: View {
 
             if state.history.isEmpty {
                 ContentUnavailableView("Henüz jest yok", systemImage: "hand.tap",
-                                       description: Text("Trackpad'de bir jest deneyin."))
+                                       description: Text("Trackpad'de atanmış bir jest deneyin."))
                     .frame(maxHeight: .infinity)
             } else {
                 List(state.history) { entry in
@@ -135,10 +154,22 @@ private struct HistoryView: View {
 private struct HistoryRow: View {
     let entry: TouchPipeline.Event
 
+    private var statusIcon: (name: String, color: Color) {
+        switch entry.outcome {
+        case .sent: ("checkmark.circle.fill", .green)
+        case .preview: ("eye", .accentColor)
+        case .pending: ("clock", .secondary)
+        case .disabled, .excludedApplication, .cancelled: ("minus.circle", .secondary)
+        case .rejected: ("xmark.circle", .orange)
+        case .timedOut, .permissionDenied, .targetChanged, .targetUnavailable, .focusFailed, .eventCreationFailed:
+            ("exclamationmark.triangle", .orange)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: entry.recognized ? "checkmark.circle.fill" : "xmark.circle")
-                .foregroundStyle(entry.recognized ? .green : .orange)
+            Image(systemName: statusIcon.name)
+                .foregroundStyle(statusIcon.color)
             Text(entry.gesture.title)
                 .frame(width: 150, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {

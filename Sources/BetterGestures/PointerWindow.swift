@@ -330,9 +330,9 @@ struct PointerWindow {
     }
 
     /// Wait for the exact AX window in the frontmost app before sending a focused shortcut.
-    func focus(while isCurrent: () -> Bool, permitsInput: () -> Bool) -> Bool {
+    func focus(while isCurrent: () -> Bool, permitsRaise: () -> Bool, permitsInput: () -> Bool) -> Bool {
         if hasFocus { return isCurrent() }
-        guard stillMatchesTarget, lookup.prepare(window), permitsInput() else { return false }
+        guard permitsRaise(), stillMatchesTarget, lookup.prepare(window), permitsInput() else { return false }
         AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
         guard lookup.prepare(app), permitsInput() else { return false }
         AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)

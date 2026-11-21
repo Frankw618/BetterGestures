@@ -1,0 +1,496 @@
+import CoreGraphics
+import Foundation
+import Testing
+import os
+@testable import BetterGestures
+
+/// Quartz events are kept in memory. These tests never post input to the host.
+struct StrictDragInputFilterTests {
+    // After capture the serial test only reads the exact CGEvent emitted by the filter. A
+    // CGEvent.data round trip on macOS can discard source metadata used for acknowledgment.
+    private final class EmittedEvent: @unchecked Sendable {
+        let value: CGEvent
+        init(_ value: CGEvent) { self.value = value }
+    }
+
+    private struct Signals: Sendable {
+        var held = false
+        var rightHeld = false
+        var clockOffset: TimeInterval = 0
+        var acceptBoundary = true
+        var mayPost = true
+        var captureClick = false
+        var downs: [TrackpadPress] = []
+        var dragCallbacks = 0
+        var posted: [EmittedEvent] = []
+        var confirmed: [TrackpadPress] = []
+        var allowRedrag = false
+        var lease = true
+        var children: [TrackpadPress] = []
+        var pairedUps: [EmittedEvent] = []
+        var retired: [TrackpadPress] = []
+    }
+
+    private struct Fixture {
+        let signals = OSAllocatedUnfairLock(initialState: Signals())
+        let filter: InputFilter
+
+        init() {
+            let state = signals
+            filter = InputFilter(handlePress: { press, phase in
+                state.withLock { value in
+                    if phase == .down { value.downs.append(press) }
+                    if phase == .drag { value.dragCallbacks += 1 }
+                    if phase == .up { value.retired.append(press) }
+                    return phase == .down && value.captureClick
+                }
+            }, commitDragRelease: { _, post in
+                guard state.withLock({ $0.acceptBoundary }) else { return false }
+                return post()
+            }, confirmDragRelease: { press in state.withLock { $0.confirmed.append(press) } },
+               claimRedrag: { released, next in
+                   state.withLock {
+                       guard $0.allowRedrag, $0.confirmed.last == released else { return false }
+                       $0.children.append(next)
+                       return true
+                   }
+               }, redragStillActive: { _ in state.withLock { $0.lease } },
+               makeDragReleaseEvent: {
+                   let event = CGEvent(source: nil)
+                   event?.type = .leftMouseUp
+                   return event
+               }, postRelease: { event in
+                   let emitted = EmittedEvent(event)
+                   state.withLock { $0.posted.append(emitted) }
+               },
+               postSessionRelease: { event in
+                   let captured = EmittedEvent(event)
+                   state.withLock { $0.pairedUps.append(captured) }
+               }, postAllowed: { state.withLock { $0.mayPost } },
+               uptime: { ProcessInfo.processInfo.systemUptime + state.withLock { $0.clockOffset } },
+               hardwareButtonDown: { button in state.withLock { button == .left ? $0.held : $0.rightHeld } })
+            filter.setClickDevices([100: 1, 101: 1, 200: 2])
+            filter.setCaptureClicks(true)
+            filter.setStrictDragEnabled(true)
+        }
+
+        func event(_ type: CGEventType, sender: Int64 = 100, number: Int64 = 7, pid: Int64 = 0,
+                   privateSource: Bool = false) throws -> CGEvent {
+            let event = try #require(CGEvent(source: nil))
+            event.type = type
+            event.setIntegerValueField(try #require(CGEventField(rawValue: 87)), value: sender)
+            event.setIntegerValueField(.mouseEventNumber, value: number)
+            event.setIntegerValueField(.eventSourceUnixProcessID, value: pid)
+            event.setIntegerValueField(.eventSourceStateID, value: Int64(privateSource ? CGEventSourceStateID.privateState.rawValue : CGEventSourceStateID.hidSystemState.rawValue))
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            return event
+        }
+
+        @discardableResult
+        func send(_ type: CGEventType, sender: Int64 = 100, number: Int64 = 7, pid: Int64 = 0,
+                  privateSource: Bool = false) throws -> Bool {
+            if type == .leftMouseDown { signals.withLock { $0.held = true } }
+            return try filter.shouldDrop(type, event(type, sender: sender, number: number, pid: pid, privateSource: privateSource))
+        }
+
+        func request(after delay: Double = 0) throws {
+            let press = try #require(signals.withLock { $0.downs.last })
+            filter.releaseDragOnEventThread(press, requestedAt: ProcessInfo.processInfo.systemUptime - delay)
+        }
+        var posted: [CGEvent] { signals.withLock { $0.posted }.map(\.value) }
+    }
+
+    private func releasedFixture() throws -> Fixture {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        #expect(try !f.filter.shouldDrop(.leftMouseUp, #require(f.posted.only)))
+        f.signals.withLock { $0.held = false } // The HID-level early up already cleared the macOS button.
+        return f
+    }
+
+    private func motion(_ f: Fixture, number: Int64 = 7, dx: Int64 = 8, sender: Int64 = 100,
+                        insert: (CGEvent) -> Void) throws -> Bool {
+        let event = try f.event(.leftMouseDragged, sender: sender, number: number)
+        event.location = CGPoint(x: 600, y: 140)
+        event.setIntegerValueField(.mouseEventDeltaX, value: dx)
+        return withoutActuallyEscaping(insert) { ordered in
+            f.filter.shouldDrop(.leftMouseDragged, event, insertBefore: ordered)
+        }
+    }
+
+    @Test func eachNewIntentCanRestartTheSameNumberAndRetainsItsFirstMovement() throws {
+        let f = try releasedFixture()
+        var injected: [CGEvent] = []
+        #expect(try motion(f) { injected.append($0) }) // no touch evidence, even with nonzero old-number motion
+        f.signals.withLock { $0.allowRedrag = true }
+        #expect(try motion(f, dx: 0) { injected.append($0) })
+        #expect(injected.isEmpty)
+        for index in 0..<2 {
+            #expect(try !motion(f) { injected.append($0) })
+            #expect(injected.map(\.type) == Array(repeating: .leftMouseDown, count: index + 1))
+            let down = try #require(injected.last)
+            #expect(down.getIntegerValueField(.mouseEventNumber) == 7)
+            #expect(down.getIntegerValueField(.mouseEventDeltaX) == 0)
+            let child = try #require(f.signals.withLock { $0.children.last })
+            #expect(child.id != f.signals.withLock { $0.confirmed.last?.id })
+            #expect(try !motion(f) { _ in Issue.record("Duplicate logical down") })
+            f.filter.releaseDragOnEventThread(child, requestedAt: ProcessInfo.processInfo.systemUptime)
+            f.filter.releaseDragOnEventThread(child, requestedAt: ProcessInfo.processInfo.systemUptime)
+            #expect(f.signals.withLock { $0.pairedUps.count } == index + 1)
+            #expect(try motion(f) { _ in Issue.record("Extra release while the posted up is pending") })
+            f.filter.reconcileRedragOnEventThread()
+            let up = try #require(f.signals.withLock { $0.pairedUps.last }?.value)
+            #expect(up.type == .leftMouseUp)
+            #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+            #expect(f.filter.shouldDrop(.leftMouseUp, up))
+            #expect(f.signals.withLock { $0.confirmed.last } == child)
+        }
+        #expect(try f.send(.leftMouseUp))
+    }
+
+    @Test func naturalEndOfAChildPassesExactlyOnceAndDoesNotArmAnotherChild() throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        var initialDowns: [CGEventType] = []
+        #expect(try !motion(f) { initialDowns.append($0.type) })
+        #expect(initialDowns == [.leftMouseDown])
+        let child = try #require(f.signals.withLock { $0.children.last })
+        #expect(try !f.send(.leftMouseUp))
+        #expect(f.signals.withLock { $0.pairedUps.isEmpty && $0.retired.contains(child) })
+        #expect(try !motion(f) { _ in Issue.record("No prior release ticket after the natural up") })
+        #expect(f.signals.withLock { $0.children == [child] })
+    }
+
+    @Test func delayedSameNumberEventsFromBeforeTheNewDownCannotDisplaceOrEndIt() throws {
+        let f = try releasedFixture()
+        let oldUp = try f.event(.leftMouseUp, sender: 101)
+        let anonymousOldUp = try f.event(.leftMouseUp, sender: 0)
+        let oldDrag = try f.event(.leftMouseDragged)
+        f.signals.withLock { $0.allowRedrag = true }
+        #expect(try !motion(f) { _ in })
+        #expect(f.filter.shouldDrop(.leftMouseDragged, oldDrag))
+        #expect(f.filter.shouldDrop(.leftMouseUp, oldUp))
+        #expect(f.filter.shouldDrop(.leftMouseUp, anonymousOldUp))
+        #expect(try !motion(f) { _ in Issue.record("The current drag must still be active") })
+        #expect(try !f.send(.leftMouseUp))
+        #expect(f.signals.withLock { $0.pairedUps.isEmpty && $0.children.count == 1 })
+    }
+
+    @Test func competingDownGetsThePairedUpFirstAndInvalidatesAnyQueuedDuplicate() throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        #expect(try !motion(f) { _ in })
+        let child = try #require(f.signals.withLock { $0.children.last })
+        f.filter.releaseDragOnEventThread(child, requestedAt: ProcessInfo.processInfo.systemUptime)
+        let pending = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+        let foreign = try f.event(.leftMouseDown, sender: 999, number: 111)
+        var ordered: [CGEventType] = []
+        #expect(!f.filter.shouldDrop(.leftMouseDown, foreign, insertBefore: { ordered.append($0.type) }))
+        #expect(ordered == [.leftMouseUp])
+        #expect(f.filter.shouldDrop(.leftMouseUp, pending))
+        #expect(f.signals.withLock { $0.retired.contains(child) })
+        #expect(try f.send(.leftMouseDragged)) // the older source is still quarantined
+    }
+
+    @Test(arguments: [false, true])
+    func lossOfEligibilityBalancesAnAdoptedButtonEvenWithNoNativeHIDButton(disable: Bool) throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        #expect(try !motion(f) { _ in })
+        let child = try #require(f.signals.withLock { $0.children.last })
+        if disable { f.filter.setStrictDragEnabled(false) } else { f.signals.withLock { $0.lease = false } }
+        f.filter.reconcileRedragOnEventThread()
+        f.filter.reconcileRedragOnEventThread()
+        let up = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(f.signals.withLock { $0.retired.contains(child) && !$0.confirmed.contains(child) })
+        #expect(try f.send(.leftMouseUp))
+    }
+
+    enum PolicyChange: CaseIterable { case none, strictOff, strictOffOn, captureOff, captureOffOn, slowDelivery, stoppedTouchSource }
+
+    @Test(arguments: PolicyChange.allCases)
+    func aSubmittedUpSettlesExactlyOnceEvenIfThePolicyChanges(change: PolicyChange) throws {
+        var passed = 0, confirmed = 0, retired = 0, duplicateDropped = 0
+        for _ in 0..<32 {
+            let f = Fixture()
+            try f.send(.leftMouseDown)
+            try f.send(.leftMouseDragged)
+            try f.request()
+            let up = try #require(f.posted.only)
+            f.signals.withLock { $0.held = false }
+            switch change {
+            case .none: break
+            case .strictOff: f.filter.setStrictDragEnabled(false)
+            case .strictOffOn: f.filter.setStrictDragEnabled(false); f.filter.setStrictDragEnabled(true)
+            case .captureOff: f.filter.setCaptureClicks(false)
+            case .captureOffOn: f.filter.setCaptureClicks(false); f.filter.setCaptureClicks(true)
+            case .slowDelivery: f.signals.withLock { $0.clockOffset = 1 }
+            case .stoppedTouchSource: f.filter.setClickDevices([:], generation: 2)
+            }
+            if !f.filter.shouldDrop(.leftMouseUp, up) { passed += 1 }
+            if f.filter.shouldDrop(.leftMouseUp, up) { duplicateDropped += 1 }
+            confirmed += f.signals.withLock { $0.confirmed.count }
+            retired += f.signals.withLock { $0.retired.count }
+            f.signals.withLock { $0.allowRedrag = true }
+            if change != .none {
+                _ = try motion(f) { _ in Issue.record("A previous policy must not start a new drag") }
+            }
+        }
+        #expect(passed == 32)
+        #expect(duplicateDropped == 32)
+        #expect(confirmed == (change == .none ? 32 : 0))
+        #expect(retired == (change == .none ? 0 : 32))
+    }
+
+    enum PreviousUp: CaseIterable { case absent, delayed, otherPad, beforeNextDown }
+
+    @Test(arguments: PreviousUp.allCases)
+    func aSupersededUnoptimizedPressCannotCancelTheNewRelease(old: PreviousUp) throws {
+        var newDowns = 0, newDrags = 0, releases = 0
+        for _ in 0..<32 {
+            let f = Fixture()
+            try f.send(.leftMouseDown, number: 7)
+            try f.send(.leftMouseDragged, number: 7)
+            let up = try f.event(.leftMouseUp, sender: old == .otherPad ? 200 : 101, number: 7)
+            if old == .beforeNextDown {
+                f.signals.withLock { $0.held = false }
+                _ = f.filter.shouldDrop(.leftMouseUp, up)
+            }
+            if try !f.send(.leftMouseDown, number: 8) { newDowns += 1 }
+            if try !f.send(.leftMouseDragged, number: 8) { newDrags += 1 }
+            if old == .delayed || old == .otherPad {
+                // Its event number belongs to the earlier native press; no early up was posted for #7.
+                #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+            }
+            try f.request()
+            releases += f.posted.filter { $0.getIntegerValueField(.mouseEventNumber) == 8 }.count
+        }
+        #expect(newDowns == 32 && newDrags == 32)
+        #expect(releases == 32)
+    }
+
+    @Test(arguments: [false, true])
+    func aGapInObservationOrAReassignedSenderVoidsThePriorDeliveryTicket(interrupted: Bool) throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let old = try #require(f.posted.only)
+        if interrupted {
+            _ = try f.filter.shouldDrop(.tapDisabledByTimeout, f.event(.leftMouseDown))
+        } else {
+            f.filter.setClickDevices([100: 9, 101: 1], generation: 2)
+        }
+        #expect(f.filter.shouldDrop(.leftMouseUp, old))
+        #expect(f.signals.withLock { $0.confirmed.isEmpty })
+    }
+
+    @Test func anUnnumberedDragOnTheSameDeviceDoesNotReplaceAnAlreadySubmittedRelease() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let up = try #require(f.posted.only)
+        #expect(try !f.send(.leftMouseDragged, sender: 101, number: 0))
+        f.filter.setStrictDragEnabled(false)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(f.signals.withLock { $0.retired.count == 1 && $0.confirmed.isEmpty })
+    }
+
+    @Test func completelyDisabledFilterPassesInputButStillDropsItsOwnRetiredOutput() throws {
+        let f = try releasedFixture()
+        let old = try #require(f.posted.only)
+        #expect(try f.send(.leftMouseUp))
+        f.filter.setStrictDragEnabled(false)
+        f.filter.setCaptureClicks(false)
+        let counts = f.signals.withLock { ($0.downs.count, $0.dragCallbacks) }
+        for type in [CGEventType.leftMouseDown, .leftMouseDragged, .leftMouseUp,
+                     .rightMouseDown, .rightMouseDragged, .rightMouseUp] {
+            #expect(try !f.send(type, number: 9))
+        }
+        #expect(f.filter.shouldDrop(.leftMouseUp, old))
+        #expect(f.signals.withLock { $0.downs.count == counts.0 && $0.dragCallbacks == counts.1 })
+    }
+
+    @Test func freshDownReusingNumberSettlesTheOlderDebtBeforeItGetsANewToken() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let old = try #require(f.posted.only)
+        let next = try f.event(.leftMouseDown, sender: 101, number: 7)
+        let previous = try #require(f.signals.withLock { $0.downs.last })
+        var paired: [CGEventType] = []
+        #expect(!f.filter.shouldDrop(.leftMouseDown, next, insertBefore: { paired.append($0.type) }))
+        #expect(paired == [.leftMouseUp])
+        #expect(f.filter.shouldDrop(.leftMouseUp, old))
+        #expect(f.signals.withLock { $0.downs.last != previous })
+        try f.send(.leftMouseDragged)
+        try f.request()
+        #expect(f.posted.count == 2)
+    }
+
+    @Test func aCompetingDownGetsTheOutstandingNativeUpFirstAndThePostedCopyIsIgnored() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let queued = try #require(f.posted.only)
+        var ordered: [CGEventType] = []
+        let next = try f.event(.leftMouseDown, number: 8)
+        #expect(!f.filter.shouldDrop(.leftMouseDown, next, insertBefore: { ordered.append($0.type) }))
+        #expect(ordered == [.leftMouseUp])
+        #expect(f.filter.shouldDrop(.leftMouseUp, queued))
+        #expect(f.signals.withLock { $0.confirmed.isEmpty })
+        #expect(try !f.send(.leftMouseDragged, number: 8))
+        try f.request()
+        #expect(f.posted.count == 2)
+    }
+
+    @Test func outOfOrderMovementCannotChangeTheNextDownLocationOrAnActiveDrag() throws {
+        let f = try releasedFixture()
+        let t = DispatchTime.now().uptimeNanoseconds + 1_000_000
+        func move(_ offset: UInt64, _ x: CGFloat, ordered: (CGEvent) -> Void) throws -> Bool {
+            let event = try f.event(.leftMouseDragged)
+            event.timestamp = t + offset
+            event.location = CGPoint(x: x, y: 100)
+            event.setIntegerValueField(.mouseEventDeltaX, value: 1)
+            return withoutActuallyEscaping(ordered) { f.filter.shouldDrop(.leftMouseDragged, event, insertBefore: $0) }
+        }
+        #expect(try move(20, 200) { _ in Issue.record("No movement claim yet") })
+        #expect(try move(15, 150) { _ in Issue.record("Stale movement cannot claim") })
+        f.signals.withLock { $0.allowRedrag = true }
+        var downX: CGFloat?
+        #expect(try !move(25, 250) { downX = $0.location.x })
+        #expect(downX == 200)
+        #expect(try !move(40, 400) { _ in Issue.record("Unexpected down") })
+        #expect(try move(30, 300) { _ in Issue.record("Unexpected event") })
+        let lateUp = try f.event(.leftMouseUp)
+        lateUp.timestamp = t + 35 // still belongs to the active button; only movement uses the monotonic filter
+        #expect(!f.filter.shouldDrop(.leftMouseUp, lateUp))
+    }
+
+    @Test func theOriginalButtonAndDragPassThenOneConfirmedReleaseOwnsOnlyItsNumberedTail() throws {
+        let f = Fixture()
+        #expect(try !f.send(.leftMouseDown))
+        #expect(try !f.send(.leftMouseDragged, sender: 101))
+        try f.request()
+        try f.request()
+        let release = try #require(f.posted.only)
+        #expect(release.type == .leftMouseUp)
+        #expect(release.getIntegerValueField(.mouseEventNumber) == 7)
+        #expect(f.signals.withLock { $0.confirmed.isEmpty })
+        #expect(!f.filter.shouldDrop(.leftMouseUp, release))
+        #expect(f.filter.shouldDrop(.leftMouseUp, release)) // duplicate is suppressed
+        #expect(f.signals.withLock { $0.confirmed == $0.downs })
+        f.filter.setStrictDragEnabled(false)
+        let drags = f.signals.withLock { $0.dragCallbacks }
+        #expect(try !f.send(.leftMouseDragged, number: 0))   // ambiguous tail passes, without rearming
+        #expect(f.signals.withLock { $0.dragCallbacks == drags })
+        #expect(try !f.send(.leftMouseDragged, sender: 200, number: 7))
+        #expect(try f.send(.leftMouseDragged, sender: 101))
+        #expect(try f.send(.leftMouseUp, sender: 100))
+        #expect(try !f.send(.leftMouseUp, sender: 101)) // the consumed up retired exactly this tail
+    }
+
+    enum Ineligible: CaseIterable {
+        case unboundSource, mismatchedDragNumber, zeroNumber, sentByApp, privateSource, captured,
+             noNativeDrag, disabled, permissionGone, stale, hardwareUp, otherDevice, missingSender,
+             timeout, deviceChange, boundaryChanged, settingsChanged, rightHeld
+    }
+
+    @Test(arguments: Ineligible.allCases)
+    func ineligibleSequencesCannotPost(reason: Ineligible) throws {
+        let f = Fixture()
+        if reason == .captured { f.signals.withLock { $0.captureClick = true } }
+        let n: Int64 = reason == .zeroNumber ? 0 : 7
+        try f.send(.leftMouseDown, number: n, pid: reason == .sentByApp ? Int64(getpid()) : 0,
+                   privateSource: reason == .privateSource)
+        if reason != .noNativeDrag {
+            try f.send(.leftMouseDragged, sender: reason == .unboundSource ? 400 : 100,
+                       number: reason == .mismatchedDragNumber ? 8 : n)
+        }
+        let owned = try #require(f.signals.withLock { $0.downs.first })
+        switch reason {
+        case .disabled: f.filter.setStrictDragEnabled(false)
+        case .permissionGone: f.signals.withLock { $0.mayPost = false }
+        case .hardwareUp: f.signals.withLock { $0.held = false }
+        case .rightHeld: f.signals.withLock { $0.rightHeld = true }
+        case .otherDevice: try f.send(.leftMouseDown, sender: 200, number: 10)
+        case .missingSender: try f.send(.leftMouseDown, sender: 0, number: 0)
+        case .timeout: _ = try f.filter.shouldDrop(.tapDisabledByTimeout, f.event(.leftMouseDown))
+        case .deviceChange: f.filter.setClickDevices([100: 1], generation: 2)
+        case .boundaryChanged: f.signals.withLock { $0.acceptBoundary = false }
+        case .settingsChanged: f.filter.setStrictDragEnabled(false); f.filter.setStrictDragEnabled(true)
+        default: break
+        }
+        f.filter.releaseDragOnEventThread(owned, requestedAt: ProcessInfo.processInfo.systemUptime - (reason == .stale ? 1 : 0))
+        #expect(f.posted.isEmpty)
+    }
+
+    @Test func aLostUpFromAnotherDeviceCannotAuthorizeAnOverlappingTrackpadRelease() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown, sender: 99, number: 30)
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        #expect(f.posted.isEmpty)
+        f.signals.withLock { $0.held = false }
+        try f.send(.leftMouseUp)
+        try f.send(.leftMouseDown, number: 8)
+        try f.send(.leftMouseDragged, number: 8)
+        try f.request()
+        #expect(f.posted.count == 1)
+    }
+
+    @Test func noAcknowledgmentLeavesTheNativeDragAndItsFirstRealReleaseUntouched() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let pending = try #require(f.posted.only)
+        #expect(try !f.send(.leftMouseDragged, sender: 101))
+        f.signals.withLock { $0.held = false }
+        #expect(try !f.send(.leftMouseUp))
+        #expect(f.filter.shouldDrop(.leftMouseUp, pending))
+        #expect(f.signals.withLock { $0.confirmed.isEmpty })
+    }
+
+    @Test func aLateSyntheticUpCannotEndTheNextNativePress() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let old = try #require(f.posted.only)
+        try f.send(.leftMouseDown, number: 8)  // an earlier native release was missed
+        #expect(f.filter.shouldDrop(.leftMouseUp, old))
+        #expect(f.signals.withLock { $0.confirmed.isEmpty })
+        try f.send(.leftMouseDragged, number: 8)
+        try f.request()
+        try #require(f.posted.count == 2)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, f.posted[1]))
+        #expect(try !f.send(.leftMouseUp, number: 7))
+        #expect(try f.send(.leftMouseUp, number: 8))
+    }
+
+    @Test func aLateNumberedNativeUpAfterANewDownCannotStealTheNewDrag() throws {
+        let f = Fixture()
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        #expect(try !f.filter.shouldDrop(.leftMouseUp, #require(f.posted.only)))
+        try f.send(.leftMouseDown, number: 8)
+        #expect(try f.send(.leftMouseUp, sender: 101, number: 7))
+        try f.send(.leftMouseDragged, number: 8)
+        try f.request()
+        #expect(f.posted.count == 2)
+    }
+}
+
+private extension Array {
+    var only: Element? { count == 1 ? first : nil }
+}

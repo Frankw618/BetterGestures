@@ -8,7 +8,6 @@ extension GestureOutcome {
         case .sent: String(localized: "Gönderildi")
         case .preview: String(localized: "Ayarlar önizlemesi")
         case .disabled: String(localized: "Jestler kapalı")
-        case .unmapped: String(localized: "eşleme yok")
         case .timedOut: String(localized: "Süre doldu")
         case .cancelled: String(localized: "İptal edildi")
         case .permissionDenied: String(localized: "Erişilebilirlik izni yok")
@@ -47,14 +46,11 @@ enum GestureMeasurement {
         return value.formatted(.percent.precision(.fractionLength(1)))
     }
 
-    static func ratio(_ value: Double) -> String { number(value, decimals: 2) }
-
     /// Keep ordinary labels short, but distinguish the two sides of a rejection near its limit.
     static func comparison(_ value: Double, _ limit: Double, as unit: RecognizerTuning.Field.Unit) -> (String, String) {
         let compact: (Double) -> String = switch unit {
         case .duration: duration
         case .distance: distance
-        case .ratio: ratio
         }
         let labels = (compact(value), compact(limit))
         guard value != limit, labels.0 == labels.1 else { return labels }
@@ -70,7 +66,6 @@ enum GestureMeasurement {
                 switch unit {
                 case .duration: v.formatted(number) + " s"
                 case .distance: v.formatted(percent)
-                case .ratio: v.formatted(number)
                 }
             }
             let pair = (formatted(value), formatted(limit))
@@ -91,7 +86,7 @@ extension RejectionReason {
     var text: String {
         switch self {
         case .extraFingerLanded: return String(localized: "fazladan parmak indi")
-        case .cornerContactChanged: return String(localized: "köşe teması artık avuç içi olarak ayırt edilemiyor")
+        case .cornerContactChanged: return String(localized: "kenar teması artık avuç içi olarak ayırt edilemiyor")
         case .anchorLifted: return String(localized: "sabit parmak kalktı")
         case .anchorMoved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
@@ -106,12 +101,6 @@ extension RejectionReason {
         case .moved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
             return String(localized: "kayma \(a) > \(b)")
-        case .diagonal(let ratio, let limit):
-            let (a, b) = GestureMeasurement.comparison(ratio, limit, as: .ratio)
-            return String(localized: "çapraz: yan/ana oran \(a) > \(b)")
-        case .fingersDisagree(let weakest, let needed):
-            let (a, b) = GestureMeasurement.comparison(weakest, needed, as: .distance)
-            return String(localized: "parmaklar aynı yöne gitmiyor: \(a) < \(b)")
         }
     }
 }

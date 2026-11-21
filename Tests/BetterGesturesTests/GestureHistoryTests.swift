@@ -13,7 +13,7 @@ struct GestureHistoryTests {
     @Test func completionUpdatesThePendingRowAtItsOriginalPosition() {
         var history = GestureHistory()
         history.record(event(1, .pending))
-        history.record(event(2, .unmapped))
+        history.record(event(2, .preview))
         var delivered = event(1, .sent)
         delivered.timing.dispatch = 0.085
         history.record(delivered)
@@ -30,7 +30,7 @@ struct GestureHistoryTests {
         history.record(event(2, .sent))
         history.record(event(3, .pending))
         #expect(history.entries.isEmpty)
-        for id: UInt64 in 4...85 { history.record(event(id, .unmapped)) }
+        for id: UInt64 in 4...85 { history.record(event(id, .preview)) }
         history.record(event(4, .sent))
         #expect(history.entries.count == 80)
         #expect(history.entries.last?.id == 6)

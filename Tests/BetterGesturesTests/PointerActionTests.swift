@@ -187,6 +187,22 @@ struct PointerActionTests {
         #expect(!sent)
     }
 
+    @Test(arguments: [false, true])
+    func replacementWhilePreparingClickCancelsWithEitherCommandState(ownsCommand: Bool) throws {
+        let events = try #require(ShortcutSender.commandClickEvents(at: .zero, heldFlags: ownsCommand ? [] : .maskCommand))
+        var originalWindow = true
+        var posted = [CGEventType]()
+        func prepare() -> [CGEvent] {
+            originalWindow = false
+            return events
+        }
+        let sent = ShortcutSender.postCommandClick(prepare(), canClick: { originalWindow }, pause: { _ in },
+            keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
+            post: { posted.append($0.type) })
+        #expect(!sent)
+        #expect(posted == (ownsCommand ? [.flagsChanged, .flagsChanged] : []))
+    }
+
     @Test func shortRemainingBudgetAllowsOnlyAClickThatNeedsNoLead() throws {
         let deadline = DispatchTime(uptimeNanoseconds: 100_000_000)
         for flags: CGEventFlags in [[], .maskCommand] {
@@ -213,6 +229,20 @@ struct PointerActionTests {
         #expect(events.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [56, 17, 17, 56])
         #expect(events.map(\.flags) == [flags.union(.maskShift), [.maskCommand, .maskShift],
                                       [.maskCommand, .maskShift], flags])
+    }
+
+    @Test func recordedKeypadAndExtendedFunctionKeysKeepTheirFlagsOnBothEdges() {
+        let cases: [(UInt16, CGEventFlags)] = [
+            (18, []), (83, .maskNumericPad), (95, .maskNumericPad),
+            (64, .maskSecondaryFn), (79, .maskSecondaryFn), (80, .maskSecondaryFn), (90, .maskSecondaryFn),
+            (123, [.maskNumericPad, .maskSecondaryFn]),
+        ]
+        for (code, intrinsic) in cases {
+            let shortcut = KeyShortcut(modifiers: .command, keyCode: code)
+            var delivered: [CGEventFlags] = []
+            #expect(ShortcutSender.postShortcut(shortcut, heldFlags: .maskCommand) { delivered.append($0.flags) })
+            #expect(delivered == [intrinsic.union(.maskCommand), intrinsic.union(.maskCommand)])
+        }
     }
 
     @Test func shortcutReleasesOwnedModifiersInReverseWithoutResurrectingThem() throws {

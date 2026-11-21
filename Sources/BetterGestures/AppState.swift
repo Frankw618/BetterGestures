@@ -15,6 +15,21 @@ final class AppState {
     var isDebug: Bool {
         didSet { UserDefaults.standard.set(isDebug, forKey: "debug"); sync() }
     }
+    var optimizeThreeFingerDrag: Bool {
+        didSet {
+            guard optimizeThreeFingerDrag != oldValue else { return }
+            UserDefaults.standard.set(optimizeThreeFingerDrag, forKey: Self.dragPreference)
+            nativeThreeFingerDragEnabled = Self.readNativeThreeFingerDrag()
+            sync()
+        }
+    }
+    private static let dragPreference = "optimizeThreeFingerDrag"
+    private(set) var nativeThreeFingerDragEnabled = AppState.readNativeThreeFingerDrag()
+
+    private static func readNativeThreeFingerDrag() -> Bool {
+        CFPreferencesGetAppBooleanValue("TrackpadThreeFingerDrag" as CFString,
+                                        "com.apple.AppleMultitouchTrackpad" as CFString, nil)
+    }
     /// keep listening while the settings window is open (live view, row highlights).
     var isSettingsOpen = false {
         didSet {
@@ -46,7 +61,9 @@ final class AppState {
     @ObservationIgnored private let pipeline = TouchPipeline()
     @ObservationIgnored private lazy var source = TouchSource(prepare: pipeline.prepare,
         beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset)
-    @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress)
+    @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress,
+        commitDragRelease: pipeline.commitDragRelease, confirmDragRelease: pipeline.confirmDragRelease,
+        claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive)
     @ObservationIgnored private let logger = DebugLogger()
     @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var rescanWork: DispatchWorkItem?
@@ -58,9 +75,15 @@ final class AppState {
     init() {
         UserDefaults.standard.register(defaults: ["enabled": true, "debug": false])
         isEnabled = UserDefaults.standard.bool(forKey: "enabled")
+        optimizeThreeFingerDrag = UserDefaults.standard.bool(forKey: Self.dragPreference)
         isDebug = UserDefaults.standard.bool(forKey: "debug")
             || ProcessInfo.processInfo.arguments.contains("--debug")
         setvbuf(stdout, nil, _IOLBF, 0)
+        pipeline.setDragReleaseHandler { [weak filter = inputFilter] press in filter?.requestDragRelease(press) }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                                object: nil, queue: .main) { [weak filter = inputFilter] _ in
+            filter?.finishRedragBeforeTermination()
+        }
 
         pipeline.setEventHandler { [weak self] event in
             DispatchQueue.main.async {
@@ -118,7 +141,7 @@ final class AppState {
         set {
             guard let current = configStore.config?.tuning, current != newValue else { return }
             configStore.config?.tuning = newValue
-            sync()
+            pipeline.updateTuning(newValue)
         }
     }
 
@@ -203,8 +226,10 @@ final class AppState {
 
     private func refreshStatus() {
         let trusted = Accessibility.isTrusted
-        if trusted != isAccessibilityTrusted {
+        let nativeDrag = optimizeThreeFingerDrag ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
+        if trusted != isAccessibilityTrusted || nativeDrag != nativeThreeFingerDragEnabled {
             isAccessibilityTrusted = trusted
+            nativeThreeFingerDragEnabled = nativeDrag
             sync()  // install the event filter if the permission was just granted
         } else if trusted, isEnabled, hasUsableConfig, !isFrontmostExcluded,
                   !inputFilter.isInstalled, filterRetry.canAttempt {
@@ -228,10 +253,11 @@ final class AppState {
 
     // MARK: - touch source
 
-    /// latest frame of each device (the live view reads it every frame).
-    func liveSnapshot() -> TouchPipeline.LiveSnapshot {
-        pipeline.liveSnapshot()
+    func observeLive(_ receive: @escaping LiveFrameDelivery.Receiver) -> (UUID, TouchPipeline.LiveSnapshot) {
+        pipeline.observeLive(receive)
     }
+
+    func stopObservingLive(_ token: UUID) { pipeline.stopObservingLive(token) }
 
     func clearHistory() {
         gestureHistory.clear(through: pipeline.latestEventID())
@@ -245,10 +271,12 @@ final class AppState {
     /// pass settings to the touch side and start or stop listening as needed.
     private func sync() {
         let gesturesEnabled = isEnabled && hasUsableConfig && !isFrontmostExcluded
+        let strictDrag = gesturesEnabled && isAccessibilityTrusted && optimizeThreeFingerDrag && nativeThreeFingerDragEnabled
         pipeline.apply(.init(enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
                              bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning,
                              frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
-                             frontmostExcluded: isFrontmostExcluded))
+                             frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: strictDrag))
+        inputFilter.setStrictDragEnabled(strictDrag)
         syncInputFilter(enabled: gesturesEnabled && isAccessibilityTrusted)
         let shouldListen = gesturesEnabled || isDebug || isSettingsOpen
         if shouldListen, !source.isListening {
@@ -285,6 +313,11 @@ final class AppState {
 
     private func recordDevices(_ active: [TouchSource.Device]) {
         devices = active
+        var surfaces: [UInt64: CGSize] = [:]
+        for device in active where device.builtIn && device.hasUniqueHardwareID {
+            surfaces[device.id] = CGSize(width: device.width, height: device.height)
+        }
+        pipeline.setDragSurfaces(surfaces)
         if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed() } else { deviceRetry.reset() }
         refreshClickDevices()
         for d in devices {

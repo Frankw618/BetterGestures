@@ -13,10 +13,11 @@ struct GesturesPane: View {
                 Toggle(isOn: $state.isEnabled) {
                     Text("Jestler etkin")
                     Text(state.isSettingsKey
-                         ? "Bu pencere öndeyken kısayollar gönderilmez. Jestleri deneyin; tanınan satır yanar."
+                         ? "Atadığınız bir jesti deneyin. Kısayolu çalıştırmadan ilgili satır vurgulanır."
                          : "Tanınan jestler atanan kısayolu gönderir.")
                 }
                 .toggleStyle(.switch)
+                .accessibilityLabel("Jestler etkin")
                 if let error = state.configError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     Button("Yeniden yükle") { state.reloadConfig() }

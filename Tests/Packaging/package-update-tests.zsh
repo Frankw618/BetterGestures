@@ -2,6 +2,8 @@
 # Work in an isolated project and use stub build tools; no live application is registered or launched.
 set -euo pipefail
 unsetopt bgnice
+# The fixture owns every build/install destination, including defaults used by nested make.
+unset APP_BUILD_DIR INSTALL_DIR MAKEFLAGS MAKEOVERRIDES MFLAGS GNUMAKEFLAGS
 repo=${0:A:h:h:h}
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
@@ -31,7 +33,10 @@ STUB
 cat > "$toolsDir/xcrun" <<'STUB'
 #!/bin/zsh
 case $1 in
-    notarytool) print "status: ${MOCK_NOTARY_STATUS:-Invalid}"; exit 0 ;;
+    notarytool)
+        print submit >> "$MOCK_NOTARY_LOG"
+        [[ ${MOCK_REFUSE_SUBMIT:-0} == 0 ]] || exit 1
+        print "status: ${MOCK_NOTARY_STATUS:-Invalid}"; exit 0 ;;
     stapler) [[ ${MOCK_NOTARY_STATUS:-} == Accepted ]]; exit ;;
 esac
 if [[ $1 == swift && $3 == --check-debug && -n ${MOCK_DEBUG_DIR:-} ]]; then
@@ -142,6 +147,82 @@ print 'OK: concurrent installs keep two complete signed versions'
 
 # A dead publisher left the old target at the staging path immediately after the atomic exchange.
 rollbackDir="$installed/.bettergestures-rollback.noindex"
+for kind in directory symlink; do
+    case $kind in
+        directory) mkdir "$rollbackDir/transaction" ;;
+        symlink)
+            mkdir "$fixture/unrelated-transaction"
+            ln -s "$fixture/unrelated-transaction" "$rollbackDir/transaction"
+            ;;
+    esac
+    print 'keep' > "$rollbackDir/transaction/keep.txt"
+    for operation in install-built rollback; do
+        if make -s "$operation" APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$installed" >"$fixture/refused.log" 2>&1; then
+            print -u2 "Unexpected $operation with unrelated transaction $kind"; exit 1
+        fi
+        [[ $(cat "$rollbackDir/transaction/keep.txt") == keep && "$(version "$target")/$(version "$previous")" == "$pair" ]]
+    done
+    mv "$rollbackDir/transaction" "$fixture/preserved-transaction-$kind"
+done
+print 'OK: install and rollback preserve unrelated transaction contents'
+
+transaction="$rollbackDir/transaction"
+stage="$transaction/BetterGestures.app"
+journal="$transaction/previous-inode"
+for collision in foreign-app journal-directory journal-text stage-link journal-link dangling-stage foreign-inode marker-link; do
+    mkdir "$transaction"
+    case $collision in
+        foreign-app) mkdir "$stage"; print keep > "$stage/keep.txt" ;;
+        journal-directory) mkdir "$journal"; print keep > "$journal/keep.txt" ;;
+        journal-text) print keep > "$journal" ;;
+        stage-link) ln -s "$target" "$stage" ;;
+        journal-link) print 123 > "$fixture/valid-inode"; ln -s "$fixture/valid-inode" "$journal" ;;
+        dangling-stage) ln -s "$fixture/absent" "$stage" ;;
+        foreign-inode)
+            mkdir "$stage"; print keep > "$stage/keep.txt"
+            stat -f '%i' "$stage" > "$journal"
+            ;;
+        marker-link)
+            mkdir "$stage"; print keep > "$stage/keep.txt"
+            marker="$transaction/.publisher-v1-$(stat -f '%i' "$transaction")-$(stat -f '%i' "$stage")"
+            ln -s "$rollbackDir/lock" "$marker"
+            ;;
+    esac
+    for operation in install-built rollback; do
+        if make -s "$operation" APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$installed" >"$fixture/refused.log" 2>&1; then
+            print -u2 "Unexpected $operation after $collision"; exit 1
+        fi
+        case $collision in
+            foreign-app) [[ $(cat "$stage/keep.txt") == keep ]] ;;
+            journal-directory) [[ $(cat "$journal/keep.txt") == keep ]] ;;
+            journal-text) [[ $(cat "$journal") == keep ]] ;;
+            stage-link) [[ -L "$stage" && $(readlink "$stage") == "$target" ]] ;;
+            journal-link) [[ -L "$journal" && $(cat "$journal") == 123 ]] ;;
+            dangling-stage) [[ -L "$stage" ]] ;;
+            foreign-inode) [[ $(cat "$stage/keep.txt") == keep && -f "$journal" ]] ;;
+            marker-link) [[ $(cat "$stage/keep.txt") == keep && -L "$marker" ]] ;;
+        esac
+        [[ "$(version "$target")/$(version "$previous")" == "$pair" ]]
+    done
+    mv "$transaction" "$fixture/preserved-$collision"
+done
+print 'OK: legacy transaction recovery preserves unknown apps, journals and links'
+
+# Model a crash during ditto and a replacement of that exact, marked stage.
+mkdir -p "$stage"
+marker="$transaction/.publisher-v1-$(stat -f '%i' "$transaction")-$(stat -f '%i' "$stage")"
+(umask 077; touch "$marker")
+print 'partial copy' > "$stage/part"
+mv "$stage" "$fixture/owned-partial"
+mkdir "$stage"; print keep > "$stage/keep.txt"
+if rollback_fixture >"$fixture/refused.log" 2>&1; then print -u2 'Unexpected rollback with replaced stage'; exit 1; fi
+[[ $(cat "$stage/keep.txt") == keep && -f "$marker" && "$(version "$target")/$(version "$previous")" == "$pair" ]]
+mv "$stage" "$fixture/preserved-replacement"
+mv "$fixture/owned-partial" "$stage"
+install_fixture "${target:h}" recover-partial
+[[ ! -e "$transaction" && "$(version "$target")/$(version "$previous")" == "$pair" ]]
+print 'OK: a bound staging marker recovers an interrupted copy and preserves a replacement'
+
 mkdir "$rollbackDir/transaction"
 mv "$previous" "$rollbackDir/transaction/BetterGestures.app"
 stat -f '%i' "$rollbackDir/transaction/BetterGestures.app" | tr -d '\n' > "$rollbackDir/transaction/previous-inode"
@@ -156,16 +237,18 @@ rollback_fixture >"$fixture/repair.log" 2>&1 || { cat "$fixture/repair.log"; exi
 print 'OK: a verified rollback recovers a damaged installation'
 
 releaseDir="$fixture/build-1"
+export MOCK_NOTARY_LOG="$fixture/notary-calls"
+touch "$MOCK_NOTARY_LOG"
 releaseVersion=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$releaseDir/BetterGestures.app/Contents/Info.plist")
 archive="$releaseDir/BetterGestures-$releaseVersion.zip"
-print 'archived version' > "$archive"
 if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 ./Support/release.sh >"$fixture/release.log" 2>&1; then
     print -u2 'expected notarization rejection'; exit 1
 fi
 grep -q 'notarization failed' "$fixture/release.log"
-[[ $(cat "$archive") == 'archived version' && $(version "$releaseDir/BetterGestures.app") == 1 ]]
-print 'OK: notarization rejection preserves both the existing app and archive'
+[[ ! -e "$archive" && $(version "$releaseDir/BetterGestures.app") == 1 ]]
+print 'OK: notarization rejection preserves the existing app and leaves no release archive'
 
+print 'archived version' > "$archive"
 if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/alias-collision.log" 2>&1; then
     print -u2 'replaced an unrelated file at the archive alias'; exit 1
 fi
@@ -185,8 +268,12 @@ fi
 [[ $(readlink "$archive") == "$missingTarget" ]]
 unlink "$archive"
 
-APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/accepted.log" 2>&1 ||
-    { cat "$fixture/accepted.log"; exit 1; }
+submitsBefore=$(wc -l < "$MOCK_NOTARY_LOG")
+APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/accepted.log" 2>&1 & firstRelease=$!
+APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/same-build.log" 2>&1 & sameRelease=$!
+wait "$firstRelease" || { cat "$fixture/accepted.log"; exit 1; }
+wait "$sameRelease" || { cat "$fixture/same-build.log"; exit 1; }
+(( $(wc -l < "$MOCK_NOTARY_LOG") == submitsBefore + 1 ))
 releasePair="$releaseDir/releases/$releaseVersion-build-3"
 [[ -L "$archive" && $(version "$releasePair/BetterGestures.app") == 3 && $(version "$releaseDir/BetterGestures.app") == 1 ]]
 ditto -x -k "$archive" "$fixture/unpacked"
@@ -195,9 +282,11 @@ archiveHash=$(shasum -a 256 "$archive")
 [[ $(<"$releasePair/archive.sha256") == ${archiveHash%% *} ]]
 cmp LICENSE "$fixture/unpacked/BetterGestures.app/Contents/Resources/LICENSE"
 unlink "$archive"
-APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/retry-release.log" 2>&1 ||
+APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted MOCK_REFUSE_SUBMIT=1 ./Support/release.sh >"$fixture/retry-release.log" 2>&1 ||
     { cat "$fixture/retry-release.log"; exit 1; }
 [[ -L "$archive" && $(shasum -a 256 "$archive") == "$archiveHash" ]]
+(( $(wc -l < "$MOCK_NOTARY_LOG") == submitsBefore + 1 ))
+print 'OK: identical concurrent releases submit once and a verified retry restores the alias without notarizing'
 # Reusing a build number for different code must not silently return an older signed release.
 cp /usr/bin/false "$FIXTURE_BIN/BetterGestures"
 if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/conflicting-release.log" 2>&1; then
@@ -253,11 +342,15 @@ fi
 rmdir "$releaseDir/releases/$releaseVersion-build-11"
 cp "$newPair/${archive:t}" "$fixture/known-archive"
 print -n 'damaged' >> "$newPair/${archive:t}"
+submitsBefore=$(wc -l < "$MOCK_NOTARY_LOG")
+/usr/libexec/PlistBuddy -c 'Set CFBundleVersion 7' Support/Info.plist
 if publishFixture "$project" >"$fixture/invalid-checksum.log" 2>&1; then
     print -u2 'a damaged newer archive passed recovery'; exit 1
 fi
 grep -q 'Archive checksum mismatch' "$fixture/invalid-checksum.log"
-[[ $(readlink "$archive") == "$expectedLink" ]]
+[[ $(readlink "$archive") == "$expectedLink" && ! -e "$releaseDir/releases/$releaseVersion-build-7" ]]
+(( $(wc -l < "$MOCK_NOTARY_LOG") == submitsBefore ))
+/usr/libexec/PlistBuddy -c 'Set CFBundleVersion 3' Support/Info.plist
 mv "$fixture/known-archive" "$newPair/${archive:t}"
 print 'OK: old and concurrent releases preserve the highest verified build and restore its link'
 

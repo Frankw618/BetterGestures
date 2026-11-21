@@ -91,6 +91,24 @@ struct ConfigStoreTests {
         }
     }
 
+    @Test func legacySwipeSettingsStayInactiveAndArePrunedOnTheNextEdit() throws {
+        try withStore { store in
+            let old = Data(#"{"gestures":{"threeFingerSwipeLeft":"cmd+w","threeFingerTap":"cmd+click","futureGesture":"cmd+t"},"tuning":{"swipeMinDistance":0,"swipeMaxOffAxisRatio":0.6,"swipeMinFingerAgreement":1.1,"futureThreshold":7}}"#.utf8)
+            try old.write(to: store.fileURL)
+            try store.reload()
+            let config = try #require(store.config)
+            #expect(config.resolve().bindings == [.threeFingerTap: .commandClick])
+            #expect(config.resolve().warnings == [.unknownGesture("futureGesture")])
+            #expect(try Data(contentsOf: store.fileURL) == old)
+
+            store.config?.tuning.holdDuration = 0.7
+            try store.save()
+            let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
+            #expect(saved["gestures"] as? [String: String] == ["threeFingerTap": "cmd+click", "futureGesture": "cmd+t"])
+            #expect(saved["tuning"] as? [String: Double] == ["holdDuration": 0.7, "futureThreshold": 7])
+        }
+    }
+
     @Test func conflictingTuningResetLeavesEntireExternalDocumentUntouched() throws {
         try withStore { store in
             try store.reload()
@@ -134,8 +152,7 @@ struct ConfigStoreTests {
         #expect(custom.tuning.holdDuration == 3)
         #expect(custom.tuning.doubleTapWindow == 30)
         #expect(custom.tuning.tapMaxMovement == 2)
-        for (field, value) in [("tapMaxDuration", "-1"), ("doubleTapWindow", "1e20"),
-                               ("swipeMinDistance", "0"), ("swipeMinFingerAgreement", "1.1")] {
+        for (field, value) in [("tapMaxDuration", "-1"), ("doubleTapWindow", "1e20")] {
             let bytes = Data("{\"gestures\":{},\"tuning\":{\"\(field)\":\(value)}}".utf8)
             #expect(throws: DecodingError.self) { try JSONDecoder().decode(GestureConfig.self, from: bytes) }
         }

@@ -1,12 +1,19 @@
 import Foundation
 
-/// Recognizes a palm that was already resting alone in a bottom corner when distant fingers landed.
+/// Separates a stationary, isolated contact at the sides or bottom of the built-in trackpad.
 public struct CornerPalmFilter: Sendable {
     private struct Candidate: Sendable {
         let id: Int
         var restingX: Double
         var restingY: Double
         var restingSince: Double
+
+        init(_ point: TouchPoint, at time: Double) {
+            id = point.id
+            restingX = point.x
+            restingY = point.y
+            restingSince = time
+        }
 
         mutating func update(_ contact: TouchPoint, at time: Double) {
             if hypot(contact.x - restingX, contact.y - restingY) > 0.02 {
@@ -18,58 +25,146 @@ public struct CornerPalmFilter: Sendable {
     }
 
     private enum Session: Sendable {
-        case candidate(Candidate), ordinary, ignored(Int)
+        case ordinary, interrupted
+        case solitary(Candidate, previouslyOverlapping: Bool)
+        case awaitingGroup(Candidate, firstFinger: Int)
+        case overlapping(Candidate, establishedFingers: Set<Int>)
+        case ignored(Int)
     }
 
     public enum Transition: Sendable, Equatable {
-        case none, confirmedSolitaryPalm(Int), previousContactsLifted
+        case none, confirmedSolitaryPalm(Int), confirmedPreexistingPalm(palm: Int, firstFinger: Int)
+        case confirmedOverlappingPalm(Int), previousContactsLifted
     }
 
     private struct DeviceState: Sendable {
         var session: Session = .ordinary
         var previous: [TouchPoint] = []
+        var previousIDs: Set<Int> = []
         var previousTime = 0.0
         var previousFrameID = 0
+        var groupSince = 0.0
 
         mutating func process(_ frame: TouchFrame) -> (frame: TouchFrame, transition: Transition) {
             let pressed = frame.pressedTouches
+            let now = frame.timestamp
+            if frame.breaksClock(after: previousTime) || (!previous.isEmpty && frame.restartsSequence(after: previousFrameID)) {
+                session = .interrupted
+            } else if !previous.isEmpty, frame.skipsFrames(after: previousFrameID) {
+                // A reused ID after an unobserved lift is not evidence of the same palm.
+                // Pending edge interpretations can be just as ambiguous as a confirmed palm.
+                if case .ordinary = session {
+                    previous = []
+                    previousIDs = []
+                    groupSince = now
+                } else {
+                    session = .interrupted
+                }
+            }
             defer {
+                if frame.pressedIDs != previousIDs { groupSince = now }
                 previous = pressed
-                previousTime = frame.timestamp
+                previousIDs = frame.pressedIDs
+                previousTime = now
                 previousFrameID = frame.frameID
             }
+
             switch session {
+            case .interrupted:
+                return (frame.suspendingPalmRecognition(), .none)
             case .ignored(let id):
+                // Keep the identity until lift. Moving an ignored contact must not create a new tap.
                 if pressed.contains(where: { $0.id == id }) { return (frame.ignoringPalm(id), .none) }
                 if let newID = replacement(for: id, in: frame) {
                     session = .ignored(newID)
                     return (frame.ignoringPalm(newID), .none)
                 }
-            case .candidate(var candidate):
-                if let corner = pressed.first(where: { $0.id == candidate.id }), CornerPalmFilter.isBottomCorner(corner) {
-                    candidate.update(corner, at: frame.timestamp)
+            case .solitary(var candidate, let previouslyOverlapping):
+                if let edge = pressed.first(where: { $0.id == candidate.id }), CornerPalmFilter.isEdge(edge) {
+                    candidate.update(edge, at: now)
                     if pressed.count == 1 {
-                        session = .candidate(candidate)
+                        session = .solitary(candidate, previouslyOverlapping: previouslyOverlapping)
                         return (frame, .none)
                     }
-                    if frame.timestamp - candidate.restingSince >= 0.1,
-                       CornerPalmFilter.isolatedCorner(in: pressed)?.id == corner.id {
-                        session = .ignored(corner.id)
-                        return (frame.ignoringPalm(corner.id), .confirmedSolitaryPalm(corner.id))
+                    if now - candidate.restingSince >= 0.1 {
+                        if CornerPalmFilter.isolatedEdgeContact(in: pressed)?.id == edge.id {
+                            session = .ignored(edge.id)
+                            let transition: Transition = previouslyOverlapping
+                                ? .confirmedOverlappingPalm(edge.id) : .confirmedSolitaryPalm(edge.id)
+                            return (frame.ignoringPalm(edge.id), transition)
+                        }
+                        // One remote fingertip is weak evidence for a side/bottom contact. Keep
+                        // the earlier rest evidence but pass both through until a group forms.
+                        if pressed.count == 2, let other = pressed.first(where: { $0.id != edge.id }),
+                           CornerPalmFilter.isInward(other, from: edge) {
+                            session = previouslyOverlapping ? .solitary(candidate, previouslyOverlapping: true)
+                                : .awaitingGroup(candidate, firstFinger: other.id)
+                            return (frame, .none)
+                        }
                     }
+                }
+            case .awaitingGroup(let candidate, let firstID):
+                // This narrower correction can preserve a staggered real tap. Keep it available
+                // only while the first real finger never lifts, and the original edge stays put.
+                if let edge = pressed.first(where: { $0.id == candidate.id }),
+                   CornerPalmFilter.isSameEdgePosition(edge, x: candidate.restingX, y: candidate.restingY) {
+                    if pressed.count == 1 {
+                        session = .solitary(Candidate(edge, at: now), previouslyOverlapping: true)
+                        return (frame, .none)
+                    }
+                    if let first = pressed.first(where: { $0.id == firstID }), CornerPalmFilter.isInward(first, from: edge) {
+                        if pressed.count == 2 { return (frame, .none) }
+                        if CornerPalmFilter.isolatedEdgeContact(in: pressed)?.id == edge.id {
+                            session = .ignored(edge.id)
+                            return (frame.ignoringPalm(edge.id), .confirmedPreexistingPalm(palm: edge.id, firstFinger: firstID))
+                        }
+                    }
+                }
+            case .overlapping(var candidate, let establishedFingers):
+                if pressed.count == 1, let edge = pressed.first,
+                   edge.id == candidate.id, CornerPalmFilter.isEdge(edge) {
+                    session = .solitary(Candidate(edge, at: now), previouslyOverlapping: true)
+                    return (frame, .none)
+                }
+                if let edge = CornerPalmFilter.isolatedEdgeContact(in: pressed), edge.id == candidate.id {
+                    candidate.update(edge, at: now)
+                    // A simultaneous, still chord has no temporal evidence of a palm. Require an
+                    // independent articulation among the other fingers, or a palm that landed later
+                    // than an established three-finger group and then stayed still.
+                    let retained = pressed.count { $0.id != edge.id && wasPressed($0) }
+                    let addedFingertip = retained >= 2 && retained == previous.count - 1 && pressed.count > previous.count
+                    let groupRemains = !establishedFingers.isEmpty &&
+                        establishedFingers.isSubset(of: frame.pressedIDs)
+                    if now - candidate.restingSince >= 0.1, (addedFingertip || groupRemains),
+                       CornerPalmFilter.otherFingersAreGrouped(in: pressed, excluding: edge.id) {
+                        session = .ignored(edge.id)
+                        return (frame.ignoringPalm(edge.id), .confirmedOverlappingPalm(edge.id))
+                    }
+                    session = .overlapping(candidate, establishedFingers: groupRemains ? establishedFingers : [])
+                    return (frame, .none)
                 }
             case .ordinary:
                 break
             }
 
             session = .ordinary
-            guard pressed.count == 1, let corner = pressed.first, CornerPalmFilter.isBottomCorner(corner),
-                  !previous.contains(where: { $0.id == corner.id || CornerPalmFilter.isSameCornerPosition($0, corner) })
-            else { return (frame, .none) }
-            session = .candidate(Candidate(id: corner.id, restingX: corner.x, restingY: corner.y,
-                                           restingSince: frame.timestamp))
-            // Only a new solitary corner with no surviving or colocated predecessor splits sessions.
-            return (frame, previous.isEmpty ? .none : .previousContactsLifted)
+            if pressed.count == 1, let edge = pressed.first, CornerPalmFilter.isEdge(edge),
+               !previous.contains(where: { $0.id == edge.id || CornerPalmFilter.isSameEdgePosition($0, edge) }) {
+                session = .solitary(Candidate(edge, at: now), previouslyOverlapping: false)
+                // Only a new solitary edge with no surviving or colocated predecessor splits sessions.
+                return (frame, previous.isEmpty ? .none : .previousContactsLifted)
+            }
+            if pressed.count >= 2, let edge = CornerPalmFilter.isolatedEdgeContact(in: pressed) {
+                let joinsEstablishedGroup = !wasPressed(edge) && previous.count >= 3 && now - groupSince >= 0.1 &&
+                    pressed.count == previous.count + 1 && pressed.allSatisfy { $0.id == edge.id || wasPressed($0) }
+                session = .overlapping(Candidate(edge, at: now),
+                                       establishedFingers: joinsEstablishedGroup ? previousIDs : [])
+            }
+            return (frame, .none)
+        }
+
+        private func wasPressed(_ point: TouchPoint) -> Bool {
+            previousIDs.contains(point.id)
         }
 
         private func replacement(for id: Int, in frame: TouchFrame) -> Int? {
@@ -77,8 +172,8 @@ public struct CornerPalmFilter: Sendable {
             guard CornerPalmFilter.isAdjacent(frame, toID: previousFrameID, time: previousTime),
                   let old = previous.first(where: { $0.id == id }) else { return nil }
             var replacement: Int?
-            for point in frame.pressedTouches where CornerPalmFilter.isSameCornerPosition(old, point) {
-                guard !previous.contains(where: { $0.id == point.id }) else { continue }
+            for point in frame.pressedTouches where CornerPalmFilter.isSameEdgePosition(old, point) {
+                guard !wasPressed(point) else { continue }
                 guard replacement == nil else { return nil }
                 replacement = point.id
             }
@@ -109,31 +204,56 @@ public struct CornerPalmFilter: Sendable {
         y <= 0.12 && (x <= 0.08 || x >= 0.92)
     }
 
-    private static func isBottomCorner(_ point: TouchPoint) -> Bool {
-        isBottomCorner(x: point.x, y: point.y)
+    private static func isEdge(x: Double, y: Double) -> Bool {
+        isBottomCorner(x: x, y: y) || x <= 0.06 || x >= 0.94 || y <= 0.06
     }
 
-    private static func isDistant(_ point: TouchPoint, from corner: TouchPoint) -> Bool {
-        abs(point.x - corner.x) >= 0.30 && abs(point.y - corner.y) >= 0.30
+    private static func isEdge(_ point: TouchPoint) -> Bool { isEdge(x: point.x, y: point.y) }
+
+    private static func isInward(_ point: TouchPoint, from edge: TouchPoint) -> Bool {
+        let dx = abs(point.x - edge.x), dy = point.y - edge.y
+        return edge.y <= 0.06 && dy >= 0.30 || (edge.x <= 0.06 || edge.x >= 0.94) && dx >= 0.30
     }
 
-    /// Two points in the bottom strip cannot be far apart vertically, so at most one corner qualifies.
-    static func isolatedCorner(in points: [TouchPoint]) -> TouchPoint? {
-        guard let corner = points.first(where: isBottomCorner),
-              points.allSatisfy({ $0.id == corner.id || isDistant($0, from: corner) }) else { return nil }
-        return corner
+    static func isolatedEdgeContact(in points: [TouchPoint]) -> TouchPoint? {
+        var isolated: TouchPoint?
+        for point in points where isEdge(point) {
+            let diagonalCorner = isBottomCorner(x: point.x, y: point.y) && points.allSatisfy {
+                $0.id == point.id || (abs($0.x - point.x) >= 0.30 && $0.y - point.y >= 0.30)
+            }
+            let inwardGroup = points.count >= 3 &&
+                points.allSatisfy { $0.id == point.id || isInward($0, from: point) } &&
+                otherFingersAreGrouped(in: points, excluding: point.id)
+            guard diagonalCorner || inwardGroup else { continue }
+            guard isolated == nil else { return nil }
+            isolated = point
+        }
+        return isolated
+    }
+
+    /// Mid-gesture reinterpretation needs a compact group opposite the edge contact.
+    private static func otherFingersAreGrouped(in points: [TouchPoint], excluding edgeID: Int) -> Bool {
+        guard let first = points.first(where: { $0.id != edgeID }) else { return false }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points where point.id != edgeID {
+            minX = min(minX, point.x)
+            maxX = max(maxX, point.x)
+            minY = min(minY, point.y)
+            maxY = max(maxY, point.y)
+        }
+        return maxX - minX <= 0.45 && maxY - minY <= 0.45
     }
 
     static func remainsIsolated(_ initial: TouchPoint, in points: [TouchPoint]) -> Bool {
-        guard let corner = isolatedCorner(in: points), corner.id == initial.id else { return false }
-        return isSameCornerPosition(initial, corner)
+        guard let edge = isolatedEdgeContact(in: points), edge.id == initial.id else { return false }
+        return isSameEdgePosition(initial, edge)
     }
 
-    static func isSameCornerPosition(_ point: TouchPoint, x: Double, y: Double) -> Bool {
-        isBottomCorner(point) && isBottomCorner(x: x, y: y) && hypot(point.x - x, point.y - y) <= 0.02
+    static func isSameEdgePosition(_ point: TouchPoint, x: Double, y: Double) -> Bool {
+        isEdge(point) && isEdge(x: x, y: y) && hypot(point.x - x, point.y - y) <= 0.02
     }
 
-    private static func isSameCornerPosition(_ lhs: TouchPoint, _ rhs: TouchPoint) -> Bool {
-        isSameCornerPosition(lhs, x: rhs.x, y: rhs.y)
+    private static func isSameEdgePosition(_ lhs: TouchPoint, _ rhs: TouchPoint) -> Bool {
+        isSameEdgePosition(lhs, x: rhs.x, y: rhs.y)
     }
 }

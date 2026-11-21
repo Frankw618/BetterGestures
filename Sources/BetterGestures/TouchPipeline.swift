@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 import GestureCore
-import os
 
 /// Recognition and mode changes are ordered together; capturing a target, posting input and
 /// notifying observers all happen outside that lock.
@@ -9,8 +8,7 @@ final class TouchPipeline: @unchecked Sendable {
     struct Settings: Sendable {
         var enabled = false
         var debug = false
-        /// while the settings window is in front: gestures are recognized and reported but no shortcut
-        /// is sent, and unmapped double taps are awaited too so they show up while trying them.
+        /// The key Settings window previews the same mapped gestures without posting their actions.
         var previewing = false
         var bindings: [Gesture: GestureAction] = [:]
         var excludedBundleIDs: Set<String> = []
@@ -18,6 +16,7 @@ final class TouchPipeline: @unchecked Sendable {
         var frontmostPID: pid_t?
         var accessibilityTrusted = true
         var frontmostExcluded = false
+        var optimizeThreeFingerDrag = false
     }
 
     struct Event: Sendable, Identifiable, Equatable {
@@ -33,44 +32,33 @@ final class TouchPipeline: @unchecked Sendable {
     }
 
     struct LiveSnapshot: Sendable {
-        let frames: [UInt64: TouchFrame]
-        let heldButtons: [UInt64: Set<CGMouseButton>]
+        var frames: [UInt64: TouchFrame] = [:]
+        var heldButtons: [UInt64: Set<CGMouseButton>] = [:]
+        var tipTapOnlyPalmIDs: [UInt64: Int] = [:]
     }
 
     typealias CaptureAction = @Sendable (GestureAction, ActionContext, DispatchTime) -> ShortcutSender.Prepared
     typealias Work = @Sendable () -> Void
 
-    /// The queue position is reserved before releasing the recognizer lock. Captures may finish
-    /// out of order on different devices. Only dispatch waits for its own capture or deadline.
-    private final class ActionSlot: Sendable {
-        let ready = DispatchGroup()
-        struct State {
-            var started: DispatchTime?
-            var finished: DispatchTime?
-            var execute: ShortcutSender.Prepared?
-        }
-        let state = OSAllocatedUnfairLock(initialState: State())
-        init() { ready.enter() }
-    }
-
     private struct HeldButtons {
         var tokens: [CGMouseButton: UInt64] = [:]
+        var awaitingReleaseConfirmation: UInt64?
         var lastProbe = -Double.infinity
     }
 
     private var heldButtons: [UInt64: HeldButtons] = [:]
+    private var dragTracker = NativeDragReleaseTracker()
+    private var resumeTracker = NativeDragResumeTracker()
+    private var dragSurfaces: [UInt64: CGSize] = [:]
+    private var dragReleaseHandler: (@Sendable (TrackpadPress) -> Void)?
+    private let uptime: @Sendable () -> TimeInterval
     private let hardwareButtonDown: @Sendable (CGMouseButton) -> Bool
-    private let captureAction: CaptureAction
-    private let actionLifetime: DispatchTimeInterval
-    private let actionQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.shortcuts", qos: .userInteractive)
-    private let eventQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.events", qos: .userInitiated)
     private var nextID: UInt64 = 0
     func latestEventID() -> UInt64 { lock.withLock { nextID } }
-    private static let log = Logger(subsystem: DebugLogger.subsystem, category: "gesture")
-    private let eventHandler = OSAllocatedUnfairLock<(@Sendable (Event) -> Void)?>(initialState: nil)
     private let timerQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.flush")
 
     private let lock = NSLock()
+    private var liveDisplay: LiveFrameDelivery?
     // Mode changes, frames and scheduled tap delivery share one ordering.
     private var frames: [UInt64: TouchFrame] = [:]
     private var settings = Settings()
@@ -79,56 +67,80 @@ final class TouchPipeline: @unchecked Sendable {
     // During that interval an event from the old lookup cannot claim a new device.
     private var deviceGeneration: UInt64 = 0
     var clickDeviceGeneration: UInt64 { lock.withLock { deviceGeneration } }
-    // Workers can check a queued action without acquiring the recognizer lock.
-    private struct ActionState {
-        var modeGeneration: UInt64 = 0
-        var foregroundGeneration: UInt64 = 0
-        var frontmostPID: pid_t?
-    }
-    private let actionState = OSAllocatedUnfairLock(initialState: ActionState())
-    private let logger = DebugLogger()
+    private let logger: DebugLogger
+    private let dispatcher: GestureActionDispatcher
     private var palmFilter = CornerPalmFilter()
-    private var recognizer = GestureRecognizer()
+    private var recognizer = GestureRecognizer(enabledGestures: [])
+    private var tracksDoubleTaps = false
     private var awaitingLift: Set<UInt64> = []
+    // Switching the key Settings window cancels shortcuts, but an already-started
+    // native drag can cross that focus change, including on its very first mouse down.
+    private var previewDragDevices: Set<UInt64> = []
     /// device clock → `systemUptime` offset; devices timestamp frames with their own clocks.
     private var clockOffsets: [UInt64: Double] = [:]
     private var scheduledDeadlines: [UInt64: Double] = [:]
 
     init(actionLifetime: DispatchTimeInterval = .milliseconds(500),
          captureAction: @escaping CaptureAction = ShortcutSender.capture,
-         hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
+         hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) },
+         uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.hardwareButtonDown = hardwareButtonDown
-        self.actionLifetime = actionLifetime
-        self.captureAction = captureAction
+        self.uptime = uptime
+        let logger = DebugLogger()
+        self.logger = logger
+        dispatcher = GestureActionDispatcher(lifetime: actionLifetime, captureAction: captureAction, logger: logger)
     }
 
     func apply(_ newValue: Settings) {
         lock.lock()
-        defer { lock.unlock() }
-        let modeChanged = settings.previewing != newValue.previewing || settings.enabled != newValue.enabled
-        let policyChanged = modeChanged || settings.bindings != newValue.bindings ||
+        var finishRedrag: Work?
+        defer { lock.unlock(); finishRedrag?() }
+        let previewChanged = settings.previewing != newValue.previewing
+        let settingsBindingsChanged = settings.bindings != newValue.bindings
+        let inputPolicyChanged = settings.enabled != newValue.enabled || settingsBindingsChanged ||
+            settings.frontmostExcluded != newValue.frontmostExcluded ||
             settings.excludedBundleIDs != newValue.excludedBundleIDs ||
             settings.accessibilityTrusted != newValue.accessibilityTrusted
+        let keepNativeDrag = canOptimizeDrag && newValue.optimizeThreeFingerDrag && !inputPolicyChanged
         updateForegroundLocked(newValue.frontmostPID)
-        if policyChanged {
-            heldButtons.removeAll()
-            invalidateActions()
-            recognizer.reset()
+        if inputPolicyChanged || settings.optimizeThreeFingerDrag != newValue.optimizeThreeFingerDrag {
+            dragTracker = NativeDragReleaseTracker()
+            finishRedrag = resetRedragLocked()
+            previewDragDevices.removeAll()
+        }
+        if inputPolicyChanged || previewChanged {
+            if !keepNativeDrag { heldButtons.removeAll() }
+            dispatcher.invalidateActions()
             scheduledDeadlines.removeAll()
             // Frames from a still-held contact must not start a fresh gesture in the new mode.
-            awaitingLift = Set(frames.compactMap { device, frame in frame.pressedTouches.isEmpty ? nil : device })
+            let touching = Set(frames.compactMap { device, frame in frame.pressedTouches.isEmpty ? nil : device })
+            if keepNativeDrag {
+                previewDragDevices.formIntersection(touching)
+                previewDragDevices.formUnion(touching.subtracting(awaitingLift).filter { frames[$0]?.builtIn == true })
+            }
+            awaitingLift = touching
+            recognizer.reset(preservingContactsOn: previewDragDevices)
         }
-        let windowChanged = settings.tuning.doubleTapWindow != newValue.tuning.doubleTapWindow
         settings = newValue
-        recognizer.tuning = newValue.tuning
-        // Outside preview, only mapped double taps should delay a single tap.
-        let doubles = Set(Gesture.doubleTaps)
-        recognizer.awaitedDoubleTaps = newValue.previewing ? doubles : doubles.intersection(newValue.bindings.keys)
-        if windowChanged { scheduleFlushes() }
+        if settingsBindingsChanged {
+            recognizer.enabledGestures = Set(newValue.bindings.keys)
+            tracksDoubleTaps = !recognizer.enabledGestures.isDisjoint(with: Gesture.doubleTaps)
+        }
+        applyTuningLocked(newValue.tuning)
+        if inputPolicyChanged || previewChanged { reloadLiveLocked() }
     }
 
-    private func invalidateActions() {
-        actionState.withLock { $0.modeGeneration &+= 1 }
+    func updateTuning(_ tuning: RecognizerTuning) {
+        lock.withLock {
+            settings.tuning = tuning
+            applyTuningLocked(tuning)
+        }
+    }
+
+    private func applyTuningLocked(_ tuning: RecognizerTuning) {
+        let windowChanged = recognizer.tuning.doubleTapWindow != tuning.doubleTapWindow
+        recognizer.tuning = tuning
+        if windowChanged { scheduleFlushes() }
     }
 
     /// Keep resting anchors for focused TipTaps. A lifted tap still waiting for its
@@ -138,29 +150,142 @@ final class TouchPipeline: @unchecked Sendable {
     }
 
     private func updateForegroundLocked(_ pid: pid_t?) {
-        let changed = actionState.withLock { state in
-            guard state.frontmostPID != pid else { return false }
-            state.frontmostPID = pid
-            state.foregroundGeneration &+= 1
-            return true
-        }
-        if changed {
+        if dispatcher.updateForeground(pid) {
             recognizer.discardPendingTaps()
             scheduledDeadlines.removeAll()
         }
     }
 
-    /// gesture decisions go to this closure (on the touch side's thread).
+    /// Decisions and later delivery outcomes are published in order.
     func setEventHandler(_ handler: @escaping @Sendable (Event) -> Void) {
-        eventHandler.withLock { $0 = handler }
+        dispatcher.setEventHandler(handler)
+    }
+
+    func setDragReleaseHandler(_ handler: @escaping @Sendable (TrackpadPress) -> Void) {
+        lock.withLock { dragReleaseHandler = handler }
+    }
+
+    func setDragSurfaces(_ surfaces: [UInt64: CGSize]) {
+        lock.withLock { dragSurfaces = surfaces }
+    }
+
+    /// A forwarded, nonzero movement still belongs to the drag that already ended.
+    /// Only the event tap can issue this request and deliver the next logical press.
+    func claimRedrag(_ released: TrackpadPress, _ next: TrackpadPress) -> Bool {
+        lock.withLock {
+            guard canOptimizeDrag, !drainingDevices, next.generation == deviceGeneration,
+                  !awaitingLift.contains(next.device), heldButtons[next.device]?.tokens.isEmpty != false,
+                  resumeTracker.claim(released: released, next: next, at: uptime()) else { return false }
+            heldButtons[next.device, default: HeldButtons()].tokens[.left] = next.id
+            recognizer.physicalDrag(deviceID: next.device)
+            refreshLiveLocked(on: next.device)
+            return true
+        }
+    }
+
+    func redragStillActive(_ press: TrackpadPress) -> Bool {
+        lock.withLock {
+            canOptimizeDrag && !drainingDevices && resumeTracker.stillActive(press, at: uptime())
+        }
+    }
+
+    private func resetRedragLocked() -> Work? {
+        guard let active = resumeTracker.cancel(), let dragReleaseHandler else { return nil }
+        return { dragReleaseHandler(active) }
+    }
+
+    private var canOptimizeDrag: Bool {
+        settings.optimizeThreeFingerDrag && settings.enabled && settings.accessibilityTrusted && !settings.frontmostExcluded
+    }
+
+    /// The event tap owns the native mouse press. Check the touch stream again at the
+    /// point where it posts the release, as either the fingers or the setting may have changed.
+    func commitDragRelease(_ press: TrackpadPress, post: () -> Bool) -> Bool {
+        lock.withLock {
+            guard !drainingDevices, press.generation == deviceGeneration, canOptimizeDrag,
+                  heldButtons[press.device]?.tokens[.left] == press.id,
+                  dragTracker.canRelease(press, at: uptime()) else { return false }
+            dragTracker.invalidatePress()
+            guard post() else { return false }
+            heldButtons[press.device]?.awaitingReleaseConfirmation = press.id
+            return true
+        }
+    }
+
+    func confirmDragRelease(_ press: TrackpadPress) {
+        lock.withLock {
+            guard press.generation == deviceGeneration, heldButtons[press.device]?.tokens[.left] == press.id else { return }
+            if canOptimizeDrag { resumeTracker.confirmRelease(press) }
+            clearHeldButton(press)
+            // A fresh tap can use the same anchors without restarting their resting clock.
+            if previewDragDevices.remove(press.device) != nil, awaitingLift.contains(press.device),
+               let frame = frames[press.device], frame.pressedTouches.count <= 2 {
+                awaitingLift.remove(press.device)
+            }
+        }
+    }
+
+    private func clearHeldButton(_ press: TrackpadPress) {
+        guard heldButtons[press.device]?.tokens[press.button] == press.id else { return }
+        heldButtons[press.device]?.tokens[press.button] = nil
+        if press.button == .left { heldButtons[press.device]?.awaitingReleaseConfirmation = nil }
+        if heldButtons[press.device]?.tokens.isEmpty == true { heldButtons[press.device] = nil }
+        refreshLiveLocked(on: press.device)
     }
 
     /// A matching button-up can arrive after the last touch frame.
     func liveSnapshot() -> LiveSnapshot {
-        lock.withLock {
-            let previewFrames = frames.mapValues { recognizer.tipTapFrame(for: $0) }
-            return LiveSnapshot(frames: previewFrames, heldButtons: heldButtons.mapValues { Set($0.tokens.keys) })
+        lock.withLock { makeLiveSnapshotLocked() }
+    }
+
+    private func makeLiveSnapshotLocked() -> LiveSnapshot {
+        let previewFrames = frames.mapValues { recognizer.tipTapFrame(for: $0) }
+        var tipTapOnlyPalmIDs: [UInt64: Int] = [:]
+        for (device, preview) in previewFrames where frames[device]?.ignoredPalmID == nil {
+            tipTapOnlyPalmIDs[device] = preview.ignoredPalmID
         }
+        return LiveSnapshot(frames: previewFrames, heldButtons: heldButtons.mapValues { Set($0.tokens.keys) },
+                            tipTapOnlyPalmIDs: tipTapOnlyPalmIDs)
+    }
+
+    @MainActor
+    func observeLive(_ receive: @escaping LiveFrameDelivery.Receiver) -> (UUID, LiveSnapshot) {
+        lock.withLock {
+            let initial = makeLiveSnapshotLocked()
+            let display = LiveFrameDelivery(initial: initial, receive: receive) { [weak self] token in
+                self?.deliverLive(token)
+            }
+            liveDisplay = display
+            return (display.id, initial)
+        }
+    }
+
+    @MainActor
+    func stopObservingLive(_ token: UUID) {
+        lock.withLock {
+            if liveDisplay?.id == token { liveDisplay = nil }
+        }
+    }
+
+    @MainActor
+    private func deliverLive(_ token: UUID) {
+        let delivery = lock.withLock {
+            liveDisplay?.id == token ? liveDisplay?.take() : nil
+        }
+        if let (snapshot, receive) = delivery { receive(snapshot) }
+    }
+
+    private func refreshLiveLocked(on device: UInt64) {
+        guard let liveDisplay else { return }
+        let raw = frames[device]
+        let visible = raw.map { recognizer.tipTapFrame(for: $0) }
+        liveDisplay.update(device: device, frame: visible, tipTapOnlyPalm: raw?.ignoredPalmID == nil ? visible?.ignoredPalmID : nil,
+                           buttons: heldButtons[device].map { Set($0.tokens.keys) })
+    }
+
+    private func reloadLiveLocked() {
+        guard let liveDisplay else { return }
+        liveDisplay.replace(with: makeLiveSnapshotLocked())
     }
 
     func latestFrames() -> [UInt64: TouchFrame] {
@@ -176,7 +301,10 @@ final class TouchPipeline: @unchecked Sendable {
     func prepare(_ rawFrame: TouchFrame) -> Work? {
         let started = DispatchTime.now()
         lock.lock()
-        defer { lock.unlock() }
+        defer {
+            refreshLiveLocked(on: rawFrame.deviceID)
+            lock.unlock()
+        }
         guard !drainingDevices else { return nil }
         let buttonHeld = physicalButtonHeld(in: rawFrame)
         let (frame, transition) = palmFilter.process(rawFrame)
@@ -184,18 +312,42 @@ final class TouchPipeline: @unchecked Sendable {
         let pressed = frame.pressedTouches.count
 
         if settings.debug { logger.enqueue(rawFrame) }
-        if case .confirmedSolitaryPalm(let palm) = transition {
+        switch transition {
+        case .confirmedSolitaryPalm(let palm):
             recognizer.discardSolitaryPalm(palm, on: frame.deviceID)
+            awaitingLift.remove(frame.deviceID)
+        case .previousContactsLifted:
+            awaitingLift.remove(frame.deviceID)
+        case .confirmedPreexistingPalm(let palm, let firstFinger):
+            if !awaitingLift.contains(frame.deviceID) {
+                recognizer.confirmPreexistingPalm(palm, firstFinger: firstFinger, on: frame.deviceID)
+            }
+        case .confirmedOverlappingPalm(let palm):
+            if !awaitingLift.contains(frame.deviceID) {
+                recognizer.discardOverlappingPalm(palm, on: frame.deviceID)
+            }
+        case .none: break
         }
-        if transition != .none { awaitingLift.remove(frame.deviceID) }
-        if awaitingLift.contains(frame.deviceID) {
-            if pressed == 0 { awaitingLift.remove(frame.deviceID) }
+        let waiting = awaitingLift.contains(frame.deviceID)
+        let trackDrag = canOptimizeDrag && rawFrame.builtIn && (!waiting || previewDragDevices.contains(frame.deviceID))
+        var release: TrackpadPress?
+        if trackDrag {
+            let now = uptime()
+            let size = dragSurfaces[frame.deviceID] ?? .zero
+            let finishRedrag = resumeTracker.observe(frame, widthMM: size.width, heightMM: size.height, at: now)
+            release = finishRedrag ?? dragTracker.observe(frame, at: now)
+        }
+        if waiting {
+            if trackDrag { _ = recognizer.process(frame, physicalButtonHeld: true) }
+            if pressed == 0 {
+                awaitingLift.remove(frame.deviceID)
+                previewDragDevices.remove(frame.deviceID)
+            }
+            if let release, let dragReleaseHandler { return { dragReleaseHandler(release) } }
             return nil
         }
-        // Changing preview or bindings clears pending taps before the last awaited double
-        // can disappear. A configuration with no doubles never needs a device clock offset.
-        let tracksDoubleTaps = !recognizer.awaitedDoubleTaps.isEmpty
-        if tracksDoubleTaps {
+        // A configuration with no double taps never needs a device clock offset.
+        if tracksDoubleTaps, frame.timestamp.isFinite {
             clockOffsets[frame.deviceID] = ProcessInfo.processInfo.systemUptime - frame.timestamp
         }
         var results: [RecognitionEvent]
@@ -209,6 +361,9 @@ final class TouchPipeline: @unchecked Sendable {
         }
         let work = prepare(results, started: started)
         if tracksDoubleTaps { scheduleFlushes() }
+        if let release, let dragReleaseHandler {
+            return { dragReleaseHandler(release); work?() }
+        }
         return work
     }
 
@@ -229,7 +384,13 @@ final class TouchPipeline: @unchecked Sendable {
         }
         if shouldProbe {
             held.lastProbe = frame.timestamp
-            held.tokens = held.tokens.filter { hardwareButtonDown($0.key) }
+            // Our HID post can clear the global button before the tagged release reaches the
+            // session event tap. Keep the two anchors paused until delivery or a full lift.
+            held.tokens = held.tokens.filter { button, id in
+                if button == .left, id == resumeTracker.activePress?.id { return true }
+                if button == .left, id == held.awaitingReleaseConfirmation, !frame.pressedTouches.isEmpty { return true }
+                return hardwareButtonDown(button)
+            }
             heldButtons[device] = held.tokens.isEmpty ? nil : held
         }
         return !held.tokens.isEmpty
@@ -241,24 +402,37 @@ final class TouchPipeline: @unchecked Sendable {
             guard !drainingDevices, press.generation == deviceGeneration else { return (nil, false) }
             let device = press.device
             if phase == .up {
-                if heldButtons[device]?.tokens[press.button] == press.id {
-                    heldButtons[device]?.tokens[press.button] = nil
-                    if heldButtons[device]?.tokens.isEmpty == true { heldButtons[device] = nil }
-                }
+                let orphan = resumeTracker.end(press)
+                if canOptimizeDrag { _ = dragTracker.observe(press, phase: phase, at: uptime()) }
+                clearHeldButton(press)
+                if let orphan, let dragReleaseHandler { return ({ dragReleaseHandler(orphan) }, false) }
                 return (nil, false)
             }
-            guard settings.enabled, settings.accessibilityTrusted, !awaitingLift.contains(device) else { return (nil, false) }
+            guard settings.enabled, settings.accessibilityTrusted else { return (nil, false) }
+            let waiting = awaitingLift.contains(device)
+            let trackDrag = canOptimizeDrag && frames[device]?.builtIn == true
+            if waiting && !(trackDrag && previewDragDevices.contains(device) && press.button == .left) { return (nil, false) }
+            if trackDrag {
+                if let release = dragTracker.observe(press, phase: phase, at: uptime()),
+                   let dragReleaseHandler {
+                    return ({ dragReleaseHandler(release) }, false)
+                }
+            }
             if phase == .drag, heldButtons[device]?.tokens[press.button] == press.id { return (nil, false) }
+            if press.button == .left { heldButtons[device]?.awaitingReleaseConfirmation = nil }
             heldButtons[device, default: HeldButtons()].tokens[press.button] = press.id
             heldButtons[device]?.lastProbe = frames[device]?.timestamp ?? -.infinity
+            defer { refreshLiveLocked(on: device) }
+            if waiting { return (nil, false) }
             if phase == .drag {
                 recognizer.physicalDrag(deviceID: device)
                 return (nil, false)
             }
             let results = recognizer.click(deviceID: device)
             let work = prepare(results, started: started)
-            guard case .recognized(let gesture)? = results.last else { return (work, false) }
-            return (work, settings.previewing || settings.bindings[gesture] != nil)
+            guard case .recognized(let gesture)? = results.last, case .click = gesture.kind else { return (work, false) }
+            if canOptimizeDrag, press.button == .left, frames[device]?.builtIn == true { dragTracker.invalidatePress() }
+            return (work, true)
         }
         work?()
         return swallow
@@ -267,30 +441,40 @@ final class TouchPipeline: @unchecked Sendable {
     /// Revoke old work before the bridge waits for outstanding window captures. A late callback
     /// from this group of devices must not start a new gesture while the bridge is draining.
     func beginDeviceDrain() {
-        lock.withLock {
+        let finishRedrag = lock.withLock {
             drainingDevices = true
+            dragTracker = NativeDragReleaseTracker()
             heldButtons.removeAll()
-            invalidateActions()
+            dispatcher.invalidateActions()
             scheduledDeadlines.removeAll()
             frames.removeAll()
+            reloadLiveLocked()
+            return resetRedragLocked()
         }
+        finishRedrag?()
     }
 
     /// when listening stops or devices are rescanned: fingers left "down" on a device that stopped
     /// sending frames shouldn't affect the next physical click.
     func reset() {
         lock.lock()
-        defer { lock.unlock() }
+        let finishRedrag = resetRedragLocked()
+        defer { lock.unlock(); finishRedrag?() }
         drainingDevices = false
+        dragTracker = NativeDragReleaseTracker()
+        dragSurfaces.removeAll()
         deviceGeneration &+= 1
+        resumeTracker = NativeDragResumeTracker()
         heldButtons.removeAll()
-        invalidateActions()
+        dispatcher.invalidateActions()
         recognizer.reset()
         palmFilter = CornerPalmFilter()
         awaitingLift.removeAll()
+        previewDragDevices.removeAll()
         clockOffsets = [:]
         scheduledDeadlines = [:]
         frames.removeAll()
+        reloadLiveLocked()
     }
 
     /// if the second tap never comes the trackpad sends no frames; the pending single tap is
@@ -320,10 +504,6 @@ final class TouchPipeline: @unchecked Sendable {
         }
     }
 
-    private static func elapsed(_ start: DispatchTime, _ end: DispatchTime) -> TimeInterval {
-        Double(end.uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000_000
-    }
-
     /// Called under the recognizer lock. Only scheduling and immutable decision data belong here.
     private func prepare(_ results: [RecognitionEvent], started: DispatchTime) -> Work? {
         guard !results.isEmpty else { return nil }
@@ -340,83 +520,22 @@ final class TouchPipeline: @unchecked Sendable {
                 outcome = .rejected(reason)
             case .recognized(let recognized):
                 gesture = recognized
-                if settings.previewing { outcome = .preview }
-                else if settings.frontmostExcluded { outcome = .excludedApplication }
+                if settings.frontmostExcluded { outcome = .excludedApplication }
                 else if !settings.enabled { outcome = .disabled }
-                else if settings.bindings[gesture] == nil { outcome = .unmapped }
+                else if settings.previewing { outcome = .preview }
                 else if !settings.accessibilityTrusted { outcome = .permissionDenied }
                 else { outcome = .pending }
             }
             let event = Event(id: nextID, date: date, gesture: gesture, action: settings.bindings[gesture],
-                              outcome: outcome, timing: GestureTiming(recognition: Self.elapsed(started, recognizedAt)))
-            publish(event, debug: settings.debug)
+                              outcome: outcome, timing: GestureTiming(recognition: GestureTiming.elapsed(started, recognizedAt)))
+            dispatcher.publish(event, debug: settings.debug)
             if outcome == .pending, let action = event.action {
-                captures.append(reserve(event, action: action, deadline: recognizedAt + actionLifetime))
+                captures.append(dispatcher.reserve(event, action: action, recognizedAt: recognizedAt,
+                                                   excludedBundleIDs: settings.excludedBundleIDs, debug: settings.debug))
             }
         }
         if captures.count <= 1 { return captures.first }
         return { [captures] in for capture in captures { capture() } }
     }
 
-    private func reserve(_ event: Event, action: GestureAction, deadline: DispatchTime) -> Work {
-        let requiresOriginalForeground: Bool
-        switch action {
-        case .focusedShortcut: requiresOriginalForeground = false
-        case .shortcut, .commandClick: requiresOriginalForeground = true
-        }
-        let original = actionState.withLock { $0 }
-        let context = ActionContext(excludedBundleIDs: settings.excludedBundleIDs, frontmostPID: original.frontmostPID,
-                                    requiresOriginalForeground: requiresOriginalForeground) { [actionState] in
-            actionState.withLock { live in
-                live.modeGeneration == original.modeGeneration &&
-                    (!requiresOriginalForeground || live.foregroundGeneration == original.foregroundGeneration)
-            }
-        }
-        let slot = ActionSlot()
-        let debug = settings.debug
-        actionQueue.async { [self] in
-            var completed = event
-            let ready = slot.ready.wait(timeout: deadline) == .success
-            let captured = slot.state.withLock { $0 }
-            let began = DispatchTime.now()
-            if let start = captured.started { completed.timing.capture = Self.elapsed(start, captured.finished ?? began) }
-            if ready, let execute = captured.execute, let capturedAt = captured.finished {
-                completed.timing.queue = Self.elapsed(capturedAt, began)
-                if began >= deadline { completed.outcome = .timedOut }
-                else if !context.isCurrent() { completed.outcome = .cancelled }
-                else {
-                    completed.outcome = execute()
-                    completed.timing.dispatch = Self.elapsed(began, .now())
-                }
-            } else { completed.outcome = .timedOut }
-            publish(completed, debug: debug)
-        }
-        return { [captureAction] in
-            let start = DispatchTime.now()
-            let prepared: ShortcutSender.Prepared
-            if start >= deadline { prepared = { .timedOut } }
-            else if !context.isCurrent() { prepared = { .cancelled } }
-            else {
-                slot.state.withLock { $0.started = start }
-                prepared = captureAction(action, context, deadline)
-            }
-            slot.state.withLock {
-                $0.finished = .now()
-                $0.execute = prepared
-            }
-            slot.ready.leave()
-        }
-    }
-
-    /// Preserve pending → terminal order without running observers or formatting log text in the input callback.
-    private func publish(_ event: Event, debug: Bool) {
-        eventQueue.async { [self] in
-            eventHandler.withLock { $0 }?(event)
-            if event.outcome == .pending { return }
-            if debug || event.recognized {
-                let line = "[gesture] \(event.gesture.rawValue) → \(event.action?.text ?? "—") (\(event.outcome))"
-                if debug { logger.enqueue(line) } else { Self.log.notice("\(line, privacy: .public)") }
-            }
-        }
-    }
 }

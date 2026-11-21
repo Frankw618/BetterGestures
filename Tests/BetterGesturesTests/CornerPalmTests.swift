@@ -21,7 +21,7 @@ struct CornerPalmTests {
         let reported = OSAllocatedUnfairLock(initialState: [Gesture]())
         let finished = DispatchSemaphore(value: 0)
         let pipeline = TouchPipeline()
-        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: GestureConfig.default.resolve().bindings))
         pipeline.setEventHandler { event in
             reported.withLock { $0.append(event.gesture) }
             finished.signal()
@@ -53,7 +53,7 @@ struct CornerPalmTests {
 
     @Test func liveShowsTheTipTapPalmAndPhysicalClicksKeepTheirOriginalCount() throws {
         let pipeline = TouchPipeline(hardwareButtonDown: { _ in true })
-        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.twoAnchorTipTapLeft: .commandClick, .fourFingerClick: .commandClick]))
         pipeline.handle(frame(0, [left, right]))
         pipeline.handle(frame(0.24, [left, right, tap, palm]))
         let displayed = try #require(pipeline.liveSnapshot().frames[1])
@@ -74,6 +74,28 @@ struct CornerPalmTests {
         #expect(pipeline.liveSnapshot().frames[1]?.ignoredPalmID == nil)
         #expect(pipeline.liveSnapshot().heldButtons == [1: [.left]])
         _ = pipeline.handlePress(press, .up)
+    }
+
+    @Test func twoFingersBesideAKnownPalmCannotOwnAThreeFingerDrag() {
+        let clock = OSAllocatedUnfairLock(initialState: 1.0)
+        let releases = OSAllocatedUnfairLock(initialState: [TrackpadPress]())
+        let pipeline = TouchPipeline(hardwareButtonDown: { _ in true }, uptime: { clock.withLock { $0 } })
+        pipeline.apply(.init(enabled: true, optimizeThreeFingerDrag: true))
+        pipeline.setDragReleaseHandler { p in releases.withLock { $0.append(p) } }
+        func send(_ t: Double, _ points: [TouchPoint]) {
+            clock.withLock { $0 = t }
+            pipeline.handle(frame(t, points))
+        }
+        send(1, [palm])
+        send(1.20, [palm, left])
+        send(1.208, [palm, left, right])
+        send(1.216, [palm, left, right])
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == palm.id)
+        let press = TrackpadPress(device: 1, button: .left, id: 1, generation: 0, downUptime: 1.216)
+        #expect(!pipeline.handlePress(press, .down))
+        #expect(!pipeline.handlePress(press, .drag))
+        send(1.224, [palm, left])
+        #expect(releases.withLock { $0.isEmpty })
     }
 
     @Test func nearbyAnchorRetainsItsOriginalHoldAndLateCornerTapperCounts() {
@@ -109,6 +131,8 @@ struct CornerPalmTests {
     @Test(arguments: [3, 4, 5])
     func firstMultifingerTapStartsWhenTheRealFingersLand(count: Int) {
         let pipeline = TouchPipeline()
+        let taps: [Gesture] = [.threeFingerTap, .fourFingerTap, .fiveFingerTap]
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [taps[count - 3]: .commandClick]))
         let reported = OSAllocatedUnfairLock(initialState: [Gesture]())
         let finished = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
@@ -130,7 +154,7 @@ struct CornerPalmTests {
     @Test func clickCountsOnlyEffectiveFingersAndExternalTrackpadIsUnfiltered() {
         for builtIn in [false, true] {
             let pipeline = TouchPipeline()
-            pipeline.apply(.init(enabled: true, previewing: true))
+            pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerClick: .commandClick]))
             pipeline.handle(frame(0, [palm], builtIn: builtIn))
             pipeline.handle(frame(0.2, [palm, left, right], builtIn: builtIn))
             let press = TrackpadPress(device: 1, button: .left, id: 1, generation: pipeline.clickDeviceGeneration)
@@ -154,8 +178,7 @@ struct CornerPalmTests {
         #expect(pipeline.latestEventID() == 1)
     }
 
-    @Test(arguments: [false, true])
-    func threeFingerHoldAndSwipeIgnoreTheStationaryPalm(isSwipe: Bool) {
+    @Test func threeFingerHoldIgnoresTheStationaryPalm() {
         var filter = CornerPalmFilter()
         var recognizer = GestureRecognizer()
         let fingers = [left, right, tap]
@@ -164,21 +187,16 @@ struct CornerPalmTests {
         #expect(start.transition == .confirmedSolitaryPalm(palm.id))
         recognizer.discardSolitaryPalm(palm.id, on: 1)
         _ = recognizer.process(start.frame)
-        let end = fingers.map { finger in
-            var moved = finger
-            if isSwipe { moved.x += 0.16 }
-            return moved
-        }
-        let decision = recognizer.process(filter.process(frame(isSwipe ? 0.3 : 0.8, end + [palm])).frame)
-        #expect(decision == [.recognized(isSwipe ? .threeFingerSwipeRight : .threeFingerHold)])
+        let decision = recognizer.process(filter.process(frame(0.8, fingers + [palm])).frame)
+        #expect(decision == [.recognized(.threeFingerHold)])
         #expect(recognizer.process(filter.process(frame(0.9, [palm])).frame).isEmpty)
     }
 
     @Test func solePalmAcrossModeChangeDoesNotCarryOldFingersOrReleaseAHeldButton() {
         let pipeline = TouchPipeline(hardwareButtonDown: { _ in true })
-        pipeline.apply(.init(enabled: true))
+        pipeline.apply(.init(enabled: true, bindings: GestureConfig.default.resolve().bindings))
         pipeline.handle(frame(0, [palm]))
-        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: GestureConfig.default.resolve().bindings))
         pipeline.handle(frame(0.2, [palm, left, right]))
         pipeline.handle(frame(0.40, [palm, left, right, tap]))
         pipeline.handle(frame(0.45, [palm, left, right]))
@@ -199,7 +217,7 @@ struct CornerPalmTests {
 
     @Test func confirmingAPalmBetweenTapsKeepsTheOriginalDoubleTapWindow() {
         let pipeline = TouchPipeline()
-        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerDoubleTap: .commandClick]))
         let reported = OSAllocatedUnfairLock(initialState: [Gesture]())
         let finished = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
@@ -218,7 +236,7 @@ struct CornerPalmTests {
 
     @Test func adjacentCornerIDReplacementCannotTapButAFreshEdgeTouchCan() {
         let pipeline = TouchPipeline()
-        pipeline.apply(.init(enabled: true, previewing: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: GestureConfig.default.resolve().bindings))
         var replacement = palm
         replacement.id = 9
         replacement.x -= 0.004
@@ -256,14 +274,17 @@ struct CornerPalmTests {
             #expect(filter.process(previous).frame.ignoredPalmID == palm.id)
             var next = frame(time, after)
             next.frameID = id
-            #expect(filter.process(next).frame == next)
+            let effective = filter.process(next).frame
+            #expect(effective.ignoredPalmID == nil)
+            #expect(effective.pressedIDs == next.pressedIDs)
+            #expect(effective.hasUncertainPalm == (id != previous.frameID + 1))
         }
     }
 
     @Test(arguments: [false, true])
     func disjointPreviousGestureFinishesOnceWhenNewSolitaryCornerLands(physicalClick: Bool) {
         let pipeline = TouchPipeline()
-        pipeline.apply(.init(enabled: true))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick, .threeFingerClick: .commandClick, .twoAnchorTipTapLeft: .commandClick]))
         let observed = OSAllocatedUnfairLock(initialState: [Gesture]())
         let finished = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
@@ -285,6 +306,190 @@ struct CornerPalmTests {
         #expect(pipeline.latestEventID() == 2)
         for _ in 0..<2 { #expect(finished.wait(timeout: .now() + 2) == .success) }
         #expect(observed.withLock { $0 } == [physicalClick ? .threeFingerClick : .threeFingerTap, .twoAnchorTipTapLeft])
+    }
+
+    @Test(arguments: [false, true])
+    func bottomAndSidePalmsSupportTheFirstThreeFingerTap(mirror: Bool) {
+        // The first point is the bottom contact in the reported Live screenshot.
+        for (x, y) in [(0.911, 0.001), (0.52, 0.025), (0.98, 0.50)] {
+            let edge = TouchPoint(id: 10, phase: .touching, x: x, y: y)
+            let pipeline = TouchPipeline()
+            pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
+            pipeline.handle(frame(0, [edge], mirrored: mirror))
+            pipeline.handle(frame(0.18, [left, right, tap, edge], mirrored: mirror))
+            #expect(pipeline.liveSnapshot().frames[1]?.ignoredPalmID == edge.id)
+            #expect(pipeline.latestFrames()[1]?.pressedTouches.map(\.id) == [left.id, right.id, tap.id])
+            pipeline.handle(frame(0.22, [edge], mirrored: mirror))
+            #expect(pipeline.latestEventID() == 1)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func staggeredFingertipsAfterAPrerestingEdgeKeepTheFirstRealTapUnlessPhysicallyPressed(physicalClick: Bool) {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.911, y: 0.001)
+        let pipeline = TouchPipeline(hardwareButtonDown: { _ in true })
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
+        pipeline.handle(frame(0, [edge]))
+        pipeline.handle(frame(1, [edge, left]))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == nil)
+        if physicalClick {
+            let press = TrackpadPress(device: 1, button: .left, id: 5, generation: pipeline.clickDeviceGeneration)
+            #expect(!pipeline.handlePress(press, .down))
+            _ = pipeline.handlePress(press, .up)
+        }
+        pipeline.handle(frame(1.01, [edge, left, right]))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == edge.id)
+        pipeline.handle(frame(1.02, [edge, left, right, tap]))
+        pipeline.handle(frame(1.06, [edge]))
+        #expect(pipeline.latestEventID() == (physicalClick ? 0 : 1))
+    }
+
+    @Test(arguments: [false, true])
+    func staggeredTapRetainsTheFirstFingertipsDurationAndMaximumTravel(checkMovement: Bool) {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.911, y: 0.001)
+        let pipeline = TouchPipeline()
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
+        let rejected = OSAllocatedUnfairLock(initialState: false)
+        let reported = DispatchSemaphore(value: 0)
+        pipeline.setEventHandler { event in
+            rejected.withLock { $0 = !event.recognized && event.gesture == .threeFingerTap }
+            reported.signal()
+        }
+        pipeline.handle(frame(0, [edge]))
+        pipeline.handle(frame(1, [edge, left]))
+        var earlier = left
+        if checkMovement { earlier.x += 0.05 }
+        pipeline.handle(frame(1.02, [edge, earlier]))
+        let groupTime = checkMovement ? 1.04 : 1.4
+        pipeline.handle(frame(groupTime, [edge, left, right, tap]))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == edge.id)
+        pipeline.handle(frame(groupTime + 0.04, [edge]))
+        #expect(reported.wait(timeout: .now() + 2) == .success)
+        #expect(rejected.withLock { $0 })
+    }
+
+    @Test func aReplacedOrMovingFirstFingerCannotAuthorizeRebasingAMixedTap() {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.911, y: 0.001)
+        let nearEdge = TouchPoint(id: left.id, phase: .touching, x: 0.87, y: 0.14)
+        for next in [[right], [nearEdge]] {
+            var filter = CornerPalmFilter()
+            _ = filter.process(frame(0, [edge]))
+            _ = filter.process(frame(1, [edge, left]))
+            _ = filter.process(frame(1.01, [edge] + next))
+            let frameWithGroup = filter.process(frame(1.02, [edge, left, right, tap]))
+            #expect(frameWithGroup.transition != .confirmedPreexistingPalm(palm: edge.id, firstFinger: left.id))
+            #expect(frameWithGroup.transition != .confirmedPreexistingPalm(palm: edge.id, firstFinger: right.id))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func groupEvidenceIsContinuousAcrossTheLegacyCornerBoundary(mirror: Bool) {
+        for (x, y, group) in [
+            (0.91, 0.01, [(0.83, 0.55), (0.88, 0.61)]),
+            (0.93, 0.01, [(0.83, 0.55), (0.88, 0.61)]),
+            (0.98, 0.11, [(0.55, 0.23), (0.61, 0.27)]),
+            (0.98, 0.13, [(0.55, 0.23), (0.61, 0.27)])
+        ] {
+            var filter = CornerPalmFilter()
+            let edge = TouchPoint(id: 10, phase: .touching, x: x, y: y)
+            let tips = group.enumerated().map { index, xy in
+                TouchPoint(id: index, phase: .touching, x: xy.0, y: xy.1)
+            }
+            _ = filter.process(frame(0, [edge], mirrored: mirror))
+            let one = filter.process(frame(0.15, [edge, tips[0]], mirrored: mirror))
+            #expect(one.frame.ignoredPalmID == nil)
+            let both = filter.process(frame(0.18, [edge] + tips, mirrored: mirror))
+            #expect(both.frame.ignoredPalmID == edge.id)
+        }
+    }
+
+    @Test func lateStationaryEdgeCorrectsClickCountWithoutCreatingACommandClickOnLift() {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.911, y: 0.001)
+        let fingers = [left, right, tap]
+        for pressDuringOverlap in [false, true] {
+            let pipeline = TouchPipeline(hardwareButtonDown: { _ in true })
+            pipeline.apply(.init(enabled: true, previewing: true, bindings: [
+                .threeFingerClick: .commandClick, .threeFingerTap: .commandClick
+            ]))
+            pipeline.handle(frame(0, fingers))
+            pipeline.handle(frame(0.15, fingers + [edge]))
+            pipeline.handle(frame(0.20, fingers + [edge]))
+            #expect(pipeline.latestFrames()[1]?.pressedTouches.count == 4)
+            pipeline.handle(frame(0.26, fingers + [edge]))
+            #expect(pipeline.latestFrames()[1]?.pressedTouches.count == 3)
+            if pressDuringOverlap {
+                let press = TrackpadPress(device: 1, button: .left, id: 6, generation: pipeline.clickDeviceGeneration)
+                #expect(pipeline.handlePress(press, .down))
+                _ = pipeline.handlePress(press, .up)
+            }
+            pipeline.handle(frame(0.28, []))
+            #expect(pipeline.latestEventID() == (pressDuringOverlap ? 1 : 0))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func previouslyOverlappingPalmCannotIssueAnOppositeTipTapWhenItDisappears(mirror: Bool) throws {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.911, y: 0.001)
+        let actions = try [
+            Gesture.twoAnchorTipTapLeft: GestureAction(parsing: "focus+cmd+w"),
+            .twoAnchorTipTapRight: GestureAction(parsing: "focus+cmd+t"),
+            .threeFingerTap: .commandClick
+        ]
+        let pipeline = TouchPipeline()
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: actions))
+        let events = OSAllocatedUnfairLock(initialState: [Gesture]())
+        let reported = DispatchSemaphore(value: 0)
+        pipeline.setEventHandler { event in
+            if event.recognized { events.withLock { $0.append(event.gesture) } }
+            reported.signal()
+        }
+        pipeline.handle(frame(0, [edge, left, right], mirrored: mirror))
+        pipeline.handle(frame(0.19, [edge, left, right, tap], mirrored: mirror))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == edge.id)
+        pipeline.handle(frame(0.23, [edge, left, right], mirrored: mirror))
+        #expect(reported.wait(timeout: .now() + 2) == .success)
+        var driftedEdge = edge
+        driftedEdge.x = 0.60
+        driftedEdge.y = 0.20
+        pipeline.handle(frame(0.24, [driftedEdge, left, right], mirrored: mirror))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == edge.id)
+        pipeline.handle(frame(0.25, [left, right], mirrored: mirror))
+        pipeline.handle(frame(0.27, []))
+        #expect(pipeline.latestEventID() == 1)
+        #expect(events.withLock { $0 } == [mirror ? .twoAnchorTipTapRight : .twoAnchorTipTapLeft])
+    }
+
+    @Test func shortDeliberateSideTapAndOrdinaryFourFingerChordRemainAvailable() {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.98, y: 0.55)
+        var filter = CornerPalmFilter()
+        var recognizer = GestureRecognizer()
+        func send(_ time: Double, _ touches: [TouchPoint]) -> [RecognitionEvent] {
+            let result = filter.process(frame(time, touches))
+            #expect(result.frame.ignoredPalmID == nil)
+            return recognizer.process(result.frame)
+        }
+        #expect(send(0, [left, right]).isEmpty)
+        #expect(send(0.20, [left, right, edge]).isEmpty)
+        #expect(send(0.25, [left, right]) == [.recognized(.twoAnchorTipTapRight)])
+        #expect(send(0.28, []).isEmpty)
+        let simultaneous = [left, right, tap, edge]
+        #expect(send(1, simultaneous).isEmpty)
+        #expect(send(1.15, simultaneous).isEmpty)
+        #expect(send(1.18, []) == [.recognized(.fourFingerTap)])
+    }
+
+    @Test func sidePalmNeedsACompactGroupAwayFromTheEdge() {
+        let edge = TouchPoint(id: 10, phase: .touching, x: 0.02, y: 0.48)
+        let nearby = TouchPoint(id: 11, phase: .touching, x: 0.15, y: 0.51)
+        let spread = TouchPoint(id: 12, phase: .touching, x: 0.81, y: 0.18)
+        let boundary = TouchPoint(id: 13, phase: .touching, x: 0.07, y: 0.5)
+        for (contact, others) in [(edge, [right]), (edge, [nearby, right]),
+                                  (edge, [left, spread]), (boundary, [left, right])] {
+            var filter = CornerPalmFilter()
+            _ = filter.process(frame(0, [contact]))
+            let raw = frame(0.20, [contact] + others)
+            #expect(filter.process(raw).frame == raw)
+        }
     }
 
     @Test func distantContactRequiresBothSeparationAxesAndAnAlreadyRestingCorner() {

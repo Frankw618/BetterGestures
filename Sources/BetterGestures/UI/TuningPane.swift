@@ -44,17 +44,6 @@ struct TuningPane: View {
             }
 
             Section {
-                slider("Tetikleme mesafesi", .swipeMinDistance,
-                       "Parmakların ortalama yol alması bunu geçince jest tetiklenir.")
-                slider("Çapraz tolerans", .swipeMaxOffAxisRatio,
-                       "Yan eksendeki hareketin ana eksene oranı. Düşükse yalnızca düz kaydırmalar geçer.")
-                slider("Parmak uyumu", .swipeMinFingerAgreement,
-                       "Her parmak ortalamanın en az bu oranı kadar aynı yöne gitmeli. Sıkıştırma ve döndürmeyi eler.")
-            } header: {
-                Text("Kaydırma hareketleri")
-            }
-
-            Section {
                 HStack {
                     Text(distanceNote)
                         .font(.caption)
@@ -95,8 +84,6 @@ struct TuningPane: View {
             guard let device = referenceDevice, (value * device.width).isFinite, (value * device.height).isFinite
             else { return percent }
             return percent + " · " + GestureMeasurement.axisDistances(value, width: device.width, height: device.height)
-        case .ratio:
-            return GestureMeasurement.ratio(value)
         }
     }
 
@@ -106,7 +93,7 @@ struct TuningPane: View {
         // with a `step` the macos slider draws lots of tick marks, so we round the value instead.
         let kind = field.unit
         let range = field.sliderRange
-        let step = kind == .duration ? 0.01 : (kind == .distance ? 0.0025 : 0.05)
+        let step = kind == .duration ? 0.01 : 0.0025
         let value = Binding(
             get: { min(range.upperBound, max(range.lowerBound, state.tuning[keyPath: field.keyPath])) },
             set: { state.tuning[keyPath: field.keyPath] = ($0 / step).rounded() * step }
@@ -123,6 +110,8 @@ struct TuningPane: View {
                 if !editing { state.saveConfig() }
             }
             .labelsHidden()
+            .accessibilityLabel(Text(title))
+            .accessibilityValue(Text(format(state.tuning[keyPath: field.keyPath], kind)))
             if let help {
                 Text(help).font(.caption).foregroundStyle(.secondary)
             }

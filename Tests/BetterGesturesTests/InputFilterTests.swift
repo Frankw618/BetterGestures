@@ -94,7 +94,7 @@ struct InputFilterTests {
         let filter: InputFilter
         let held = OSAllocatedUnfairLock(initialState: true)
 
-        init(preview: Bool = false, bindings: [Gesture: GestureAction] = [:]) {
+        init(preview: Bool = false, bindings: [Gesture: GestureAction] = [.twoAnchorTipTapRight: .commandClick]) {
             pipeline = TouchPipeline(captureAction: { _, _, _ in { .sent } },
                                      hardwareButtonDown: { [held] _ in held.withLock { $0 } })
             pipeline.apply(.init(enabled: true, previewing: preview, bindings: bindings))
@@ -120,19 +120,19 @@ struct InputFilterTests {
         input.touch(2, at: 1)
         input.touch(3, at: 1.3)
         let press = try clickEvent()
-        #expect(input.filter.shouldDrop(.leftMouseDown, press) == preview)
+        #expect(!input.filter.shouldDrop(.leftMouseDown, press))
         #expect(input.pipeline.liveSnapshot().heldButtons == [1: [.left]])
-        #expect(input.pipeline.latestEventID() == 1) // recognized, also when unmapped and passed through
+        #expect(input.pipeline.latestEventID() == 0) // the unassigned physical click stays native
         input.touch(2, at: 1.32)
         input.tip(at: 3)
-        #expect(input.pipeline.latestEventID() == 1)
+        #expect(input.pipeline.latestEventID() == 0)
         input.touch(3, at: 3.1)
-        #expect(input.filter.shouldDrop(.leftMouseUp, press) == preview)
+        #expect(!input.filter.shouldDrop(.leftMouseUp, press))
         #expect(input.pipeline.liveSnapshot().heldButtons.isEmpty)
         input.touch(2, at: 3.12) // the contact already down on release cannot trigger
-        #expect(input.pipeline.latestEventID() == 1)
+        #expect(input.pipeline.latestEventID() == 0)
         input.tip(at: 3.2)
-        #expect(input.pipeline.latestEventID() == 2)
+        #expect(input.pipeline.latestEventID() == 1)
     }
 
     @Test func ordinaryAndPreviouslyUnobservedDragsPassThroughWithoutGestureFallback() throws {
@@ -211,7 +211,7 @@ struct InputFilterTests {
     }
 
     @Test func reconnectKeepsOldCapturedReleaseSeparateFromNewNativePress() throws {
-        let input = GestureFixture(bindings: [.threeFingerClick: .commandClick])
+        let input = GestureFixture(bindings: [.threeFingerClick: .commandClick, .twoAnchorTipTapRight: .commandClick])
         input.touch(3, at: 1)
         #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: 11)))
         input.pipeline.beginDeviceDrain()
@@ -232,7 +232,7 @@ struct InputFilterTests {
 
     @Test(arguments: [Int64(100), 101], [Int64(0), 12])
     func incompleteReleaseCannotUnlockAReconnectedPress(sender: Int64, newNumber: Int64) throws {
-        let input = GestureFixture(preview: true)
+        let input = GestureFixture(preview: true, bindings: [.threeFingerClick: .commandClick, .twoAnchorTipTapRight: .commandClick])
         input.touch(3, at: 1)
         #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: 11)))
         input.pipeline.beginDeviceDrain()
@@ -252,7 +252,7 @@ struct InputFilterTests {
     }
 
     @Test func repeatedDownFromAliasAndInterruptedPassThroughPressHaveSingleLifetime() throws {
-        let input = GestureFixture(preview: true)
+        let input = GestureFixture(preview: true, bindings: [.threeFingerClick: .commandClick, .twoAnchorTipTapRight: .commandClick])
         input.touch(3, at: 1)
         #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 100, number: 3)))
         #expect(try input.filter.shouldDrop(.leftMouseDown, clickEvent(sender: 101, number: 3)))
@@ -272,7 +272,7 @@ struct InputFilterTests {
     }
 
     @Test func interruptedCapturedPressReturnsNativeDeliveryAndRecoversFromMissedRelease() throws {
-        let input = GestureFixture(preview: true)
+        let input = GestureFixture(preview: true, bindings: [.threeFingerClick: .commandClick, .twoAnchorTipTapRight: .commandClick])
         input.touch(3, at: 1)
         let click = try clickEvent()
         #expect(input.filter.shouldDrop(.leftMouseDown, click))

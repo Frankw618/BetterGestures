@@ -70,6 +70,11 @@ int main(void) {
         assert(advertised[i].deviceID != 0 && advertised[i].deviceID != 99);
         for (int j = 0; j < i; j++) assert(advertised[i].deviceID != advertised[j].deviceID);
     }
+    MTTouch malformed[MAX_TOUCHES + 1] = {0};
+    contactCallback(handles, NULL, 3, 0, 99);
+    contactCallback(handles, malformed, -1, 0, 99);
+    contactCallback(handles, malformed, MAX_TOUCHES + 1, 0, 99);
+    assert(atomic_load(&decisions) == 0);
     preparingAction = dispatch_semaphore_create(0);
     otherDeviceProcessed = dispatch_semaphore_create(0);
     releaseAction = dispatch_semaphore_create(0);

@@ -26,10 +26,10 @@ struct GestureGlyph: View {
                 }
             }
 
-            func row(_ count: Int, center: CGPoint, tap: Bool = false, tight: Bool = false) {
+            func row(_ count: Int, center: CGPoint, tap: Bool = false) {
                 // shrinks so five fingers fit.
                 let radius: CGFloat = count >= 5 ? 2.7 : r
-                let spacing: CGFloat = tight && count > 3 ? 7 : count >= 5 ? 8.6 : (tap ? 10.5 : 9)
+                let spacing: CGFloat = count >= 5 ? 8.6 : (tap ? 10.5 : 9)
                 let start = center.x - spacing * CGFloat(count - 1) / 2
                 for i in 0..<count {
                     // middle fingers sit a bit higher, like a real hand.
@@ -44,42 +44,10 @@ struct GestureGlyph: View {
                              at: CGPoint(x: pad.maxX - 7, y: pad.minY + 7))
             }
 
-            func arrow(from a: CGPoint, to b: CGPoint) {
-                var line = Path()
-                line.move(to: a)
-                line.addLine(to: b)
-                context.stroke(line, with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-                let angle = atan2(b.y - a.y, b.x - a.x)
-                var head = Path()
-                for side in [-1.0, 1.0] {
-                    head.move(to: b)
-                    head.addLine(to: CGPoint(x: b.x - 4.5 * cos(angle + side * .pi / 5),
-                                             y: b.y - 4.5 * sin(angle + side * .pi / 5)))
-                }
-                context.stroke(head, with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            }
-
             /// fingers with a mark in the corner; more fingers sit lower to stay clear of it.
             func badged(_ count: Int, _ symbol: String) {
                 row(count, center: CGPoint(x: mid.x - 3, y: mid.y + (count >= 5 ? 4 : count == 4 ? 3 : 2)))
                 badge(Text(Image(systemName: symbol)))
-            }
-
-            func swipe(_ count: Int, _ direction: Gesture.SwipeDirection) {
-                switch direction {
-                case .left:
-                    row(count, center: CGPoint(x: mid.x + 6, y: mid.y - 3), tight: true)
-                    arrow(from: CGPoint(x: mid.x + 10, y: mid.y + 8), to: CGPoint(x: mid.x - 14, y: mid.y + 8))
-                case .right:
-                    row(count, center: CGPoint(x: mid.x - 6, y: mid.y - 3), tight: true)
-                    arrow(from: CGPoint(x: mid.x - 10, y: mid.y + 8), to: CGPoint(x: mid.x + 14, y: mid.y + 8))
-                case .up:
-                    row(count, center: CGPoint(x: mid.x - 5, y: mid.y + 4), tight: true)
-                    arrow(from: CGPoint(x: mid.x + 17, y: mid.y + 9), to: CGPoint(x: mid.x + 17, y: mid.y - 9))
-                case .down:
-                    row(count, center: CGPoint(x: mid.x - 5, y: mid.y - 4), tight: true)
-                    arrow(from: CGPoint(x: mid.x + 17, y: mid.y - 9), to: CGPoint(x: mid.x + 17, y: mid.y + 9))
-                }
             }
 
             switch gesture.kind {
@@ -90,7 +58,6 @@ struct GestureGlyph: View {
                 badge(Text(verbatim: "2×"))
             case .click(let fingers): badged(fingers, "cursorarrow.click")
             case .hold(let fingers): badged(fingers, "timer")
-            case .swipe(let fingers, let direction): swipe(fingers, direction)
             case .tipTap(let layout, let right):
                 let side: CGFloat = right ? 1 : -1
                 switch layout {

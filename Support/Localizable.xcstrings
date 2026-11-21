@@ -1,42 +1,122 @@
 {
   "sourceLanguage" : "tr",
   "strings" : {
-    "köşe teması artık avuç içi olarak ayırt edilemiyor" : {
+    "Üç parmakla sürüklemeyi iyileştir" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "corner contact could no longer be identified as a resting palm"
+            "value" : "Optimize three-finger dragging"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "der Kontakt in der Ecke ließ sich nicht mehr als Handballen erkennen"
+            "value" : "Ziehen mit drei Fingern optimieren"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "el contacto de la esquina ya no se pudo identificar como la palma de la mano"
+            "value" : "Optimizar el arrastre con tres dedos"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "le contact dans le coin ne correspond plus à une paume au repos"
+            "value" : "Optimiser le glissement à trois doigts"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "隅の接触を手のひらとして判別できなくなりました"
+            "value" : "3本指でのドラッグを最適化"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法继续将角落触点判定为掌缘"
+            "value" : "优化三指拖动"
+          }
+        }
+      }
+    },
+    "Önce macOS Erişilebilirlik ayarlarında üç parmakla sürüklemeyi açın." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "First enable three-finger dragging in macOS Accessibility settings."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktiviere zuerst das Ziehen mit drei Fingern in den macOS-Bedienungshilfen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Primero activa el arrastre con tres dedos en los ajustes de Accesibilidad de macOS."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Activez d’abord le glissement à trois doigts dans les réglages Accessibilité de macOS."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先にmacOSのアクセシビリティ設定で3本指でのドラッグを有効にしてください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在 macOS「辅助功能」中开启三指拖移。"
+          }
+        }
+      }
+    },
+    "Yerleşik trackpad’de bir parmağınızı kaldırarak sürüklemeyi bitirin. Diğer iki parmağınız TipTap için yerinde kalabilir." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the built-in trackpad, lift one finger to end a drag. Keep the other two down for your next TipTap."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hebe auf dem integrierten Trackpad einen Finger an, um das Ziehen zu beenden. Die anderen beiden können für den nächsten TipTap aufliegen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En el trackpad integrado, levanta un dedo para terminar el arrastre. Deja los otros dos apoyados para el siguiente TipTap."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur le trackpad intégré, levez un doigt pour terminer le glissement. Gardez les deux autres posés pour le prochain TipTap."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内蔵トラックパッドで1本の指を離すとドラッグが終了します。残りの2本はそのまま次のTipTapに使えます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用内置触控板时，抬起一根手指即可结束拖动。其余两指可以留在原处，继续做 TipTap。"
           }
         }
       }
@@ -867,46 +947,6 @@
         }
       }
     },
-    "3 parmak aşağı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 3 Fingern nach unten streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3-finger swipe down"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 3 dedos hacia abajo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 3 doigts vers le bas"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本指で下にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "三指向下轻扫"
-          }
-        }
-      }
-    },
     "3 parmak basılı tut" : {
       "localizations" : {
         "de" : {
@@ -987,126 +1027,6 @@
         }
       }
     },
-    "3 parmak kaydırma" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Streichen mit 3 Fingern"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3-finger swipes"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar con 3 dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayage à 3 doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本指スワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "三指轻扫"
-          }
-        }
-      }
-    },
-    "3 parmak sağa kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 3 Fingern nach rechts streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3-finger swipe right"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 3 dedos a la derecha"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 3 doigts vers la droite"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本指で右にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "三指向右轻扫"
-          }
-        }
-      }
-    },
-    "3 parmak sola kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 3 Fingern nach links streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3-finger swipe left"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 3 dedos a la izquierda"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 3 doigts vers la gauche"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本指で左にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "三指向左轻扫"
-          }
-        }
-      }
-    },
     "3 parmak tıklama" : {
       "localizations" : {
         "de" : {
@@ -1147,46 +1067,6 @@
         }
       }
     },
-    "3 parmak yukarı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 3 Fingern nach oben streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3-finger swipe up"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 3 dedos hacia arriba"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 3 doigts vers le haut"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "3本指で上にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "三指向上轻扫"
-          }
-        }
-      }
-    },
     "3 parmak çift dokunma" : {
       "localizations" : {
         "de" : {
@@ -1223,46 +1103,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "三指轻点两下"
-          }
-        }
-      }
-    },
-    "4 parmak aşağı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 4 Fingern nach unten streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4-finger swipe down"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 4 dedos hacia abajo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 4 doigts vers le bas"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4本指で下にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四指向下轻扫"
           }
         }
       }
@@ -1347,126 +1187,6 @@
         }
       }
     },
-    "4 parmak kaydırma" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Streichen mit 4 Fingern"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4-finger swipes"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar con 4 dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayage à 4 doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4本指スワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四指轻扫"
-          }
-        }
-      }
-    },
-    "4 parmak sağa kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 4 Fingern nach rechts streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4-finger swipe right"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 4 dedos a la derecha"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 4 doigts vers la droite"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4本指で右にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四指向右轻扫"
-          }
-        }
-      }
-    },
-    "4 parmak sola kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 4 Fingern nach links streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4-finger swipe left"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 4 dedos a la izquierda"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 4 doigts vers la gauche"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4本指で左にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四指向左轻扫"
-          }
-        }
-      }
-    },
     "4 parmak tıklama" : {
       "localizations" : {
         "de" : {
@@ -1507,46 +1227,6 @@
         }
       }
     },
-    "4 parmak yukarı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 4 Fingern nach oben streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4-finger swipe up"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 4 dedos hacia arriba"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 4 doigts vers le haut"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "4本指で上にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "四指向上轻扫"
-          }
-        }
-      }
-    },
     "4 parmak çift dokunma" : {
       "localizations" : {
         "de" : {
@@ -1583,46 +1263,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "四指轻点两下"
-          }
-        }
-      }
-    },
-    "5 parmak aşağı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 5 Fingern nach unten streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5-finger swipe down"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 5 dedos hacia abajo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 5 doigts vers le bas"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5本指で下にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "五指向下轻扫"
           }
         }
       }
@@ -1707,126 +1347,6 @@
         }
       }
     },
-    "5 parmak kaydırma" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Streichen mit 5 Fingern"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5-finger swipes"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar con 5 dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayage à 5 doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5本指スワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "五指轻扫"
-          }
-        }
-      }
-    },
-    "5 parmak sağa kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 5 Fingern nach rechts streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5-finger swipe right"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 5 dedos a la derecha"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 5 doigts vers la droite"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5本指で右にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "五指向右轻扫"
-          }
-        }
-      }
-    },
-    "5 parmak sola kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 5 Fingern nach links streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5-finger swipe left"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 5 dedos a la izquierda"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 5 doigts vers la gauche"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5本指で左にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "五指向左轻扫"
-          }
-        }
-      }
-    },
     "5 parmak tıklama" : {
       "localizations" : {
         "de" : {
@@ -1863,46 +1383,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "五指点按"
-          }
-        }
-      }
-    },
-    "5 parmak yukarı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mit 5 Fingern nach oben streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5-finger swipe up"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar 5 dedos hacia arriba"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer à 5 doigts vers le haut"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "5本指で上にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "五指向上轻扫"
           }
         }
       }
@@ -2023,46 +1503,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手势映射和识别阈值保存在这个文件中。如果手动编辑了此文件，请点按“重新载入”。"
-          }
-        }
-      }
-    },
-    "Art arda iki kez dokunun. Çift dokunma eşlenirse aynı parmak sayısındaki tek dokunma, ikinci dokunuşu beklemek için biraz gecikir. Eşlenmemiş çift dokunmalar yalnızca bu pencere öndeyken tanınır." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zweimal schnell hintereinander tippen. Ist Doppeltippen zugewiesen, wird einfaches Tippen mit derselben Fingeranzahl leicht verzögert, um auf das zweite Tippen zu warten. Nicht zugewiesenes Doppeltippen wird nur erkannt, solange dieses Fenster vorne ist."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tap twice in quick succession. If a double tap is mapped, the single tap with the same number of fingers is slightly delayed to wait for a second tap. Unmapped double taps are recognized only while this window is in front."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Toca dos veces seguidas. Si se asigna un doble toque, el toque simple con el mismo número de dedos se retrasa un poco para esperar el segundo toque. Los dobles toques sin asignar solo se reconocen mientras esta ventana está delante."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Touchez deux fois de suite. Si un double toucher est attribué, le toucher simple avec le même nombre de doigts est légèrement retardé pour attendre le second. Les doubles touchers non attribués ne sont reconnus que lorsque cette fenêtre est au premier plan."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "続けて2回タップします。ダブルタップを割り当てると、同じ本数の指によるシングルタップは2回目のタップを待つため少し遅れます。割り当てのないダブルタップは、このウインドウが前面にあるときだけ認識されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "快速连续轻点两下。如果映射了轻点两下，相同手指数的单次轻点会稍作延迟，以等待第二次轻点。未映射的轻点两下仅在此窗口位于最前面时识别。"
           }
         }
       }
@@ -2463,46 +1903,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开"
-          }
-        }
-      }
-    },
-    "Aşağı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach unten streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Swipe down"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar hacia abajo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer vers le bas"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "下にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向下轻扫"
           }
         }
       }
@@ -3103,46 +2503,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "粘贴并匹配样式"
-          }
-        }
-      }
-    },
-    "Bu pencere öndeyken kısayollar gönderilmez. Jestleri deneyin; tanınan satır yanar." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Solange dieses Fenster vorne ist, werden keine Kurzbefehle gesendet. Probiere Gesten aus – die erkannte Zeile leuchtet auf."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shortcuts aren’t sent while this window is in front. Try a gesture; its row lights up when recognized."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mientras esta ventana está delante no se envían atajos. Prueba los gestos; la fila reconocida se ilumina."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les raccourcis ne sont pas envoyés tant que cette fenêtre est au premier plan. Essayez des gestes : la ligne reconnue s’allume."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このウインドウが前面にある間はショートカットは送信されません。ジェスチャを試すと、認識された行がハイライトされます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此窗口位于最前面时不会发送快捷键。试试手势，识别出的行会高亮显示。"
           }
         }
       }
@@ -4947,46 +4307,6 @@
         }
       }
     },
-    "Her parmak ortalamanın en az bu oranı kadar aynı yöne gitmeli. Sıkıştırma ve döndürmeyi eler." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jeder Finger muss sich mindestens zu diesem Anteil des Durchschnitts in dieselbe Richtung bewegen. Filtert Auf-/Zuziehen und Drehen heraus."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Each finger must move in the same direction by at least this fraction of the average. Filters out pinches and rotations."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cada dedo debe avanzar en la misma dirección al menos esta proporción de la media. Descarta los gestos de pellizcar y girar."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chaque doigt doit suivre la direction moyenne au moins dans cette proportion. Écarte les pincements et les rotations."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "各指が平均移動量の少なくともこの割合だけ同じ方向に動く必要があります。ピンチや回転を除外します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "每个手指沿同一方向的移动须至少达到平均值的此比例。用于排除捏合和旋转。"
-          }
-        }
-      }
-    },
     "Herhangi bir parmak bundan fazla kayarsa dokunma sayılmaz." : {
       "localizations" : {
         "de" : {
@@ -5223,46 +4543,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "存储"
-          }
-        }
-      }
-    },
-    "Kaydırma hareketleri" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Swipes"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayage"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "轻扫"
           }
         }
       }
@@ -5987,46 +5267,6 @@
         }
       }
     },
-    "Parmak uyumu" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fingerübereinstimmung"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Finger agreement"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Concordancia de dedos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Concordance des doigts"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指の一致度"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手指一致性"
-          }
-        }
-      }
-    },
     "Parmaklar bu kadar hareketsiz kalınca tetiklenir." : {
       "localizations" : {
         "de" : {
@@ -6107,126 +5347,6 @@
         }
       }
     },
-    "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Löst aus, sobald die Finger weit genug bewegt wurden – ohne Anheben."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Triggers once the fingers travel far enough, without lifting."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se activa al recorrer suficiente distancia, sin levantar los dedos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se déclenche dès que les doigts ont parcouru assez de distance, sans les lever."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指が十分に移動すると、離さなくても実行されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手指移动足够距离后触发，无需抬起。"
-          }
-        }
-      }
-    },
-    "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 3 parmak kaydırmaları kapalı olmalı." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Löst aus, sobald die Finger weit genug bewegt wurden – ohne Anheben. Die systemeigenen Streichgesten mit 3 Fingern müssen deaktiviert sein."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Triggers once the fingers travel far enough, without lifting. The system’s own 3-finger swipes must be turned off."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se activa al recorrer suficiente distancia, sin levantar los dedos. Los gestos de deslizar con 3 dedos del sistema deben estar desactivados."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se déclenche sans lever les doigts dès qu’ils ont parcouru assez de distance. Les balayages à 3 doigts du système doivent être désactivés."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指が十分に移動すると、指を離さなくても作動します。システムの3本指スワイプはオフにしておく必要があります。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手指移动足够距离即触发，无需抬起。须关闭系统自带的三指轻扫。"
-          }
-        }
-      }
-    },
-    "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 4 parmak kaydırmaları (Mission Control, masaüstleri) kapalı olmalı, yoksa ikisi de çalışır." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Löst aus, sobald die Finger weit genug bewegt wurden – ohne Anheben. Die systemeigenen Streichgesten mit 4 Fingern (Mission Control, Spaces) müssen deaktiviert sein, sonst wird beides ausgeführt."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Triggers once the fingers travel far enough, without lifting. The system’s own 4-finger swipes (Mission Control, Spaces) must be turned off, otherwise both will run."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se activa al recorrer suficiente distancia, sin levantar los dedos. Los gestos de 4 dedos del sistema (Mission Control, Spaces) deben estar desactivados; si no, se ejecutarán ambos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se déclenche dès que les doigts ont parcouru assez de distance, sans les lever. Les balayages à 4 doigts du système (Mission Control, Spaces) doivent être désactivés, sinon les deux s’exécuteront."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指が十分に移動すると、離さなくても実行されます。システムの4本指スワイプ(Mission Control、操作スペース)をオフにしてください。オンのままだと両方が実行されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手指移动足够距离后触发，无需抬起。必须关闭系统自带的四指轻扫(调度中心、空间),否则两者都会执行。"
-          }
-        }
-      }
-    },
     "Parmakları kıpırdatmadan bir an bekletin. Kaldırmadan tetiklenir." : {
       "localizations" : {
         "de" : {
@@ -6303,46 +5423,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "手指不要移动，轻触后抬起。"
-          }
-        }
-      }
-    },
-    "Parmakların ortalama yol alması bunu geçince jest tetiklenir." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Geste wird ausgelöst, sobald der durchschnittliche Fingerweg diesen Wert überschreitet."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The gesture triggers when the fingers’ average travel exceeds this."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El gesto se activa cuando el recorrido medio de los dedos supera este valor."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le geste se déclenche lorsque le déplacement moyen des doigts dépasse cette valeur."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指の平均移動量がこれを超えるとジェスチャが作動します。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手指的平均移动距离超过此值时触发手势。"
           }
         }
       }
@@ -6987,46 +6067,6 @@
         }
       }
     },
-    "Sağa kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach rechts streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Swipe right"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar a la derecha"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer vers la droite"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "右にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向右轻扫"
-          }
-        }
-      }
-    },
     "Sağdaki Space" : {
       "localizations" : {
         "de" : {
@@ -7223,46 +6263,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在等待在系统设置中批准"
-          }
-        }
-      }
-    },
-    "Sola kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach links streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Swipe left"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar a la izquierda"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer vers la gauche"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "左にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向左轻扫"
           }
         }
       }
@@ -7867,46 +6867,6 @@
         }
       }
     },
-    "Tetikleme mesafesi" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Auslösedistanz"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trigger distance"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Distancia de activación"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Distance de déclenchement"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "作動距離"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "触发距离"
-          }
-        }
-      }
-    },
     "TipTap" : {
       "localizations" : {
         "de" : {
@@ -8223,46 +7183,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未找到触控板"
-          }
-        }
-      }
-    },
-    "Trackpad'de bir jest deneyin." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Probiere eine Geste auf dem Trackpad aus."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Try a gesture on the trackpad."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Prueba un gesto en el trackpad."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Essayez un geste sur le trackpad."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "トラックパッドでジェスチャを試してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在触控板上试试手势。"
           }
         }
       }
@@ -8707,46 +7627,6 @@
         }
       }
     },
-    "Yan eksendeki hareketin ana eksene oranı. Düşükse yalnızca düz kaydırmalar geçer." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verhältnis der Querbewegung zur Hauptachse. Bei niedrigem Wert zählen nur gerade Streichbewegungen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ratio of cross-axis to main-axis movement. Lower values allow only straight swipes."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Proporción entre el movimiento en el eje transversal y en el principal. Si es baja, solo se aceptan deslizamientos rectos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rapport entre le mouvement transversal et le mouvement principal. Une valeur faible n’accepte que les balayages rectilignes."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "主方向の移動に対する横方向の移動の比率。低くすると、まっすぐなスワイプのみが認識されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "侧向移动与主方向移动之比。值越低，只有越笔直的轻扫才会被接受。"
-          }
-        }
-      }
-    },
     "Yapıştır" : {
       "localizations" : {
         "de" : {
@@ -9147,46 +8027,6 @@
         }
       }
     },
-    "Yukarı kaydır" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach oben streichen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Swipe up"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Deslizar hacia arriba"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Balayer vers le haut"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上にスワイプ"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "向上轻扫"
-          }
-        }
-      }
-    },
     "bilinmeyen tuş ya da değiştirici: “%@”" : {
       "localizations" : {
         "de" : {
@@ -9433,46 +8273,6 @@
         }
       }
     },
-    "eşleme yok" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "keine Zuweisung"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "not mapped"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "sin asignar"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "non attribué"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "割り当てなし"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未映射"
-          }
-        }
-      }
-    },
     "fazladan parmak indi" : {
       "localizations" : {
         "de" : {
@@ -9555,52 +8355,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "位移 %@ > %@"
-          }
-        }
-      }
-    },
-    "parmaklar aynı yöne gitmiyor: %@ < %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Finger nicht gleichgerichtet: %@ < %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "fingers not moving together: %@ < %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "los dedos no van en la misma dirección: %@ < %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "doigts pas dans la même direction : %@ < %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指が同じ方向に動いていない: %@ < %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "parmaklar aynı yöne gitmiyor: %1$@ < %2$@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "手指移动方向不一致：%@ < %@"
           }
         }
       }
@@ -9813,46 +8567,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "缺少按键：“%@”"
-          }
-        }
-      }
-    },
-    "Çapraz tolerans" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diagonaltoleranz"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diagonal tolerance"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tolerancia diagonal"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tolérance diagonale"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "斜め方向の許容度"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "斜向容差"
           }
         }
       }
@@ -10253,52 +8967,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "查找上一个"
-          }
-        }
-      }
-    },
-    "çapraz: yan/ana oran %@ > %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "diagonal: Verhältnis quer/Hauptachse %@ > %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "diagonal: cross/main ratio %@ > %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "diagonal: proporción transversal/principal %@ > %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "diagonale : rapport transversal/principal %@ > %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "斜め: 横/主方向の比率 %@ > %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "çapraz: yan/ana oran %1$@ > %2$@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "过于倾斜：侧向/主向比 %@ > %@"
           }
         }
       }
@@ -10899,6 +9567,206 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "⚠︎ 需要辅助功能权限…"
+          }
+        }
+      }
+    },
+    "Art arda iki kez dokunun. Çift dokunma eşlenirse aynı parmak sayısındaki tek dokunma, ikinci dokunuşu beklemek için biraz gecikir." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zweimal schnell hintereinander tippen. Ist Doppeltippen zugewiesen, wird einfaches Tippen mit derselben Fingeranzahl leicht verzögert, um auf das zweite Tippen zu warten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap twice in quick succession. If a double tap is mapped, the single tap with the same number of fingers is slightly delayed to wait for a second tap."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toca dos veces seguidas. Si se asigna un doble toque, el toque simple con el mismo número de dedos se retrasa un poco para esperar el segundo toque."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Touchez deux fois de suite. Si un double toucher est attribué, le toucher simple avec le même nombre de doigts est légèrement retardé pour attendre le second."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "続けて2回タップします。ダブルタップを割り当てると、同じ本数の指によるシングルタップは2回目のタップを待つため少し遅れます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速连续轻点两下。如果映射了轻点两下，相同手指数的单次轻点会稍作延迟，以等待第二次轻点。"
+          }
+        }
+      }
+    },
+    "Atadığınız bir jesti deneyin. Kısayolu çalıştırmadan ilgili satır vurgulanır." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probiere eine zugewiesene Geste aus, um ihre Zeile hervorzuheben und den Kurzbefehl als Vorschau zu sehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try an assigned gesture to highlight its row and preview its shortcut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prueba un gesto asignado para resaltar su fila y ver una vista previa del atajo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Essayez un geste attribué pour mettre sa ligne en évidence et prévisualiser son raccourci."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "割り当て済みのジェスチャを試すと、該当する行が強調表示され、ショートカットをプレビューできます。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "试做已分配的手势，对应行会高亮显示。预览时不会发送快捷键。"
+          }
+        }
+      }
+    },
+    "Trackpad'de atanmış bir jest deneyin." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Probiere eine zugewiesene Geste auf dem Trackpad aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try an assigned gesture on the trackpad."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prueba un gesto asignado en el trackpad."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Essayez un geste attribué sur le trackpad."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "トラックパッドで割り当て済みのジェスチャを試してください。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在触控板上试做已分配的手势。"
+          }
+        }
+      }
+    },
+    "kenar teması artık avuç içi olarak ayırt edilemiyor" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "edge contact could no longer be identified as a resting palm"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "der Kontakt am Rand ließ sich nicht mehr als Handballen erkennen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "el contacto en el borde ya no se pudo identificar como la palma de la mano"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "le contact sur le bord ne correspond plus à une paume au repos"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "縁の接触を手のひらとして判別できなくなりました"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法继续将边缘触点判定为掌缘"
+          }
+        }
+      }
+    },
+    "TipTap: %lld · Tıklama: %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TipTap: %1$lld · Click: %2$lld"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TipTap: %1$lld · Klick: %2$lld"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TipTap: %1$lld · Clic: %2$lld"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TipTap : %1$lld · Clic : %2$lld"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TipTap：%1$lld本 · クリック：%2$lld本"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "TipTap 按 %1$lld 指 · 按下点击按 %2$lld 指"
           }
         }
       }

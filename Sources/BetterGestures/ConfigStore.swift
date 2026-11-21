@@ -110,6 +110,10 @@ struct ConfigStore {
         }
         json["gestures"] = gestures
         var tuning = json["tuning"] as? [String: Any] ?? [:]
+        // Prune retired keys on the next settings edit, preserving unrelated fields.
+        for key in ["swipeMinDistance", "swipeMaxOffAxisRatio", "swipeMinFingerAgreement"] {
+            tuning.removeValue(forKey: key)
+        }
         for field in RecognizerTuning.Field.allCases {
             let before = baseline.tuning[keyPath: field.keyPath]
             let edit = local.tuning[keyPath: field.keyPath]
@@ -118,7 +122,7 @@ struct ConfigStore {
             guard saved == before || saved == edit else { throw Conflict(field: "tuning." + field.rawValue) }
             tuning[field.rawValue] = edit
         }
-        if !tuning.isEmpty { json["tuning"] = tuning }
+        if json["tuning"] != nil || !tuning.isEmpty { json["tuning"] = tuning }
         if local.excludedBundleIDs != baseline.excludedBundleIDs {
             let removed = baseline.excludedBundleIDs.subtracting(local.excludedBundleIDs)
             let added = local.excludedBundleIDs.subtracting(baseline.excludedBundleIDs)

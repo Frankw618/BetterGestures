@@ -24,18 +24,6 @@ extension Gesture {
         case .twoAnchorTipTapRight: String(localized: "TipTap sağ · 2 sabit")
         case .twoFingerTipTapLeft: String(localized: "TipTap sol · 2 parmakla")
         case .twoFingerTipTapRight: String(localized: "TipTap sağ · 2 parmakla")
-        case .threeFingerSwipeLeft: String(localized: "3 parmak sola kaydır")
-        case .threeFingerSwipeRight: String(localized: "3 parmak sağa kaydır")
-        case .threeFingerSwipeUp: String(localized: "3 parmak yukarı kaydır")
-        case .threeFingerSwipeDown: String(localized: "3 parmak aşağı kaydır")
-        case .fourFingerSwipeLeft: String(localized: "4 parmak sola kaydır")
-        case .fourFingerSwipeRight: String(localized: "4 parmak sağa kaydır")
-        case .fourFingerSwipeUp: String(localized: "4 parmak yukarı kaydır")
-        case .fourFingerSwipeDown: String(localized: "4 parmak aşağı kaydır")
-        case .fiveFingerSwipeLeft: String(localized: "5 parmak sola kaydır")
-        case .fiveFingerSwipeRight: String(localized: "5 parmak sağa kaydır")
-        case .fiveFingerSwipeUp: String(localized: "5 parmak yukarı kaydır")
-        case .fiveFingerSwipeDown: String(localized: "5 parmak aşağı kaydır")
         case .threeFingerClick: String(localized: "3 parmak tıklama")
         case .fourFingerClick: String(localized: "4 parmak tıklama")
         case .fiveFingerClick: String(localized: "5 parmak tıklama")
@@ -47,10 +35,6 @@ extension Gesture {
         switch kind {
         case .tap(let fingers), .doubleTap(let fingers), .hold(let fingers), .click(let fingers):
             String(localized: "\(fingers) parmak")
-        case .swipe(_, .left): String(localized: "Sola kaydır")
-        case .swipe(_, .right): String(localized: "Sağa kaydır")
-        case .swipe(_, .up): String(localized: "Yukarı kaydır")
-        case .swipe(_, .down): String(localized: "Aşağı kaydır")
         case .tipTap: title
         }
     }
@@ -70,7 +54,7 @@ extension Gesture {
 }
 
 enum GestureGroup: CaseIterable, Identifiable {
-    case taps, doubleTaps, holds, clicks, threeFingerSwipes, fourFingerSwipes, fiveFingerSwipes, tipTap
+    case taps, doubleTaps, holds, clicks, tipTap
 
     var id: Self { self }
 
@@ -80,9 +64,6 @@ enum GestureGroup: CaseIterable, Identifiable {
         case .doubleTaps: String(localized: "Çift dokunuş")
         case .holds: String(localized: "Basılı tutma")
         case .clicks: String(localized: "Tıklama")
-        case .threeFingerSwipes: String(localized: "3 parmak kaydırma")
-        case .fourFingerSwipes: String(localized: "4 parmak kaydırma")
-        case .fiveFingerSwipes: String(localized: "5 parmak kaydırma")
         case .tipTap: String(localized: "TipTap")
         }
     }
@@ -90,12 +71,9 @@ enum GestureGroup: CaseIterable, Identifiable {
     var footer: String {
         switch self {
         case .taps: String(localized: "Parmakları kıpırdatmadan kısa süre değdirip kaldırın.")
-        case .doubleTaps: String(localized: "Art arda iki kez dokunun. Çift dokunma eşlenirse aynı parmak sayısındaki tek dokunma, ikinci dokunuşu beklemek için biraz gecikir. Eşlenmemiş çift dokunmalar yalnızca bu pencere öndeyken tanınır.")
+        case .doubleTaps: String(localized: "Art arda iki kez dokunun. Çift dokunma eşlenirse aynı parmak sayısındaki tek dokunma, ikinci dokunuşu beklemek için biraz gecikir.")
         case .holds: String(localized: "Parmakları kıpırdatmadan bir an bekletin. Kaldırmadan tetiklenir.")
         case .clicks: String(localized: "Parmaklar dururken trackpad'e bastırıp tıklayın. Eşlenmiş tıklama jesti tetiklendiğinde tıklamanın kendisi uygulamaya gitmez. Eşlenmemişse tıklama normal çalışır.")
-        case .threeFingerSwipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 3 parmak kaydırmaları kapalı olmalı.")
-        case .fourFingerSwipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir. Sistemin kendi 4 parmak kaydırmaları (Mission Control, masaüstleri) kapalı olmalı, yoksa ikisi de çalışır.")
-        case .fiveFingerSwipes: String(localized: "Parmaklar yeterince yol alınca, kaldırmadan tetiklenir.")
         case .tipTap: String(localized: "Sabit parmaklar kalkmadan art arda dokunabilirsiniz.")
         }
     }
@@ -107,9 +85,6 @@ enum GestureGroup: CaseIterable, Identifiable {
         case .doubleTaps: kinds = (3...5).map(Gesture.Kind.doubleTap)
         case .holds: kinds = (3...5).map(Gesture.Kind.hold)
         case .clicks: kinds = (3...5).map(Gesture.Kind.click)
-        case .threeFingerSwipes: kinds = Gesture.SwipeDirection.allCases.map { .swipe(3, $0) }
-        case .fourFingerSwipes: kinds = Gesture.SwipeDirection.allCases.map { .swipe(4, $0) }
-        case .fiveFingerSwipes: kinds = Gesture.SwipeDirection.allCases.map { .swipe(5, $0) }
         case .tipTap: kinds = Gesture.TipTapLayout.allCases.flatMap { [.tipTap($0, right: false), .tipTap($0, right: true)] }
         }
         return kinds.compactMap(Gesture.matching)

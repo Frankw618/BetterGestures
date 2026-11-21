@@ -15,10 +15,8 @@ struct GestureCatalogTests {
 
     @Test func handEditedTuningValuesFitTheLabelAndKeepSmallPositiveThresholdsDistinctFromZero() {
         #expect(GestureMeasurement.distance(.greatestFiniteMagnitude).count < 24)
-        #expect(GestureMeasurement.ratio(.greatestFiniteMagnitude).count < 24)
         #expect(GestureMeasurement.axisDistances(1e90, width: 140, height: 80).count < 55)
         #expect(GestureMeasurement.distance(1e-100) != GestureMeasurement.distance(0))
-        #expect(GestureMeasurement.ratio(1e-100) != GestureMeasurement.ratio(0))
         #expect(GestureMeasurement.duration(1e-100) != GestureMeasurement.duration(0))
     }
 
@@ -36,7 +34,7 @@ struct GestureCatalogTests {
 
     @Test func aThresholdRejectionShowsDistinctValuesEvenWhenTheyRoundToTheSameLabel() {
         for (value, limit, unit) in [(0.03023, 0.03, RecognizerTuning.Field.Unit.distance),
-                                     (0.3001, 0.3000, .duration), (0.5501, 0.55, .ratio),
+                                     (0.3001, 0.3000, .duration),
                                      (0.03.nextDown, 0.03, .distance)] {
             let (actual, threshold) = GestureMeasurement.comparison(value, limit, as: unit)
             #expect(actual != threshold)

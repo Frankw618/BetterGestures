@@ -1,12 +1,16 @@
 # BetterGestures
 
-This personal build of BetterGestures adds window-focused TipTap shortcuts, Command-click, and two application hotkeys. It supports the built-in trackpad and Magic Trackpad. Build from the `personal/multitouch-mappings` branch for the mappings below.
+This personal macOS menu bar app maps trackpad gestures to shortcuts. With the default mappings, a third finger tapping to the left or right of two resting fingers sends ⌘W or ⌘T to the window under the pointer. A three-finger tap sends a Command-click. The built-in trackpad and Magic Trackpad are supported. Early release and rapid re-drag are optional features for the built-in trackpad.
 
-![Upstream Gestures pane with example bindings](docs/settings.png)
+Build from the `personal/multitouch-mappings` branch. Settings includes 75 shortcut presets, a live contact display and a gesture history with delivery outcomes. The interface is available in English, Türkçe, Deutsch, Español, Français, 日本語 and 简体中文.
 
-- Assign a shortcut by recording it or by picking one of ~75 presets (tabs, browser, editing, windows, Spaces, screenshots…).
-- The Live view draws your fingers and shows recent gesture recognition and shortcut delivery results.
-- Localized in English, Türkçe, Deutsch, Español, Français, 日本語 and 简体中文.
+## Current personal build
+
+On November 20, 2026, the installed **1.1.15 (build 27)** bundle matched the verified local build. The installed rollback slot held **1.1.15 (build 26)**.
+
+- In a built-in trackpad test, the first native title-bar drag was followed by **six rapid re-drags** under the same native mouse event number. All six moved the Settings window and received a paired mouse-down and mouse-up. The application log subsequently recorded **two right and three left TipTaps** in Settings preview.
+- In the idle Live pane, average CPU dropped from **12.91% on build 26 to 0.025% on build 27**, using one CPU core as 100%. Each build had 57 one-second samples after the pane settled. The foreground app was Codex.
+- The verification and hardware records are local to this checkout, under `build.noindex/validation/build-27/`. Start with `implementation.md` for the test scope, the isolated action-receiver results and the signed installation comparison. Finder file drops, text selection and Magic Trackpad were outside this build's hands-on acceptance run.
 
 > [!WARNING]
 > Raw touches come from Apple's private `MultitouchSupport.framework`. It is not public API and may break with a macOS update. The app is not sandboxed and is not meant for the App Store.
@@ -33,9 +37,7 @@ When Accessibility returns a window, BetterGestures checks its owner and window 
 
 Immediately before posting a shortcut's main key, BetterGestures checks the live recipient. Window-focused shortcuts also check focus and the pointer hit at the original point. If BetterGestures has already pressed a modifier, it gives this last check up to 35 ms within the original deadline, then releases any modifiers it owns.
 
-Command-click presses Command 80 ms before sending the mouse click and releases it immediately afterward. This timing lets a three-finger tap open a Bilibili recommendation in a new Safari tab while the original video keeps playing. If Command is already held, the gesture sends the click immediately and leaves the key held.
-
-The click uses the original pointer position. If the window receiving the click or the foreground app changes before mouse-down, BetterGestures cancels it. A window in the background can still receive a Command-click. Keyboard shortcuts also borrow requested modifiers that are already held.
+Command-click uses the original pointer position. If BetterGestures needs to press Command, it waits 80 ms before the mouse click and releases Command afterward. A Command key already held by the user skips this wait and stays held. Both paths check the receiving window, foreground app and action policy immediately before mouse-down. A background window can receive a Command-click. Keyboard shortcuts also borrow requested modifiers that are already held.
 
 A mapped two-resting-finger TipTap gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. The action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
 
@@ -49,35 +51,28 @@ Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with 
 2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to copy the verified bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
 3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The menu bar icon is visible by default.
 
-The [original author's releases](https://github.com/ozberkdicle/BetterGestures/releases) distribute the upstream edition. Both editions use the same configuration path. Keep a copy of your personal config before switching editions.
+The personal branch descends from upstream v1.1 (`4889439`). Both editions use the same configuration path. Keep a copy of your personal config before switching editions. [Upstream releases](https://github.com/ozberkdicle/BetterGestures/releases)
 
 ## Update the personal build
 
 1. From the personal branch, check for upstream changes as described in [AGENTS.md](AGENTS.md). Compare relevant changes with the local implementation and select the commits or parts needed for the task.
-2. For an update that changes the executable or bundled resources, increment the build number in `Support/Info.plist` before building. Run `make test` and `make app`. For build or installation changes, also run `make test-packaging`. Use `make app APP_BUILD_DIR=/absolute/path/to/output` to build beside an active copy.
+2. For an update that changes the executable or bundled resources, increment the build number in `Support/Info.plist` before building. Run `make verify` for the Swift, bridge and packaging suites and a signed local build. Each attempt gets a directory matching `<APP_BUILD_DIR>/validation/build-<number>/verify.*`. A successful run contains `PASS`, the before/after input manifests, logs and `executable.sha256`. The default `APP_BUILD_DIR` is `build.noindex`. Choose another output directory to build beside an active copy.
 3. Quit the currently running BetterGestures and run `make install-built` to install the exact bundle you just verified. If you specified `APP_BUILD_DIR` in step 2, pass the same directory here. Launch the installed copy. Confirm that each TipTap acts on the window under the pointer, that a three-finger tap Command-clicks, and that each application hotkey opens the expected application. Keep the known-good rollback until the new version passes this check.
 
 ## Roll back
 
-The November 20, 2026 update installed **1.1.15 (build 22)**. The default staged app matches the installation. The installed rollback slot contains **1.1.15 (build 21)**. Build 22 consolidated frame and recognizer locking and passed all 218 Swift tests, the touch-bridge and packaging suites, and 49 tests under Thread Sanitizer.
-
-Build 21 was tested on the built-in trackpad for left and right TipTaps, haptic feedback and three-finger dragging. Its recording inputs and replay results are under `build.noindex/validation/build-21/`. Builds 17 and 18 have signed app backups and archive checksums under `rollbacks.noindex/`.
-
-Build 19 passed 207 Swift tests, the C touch-bridge tests, and the isolated packaging and rollback suite. Replaying the original six-tap palm and control sequences produced three left and three right TipTaps in each. Local validation records are kept under `build.noindex/validation/`.
-
-Build 18 passed 201 Swift tests, the C touch-bridge tests, and the installation and rollback suite. Replaying the recorded six-tap palm sequence recovered all three left and all three right TipTaps. A separate AppKit receiver accepted all 48 actions from each version in a controlled timing comparison with output directed to that receiver’s PID.
-
-Build 16 passed 181 Swift tests, the C touch-bridge tests, and the isolated packaging, rollback and release-recovery tests. On macOS 27.3, a temporary AppKit window received one ⌘W, one ⌘T and one paired Command-click from the installed process when the three default gestures were performed on the built-in trackpad. The fixture consumed these inputs in its own window. The Safari/Bilibili playback check was last performed with build 13 (`personal/v1.1.8-build.13`).
-
-Build 10 is also archived under `rollbacks.noindex/bettergestures-personal-1.1.5-build-10-ad7e0e3.zip` with an adjacent SHA-256 file. Later updates can replace the rollback slot. To check which build is available before rolling back, run:
+The previous installed bundle is available to `make rollback`. Later updates can replace this slot. Check its build number before restoring it.
 
 ```sh
 plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
 ```
 
-Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. This restores the previous installed bundle. Your saved gesture bindings live separately in `~/.config/better-gestures/config.json`.
+Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. When both bundles are healthy, the command swaps the two copies, so the other version becomes the new rollback. Your saved gesture bindings live separately in `~/.config/better-gestures/config.json`.
 
-The last personally tested version before the icon update, **1.1.1 (3)**, is archived under `rollbacks.noindex/` and tagged `personal/v1.1.1-build.3`. The first tested version, **1.1 (2)**, is also archived there. Each ZIP has an adjacent SHA-256 file. These local backups survive `make clean`. To restore build 3 from its archive, quit BetterGestures and run the following from the repository:
+<details>
+<summary>Restore an older signed archive</summary>
+
+Local ZIPs for builds 2, 3, 10, 17 and 18 are kept under `rollbacks.noindex/`, each with an adjacent SHA-256 file. These backups survive `make clean`. Build 3, tagged `personal/v1.1.1-build.3`, is the last personally tested version before the icon update. To restore it, quit BetterGestures and run these commands from the repository.
 
 ```sh
 (cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1.1-build-3-b6ddd77.zip.sha256) && (
@@ -89,20 +84,25 @@ The last personally tested version before the icon update, **1.1.1 (3)**, is arc
 )
 ```
 
+</details>
+
 ## Development commands
 
 | Command | Effect |
 |---|---|
 | `make test` | Run the regression tests |
 | `make test-packaging` | Exercise failed builds, installation and rollback in a temporary directory |
+| `make verify` | Test and sign a local candidate, then verify that its inputs stayed identical throughout the run |
 | `make app` | Build and sign the local app bundle |
+| `make install-built` | Install the signed bundle already in `APP_BUILD_DIR` to `INSTALL_DIR` (default `~/Applications`) |
+| `make rollback` | Restore the previous signed copy from the rollback slot beside the installed app |
 | `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
 | `make run` / `make settings` | Install and launch the app, optionally opening Settings |
 | `make debug` / `make logs` | Start the installed app with raw touch logging, or follow the running app's unified logs |
 | `make clean` | Clear SwiftPM build products from its recognized `.build/` cache. Preserve staged apps, releases, ZIP links, validation records, rollbacks and other files under `build/` and `build.noindex/`. |
 | `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
-A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. A retry checks the saved app and archive before restoring the link, including when a newer build has already been published. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
+A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. An identical retry verifies the saved app, archive, source digest and executable before restoring the link, and skips a second notarization. Concurrent attempts to publish the same build share that result. A later build is verified before an older one can be added to the release directory. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
 
 ## Gestures
 
@@ -114,12 +114,13 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 | `tipTapRight` / `tipTapLeft` | One finger rests, another taps to its right / left (repeatable) |
 | `twoAnchorTipTapRight` / `Left` | Two fingers rest, a third taps to the right / left |
 | `twoFingerTipTapRight` / `Left` | One finger rests, two fingers tap together to the right / left |
-| `threeFingerSwipeLeft` / `Right` / `Up` / `Down`, same for `fourFinger…` and `fiveFinger…` | Swipe with 3 / 4 / 5 fingers; fires once, as soon as the distance is reached |
 | `threeFingerClick` / `fourFingerClick` / `fiveFingerClick` | Press the trackpad down (physical click) with 3 / 4 / 5 fingers on it. When mapped, the click itself never reaches the app |
 
-During normal use, a single tap waits for a possible second tap only when the double tap with the same finger count is mapped. Settings preview also waits for unassigned double taps so you can try them in Live.
+Only assigned gestures are recognized, including in Settings preview. With just the single tap assigned, two quick three-finger taps produce two separate Command-clicks on the default mapping. Assigning the corresponding double tap enables its waiting window. macOS handles trackpad swipes.
 
-Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate in gestures. On the built-in trackpad, a contact resting alone in a lower corner can be identified as a palm when fingers land well away from it on both axes. A two-resting-finger TipTap can also ignore one distant, steady corner contact that arrives with the fingers or during the tap. This second rule applies to that TipTap only. Live outlines the ignored contact and counts the participating fingers. Magic Trackpad keeps its normal contact counting, and a Magic Mouse is ignored.
+Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate. On the built-in trackpad the palm filter examines the bottom 6%, the outer 6% on either side and the lower corners (outer 8% and bottom 12%). It considers how far apart the contacts are and when they landed. A hand resting at the edge can be confirmed after 100 ms when a small group of fingertips lands well inside the pad. A palm arriving during a gesture needs corroborating finger movement or landing order. Four contacts landing together and remaining still keep their four-finger count.
+
+A two-resting-finger TipTap can temporarily exclude a distant edge contact before it qualifies for all gestures. Live outlines that contact and shows separate TipTap and physical-click counts while they differ. A late correction cannot issue a shortcut by itself. A palm confirmed across gestures stays excluded until lift. External trackpads keep their ordinary finger counting. Magic Mouse is ignored.
 
 A hold requires the fingers to remain inside the movement tolerance throughout the hold. A two-finger TipTap requires a frame where both tapping fingers are down. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
 
@@ -128,17 +129,21 @@ A hold requires the fingers to remain inside the movement tolerance throughout t
 Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
-- **Live** shows finger positions and orders gestures by recognition time. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
+- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
-While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. With click capture active, preview consumes recognized three-, four- and five-finger physical clicks, including unassigned ones. Leaving preview discards pending taps and waits for fingers still touching the trackpad to lift. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts and any lifted tap still waiting for a possible double tap. The two global application hotkeys remain active.
+**Settings → General → Optimize three-finger dragging** is off by default. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation.
+
+While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. Assigned physical clicks are consumed in preview. Unassigned clicks pass through to macOS. Leaving preview discards pending taps. Ordinary contacts already on the trackpad must lift before starting another gesture. An active optimized drag can continue across the change of foreground, end on the first lift, and leave the other two fingers available for a fresh TipTap. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts and any lifted tap still waiting for a possible double tap. The two global application hotkeys remain active.
 
 ## Config
 
-Gesture bindings, recognition thresholds, and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. Menu bar visibility, gesture enablement, and debug logging are saved in macOS user preferences. A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
+Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement, debug logging and the app’s **Optimize three-finger dragging** switch. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
+
+A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 
 ```json
 {
@@ -151,7 +156,9 @@ Gesture bindings, recognition thresholds, and excluded application bundle IDs li
 }
 ```
 
-Modifiers: `cmd`, `shift`, `alt`/`opt`, `ctrl`, `fn`. Keys are physical ANSI positions (for example `]` is the key where `]` is on a US keyboard); `keycode:30` gives a raw key code. On non-US layouts prefer layout-independent keys such as `tab`, arrows and letters. Arrow and function keys are sent with the same `fn` flag a real keyboard sets, so system shortcuts like `ctrl+right` (move one Space) match.
+Supported modifiers are `cmd`, `shift`, `alt`/`opt`, `ctrl` and `fn`. Key names refer to physical US ANSI positions. For example, `]` and `keycode:30` identify the same key. On a different layout, record the physical key in Settings or use its raw key code. Arrow, function and numeric keypad keys carry their corresponding hardware flags when sent.
+
+Older configurations load with their existing tap, TipTap, hold and click bindings. A subsequent settings edit removes retired swipe entries while preserving unrelated fields.
 
 When saving from Settings, BetterGestures reads the current file and merges edits to different fields. If an external editor changed the same field, Settings keeps the value on disk and identifies the conflict. You can then reapply the change. Recording a shortcut transfers keyboard capture to that field; leaving the window ends recording.
 
@@ -169,9 +176,6 @@ The optional `tuning` section overrides thresholds; missing fields keep their de
 | `tipTapMaxDuration` | 0.30 | TipTap: maximum time the tapping finger stays down |
 | `tipTapMaxMovement` | 0.03 | TipTap: maximum movement of the tapping finger |
 | `tipTapPairWindow` | 0.08 | Two-finger TipTap: the second tapping finger must land within this time |
-| `swipeMinDistance` | 0.12 | Swipe: average distance that triggers it |
-| `swipeMaxOffAxisRatio` | 0.6 | Swipe: maximum cross-axis / main-axis ratio (rejects diagonal swipes) |
-| `swipeMinFingerAgreement` | 0.5 | Swipe: each finger must move at least this share of the average in the same direction (rejects pinch and rotate) |
 
 ## Signing and Accessibility permission
 
@@ -183,11 +187,27 @@ To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without
 
 ## Project layout
 
-- `Sources/GestureCore`: pure logic with no AppKit dependency: touch frame model, the gesture recognizer state machine (`GestureRecognizer`), config and shortcut parsing. Covered by `swift test`.
-- `Sources/MultitouchBridge`: a small C bridge to `MultitouchSupport.framework` (loaded with `dlopen`). It listens to every connected trackpad and rescans on plug/unplug and wake. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
-- `Sources/BetterGestures` contains the menu bar app, touch pipeline, shortcut sender (CGEvent), event tap for physical clicks, and SwiftUI settings window.
-- `Support/BetterGestures.icon`: editable Icon Composer document with a pine-green trackpad and three sage-green fingertip contacts for the Finder and Dock icon. The build compiles the layered asset and a fallback icon for earlier macOS releases. The monochrome status item is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
-- `Support/`: `Info.plist`, the string catalog `Localizable.xcstrings`, and `build-app.sh`, which assembles, localizes and signs the `.app`.
+- `Sources/GestureCore/` holds the touch-frame model, palm filtering, gesture recognition, configuration and shortcut parsing. It has no AppKit dependency.
+- `Sources/MultitouchBridge/` loads the private framework and delivers contact frames to Swift. The app rescans devices on connection changes or wake. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
+- In `Sources/BetterGestures/`, `TouchPipeline.swift` coordinates each device’s touch and button state. `TouchPipeline+Live.swift` delivers changed snapshots to the Live pane. `NativeDragReleaseTracker.swift` checks finger movement, while `InputFilter.swift` and `DragOwnership.swift` route the original and generated mouse sequences.
+- `GestureActionDispatcher.swift` reserves actions in recognition order, coordinates target capture and dispatches them on the serial shortcut queue. `ShortcutSender.swift` and `PointerWindow.swift` validate the recipient and send the input. `ConfigStore.swift` merges configuration edits. `ApplicationHotKeys.swift` manages the two app-launch shortcuts.
+- `Support/` contains the bundle metadata, string catalog and editable Icon Composer document. `build-app.sh` assembles and signs the app, `verify-build.zsh` records the verification run, `publish-app.swift` handles local installation and rollback, and `release.sh` prepares the notarized distribution archive. The menu bar icon is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
+
+<details>
+<summary>Earlier personal builds and validation</summary>
+
+Local evidence for these builds is kept under `build.noindex/validation/build-<number>/` when available.
+
+| Build | Record |
+|---|---|
+| 24–26 | Build 24 introduced early release. Build 25 recovered rapid three-finger movement while macOS was still sending the previous drag number. Its built-in trackpad trial produced six re-drags and its app log recorded **14 preview TipTaps** (9 right, 5 left). Build 26 added cleanup for interrupted or late mouse events and reproduced all six re-drags offline. |
+| 21–23 | Build 21 was tested on hardware for left/right TipTaps, haptic feedback and three-finger dragging. Build 22 consolidated snapshot locking and passed 218 Swift tests, plus a separate 49-test Thread Sanitizer run. Build 23 passed 221 Swift tests and the bridge and packaging checks. Its recorded palm/control inputs and derived variations were replayed offline. |
+| 17–19 | Build 18 passed 201 Swift tests and recovered three left and three right TipTaps from the recorded palm sequence. A dedicated AppKit receiver accepted 48 actions per version in the build 17/18 comparison. Build 19 passed 207 Swift tests and reproduced the same six TipTaps on both the palm and control recordings. Builds 18 and 19 also passed their bridge and packaging suites. |
+| 13–16 | Build 16 passed 181 Swift tests, the C bridge tests and isolated packaging/recovery checks. On macOS 27.3 a dedicated receiver took one ⌘W, one ⌘T and one Command-click performed on the built-in trackpad. The Safari/Bilibili playback check was last performed with build 13 (`personal/v1.1.8-build.13`). |
+
+The [upstream Settings screenshot](docs/settings.png) illustrates the original edition’s example bindings.
+
+</details>
 
 ## Translations
 

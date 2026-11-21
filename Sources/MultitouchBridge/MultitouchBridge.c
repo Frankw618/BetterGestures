@@ -32,7 +32,7 @@ typedef struct {
 typedef void *MTDeviceRef;
 typedef void (*MTContactCallback)(MTDeviceRef, MTTouch *, int, double, int);
 
-// the sdk has no .tbd for the private framework, so symbols are loaded at runtime.
+// Resolve this private framework at runtime so missing entry points can be handled.
 static struct {
     bool loaded;
     CFMutableArrayRef (*createList)(void);
@@ -84,6 +84,9 @@ static bool active[MAX_DEVICES];
 static int deviceCount;
 
 static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, double timestamp, int frame) {
+    // Only an actual zero-contact frame means every finger lifted. A missing or
+    // truncated buffer cannot safely finish a tap or release a drag.
+    if (count < 0 || count > MAX_TOUCHES || (count > 0 && !touches)) return;
     pthread_mutex_lock(&lock);
     int index = 0;
     while (index < deviceCount && (devices[index] != device || !active[index])) index++;
@@ -98,8 +101,7 @@ static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, dou
     pthread_mutex_unlock(&lock);
 
     MTBTouch out[MAX_TOUCHES];
-    int n = !touches || count < 0 ? 0 : (count < MAX_TOUCHES ? count : MAX_TOUCHES);
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < count; i++) {
         const MTTouch *t = &touches[i];
         out[i] = (MTBTouch){
             .identifier = t->identifier,
@@ -111,7 +113,7 @@ static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, dou
             .pressure = t->pressure,
         };
     }
-    void *item = handler(context, id, builtIn, out, n, timestamp, frame);
+    void *item = handler(context, id, builtIn, out, count, timestamp, frame);
     pthread_mutex_lock(&lock);
     nextToRecognize++;
     if (!item) inFlight--;

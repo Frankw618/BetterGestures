@@ -20,18 +20,6 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
     /// one finger rests, two fingers tap together.
     case twoFingerTipTapRight
     case twoFingerTipTapLeft
-    case threeFingerSwipeLeft
-    case threeFingerSwipeRight
-    case threeFingerSwipeUp
-    case threeFingerSwipeDown
-    case fourFingerSwipeLeft
-    case fourFingerSwipeRight
-    case fourFingerSwipeUp
-    case fourFingerSwipeDown
-    case fiveFingerSwipeLeft
-    case fiveFingerSwipeRight
-    case fiveFingerSwipeUp
-    case fiveFingerSwipeDown
     /// press the trackpad down (a physical click) while the fingers are on it.
     case threeFingerClick
     case fourFingerClick
@@ -39,10 +27,9 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
 
     public var id: String { rawValue }
 
-    public enum SwipeDirection: CaseIterable, Hashable, Sendable { case left, right, up, down }
     public enum TipTapLayout: CaseIterable, Hashable, Sendable { case oneAnchor, twoAnchors, twoTappers }
     public enum Kind: Hashable, Sendable {
-        case tap(Int), doubleTap(Int), hold(Int), click(Int), swipe(Int, SwipeDirection)
+        case tap(Int), doubleTap(Int), hold(Int), click(Int)
         case tipTap(TipTapLayout, right: Bool)
     }
 
@@ -61,18 +48,6 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
         case .threeFingerClick: .click(3)
         case .fourFingerClick: .click(4)
         case .fiveFingerClick: .click(5)
-        case .threeFingerSwipeLeft: .swipe(3, .left)
-        case .threeFingerSwipeRight: .swipe(3, .right)
-        case .threeFingerSwipeUp: .swipe(3, .up)
-        case .threeFingerSwipeDown: .swipe(3, .down)
-        case .fourFingerSwipeLeft: .swipe(4, .left)
-        case .fourFingerSwipeRight: .swipe(4, .right)
-        case .fourFingerSwipeUp: .swipe(4, .up)
-        case .fourFingerSwipeDown: .swipe(4, .down)
-        case .fiveFingerSwipeLeft: .swipe(5, .left)
-        case .fiveFingerSwipeRight: .swipe(5, .right)
-        case .fiveFingerSwipeUp: .swipe(5, .up)
-        case .fiveFingerSwipeDown: .swipe(5, .down)
         case .tipTapLeft: .tipTap(.oneAnchor, right: false)
         case .tipTapRight: .tipTap(.oneAnchor, right: true)
         case .twoAnchorTipTapLeft: .tipTap(.twoAnchors, right: false)
@@ -135,14 +110,20 @@ public struct GestureConfig: Sendable, Equatable, Codable {
         self.tuning = tuning
     }
 
+    // Older files may still carry the removed system swipe mappings. Keep other unknown
+    // names so a typo or a newer configuration still gets its normal warning.
+    private static let retiredGestures = Set(["three", "four", "five"].flatMap { fingers in
+        ["Left", "Right", "Up", "Down"].map { fingers + "FingerSwipe" + $0 }
+    })
+
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        gestures = try c.decode([String: String].self, forKey: .gestures)
+        gestures = try c.decode([String: String].self, forKey: .gestures).filter { !Self.retiredGestures.contains($0.key) }
         excludedBundleIDs = try c.decodeIfPresent(Set<String>.self, forKey: .excludedBundleIDs) ?? []
         tuning = try c.decodeIfPresent(RecognizerTuning.self, forKey: .tuning) ?? RecognizerTuning()
     }
 
-    /// unmapped gestures are still recognized and show up in the debug log as "no mapping".
+    /// New configurations start with the three personal bindings.
     public static let `default` = GestureConfig(gestures: [
         Gesture.threeFingerTap.rawValue: "cmd+click",
         Gesture.twoAnchorTipTapLeft.rawValue: "focus+cmd+w",

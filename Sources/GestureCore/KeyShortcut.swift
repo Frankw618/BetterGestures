@@ -55,7 +55,7 @@ public struct KeyShortcut: Sendable, Equatable, CustomStringConvertible {
     /// when recording, that flag isn't counted as a modifier; it's added back when sending.
     public static func hardwareSetsFunctionFlag(keyCode: UInt16) -> Bool {
         switch keyCode {
-        case 96...101, 103, 105...107, 109, 111, 113...126: true
+        case 64, 79, 80, 90, 96...101, 103, 105...107, 109, 111, 113...126: true
         default: false
         }
     }

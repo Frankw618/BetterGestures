@@ -11,11 +11,22 @@ struct GeneralPane: View {
             Section("Durum") {
                 Toggle("Jestler etkin", isOn: $state.isEnabled)
                     .toggleStyle(.switch)
+                Toggle(isOn: $state.optimizeThreeFingerDrag) {
+                    Text("Üç parmakla sürüklemeyi iyileştir")
+                    if state.optimizeThreeFingerDrag && !state.nativeThreeFingerDragEnabled {
+                        Text("Önce macOS Erişilebilirlik ayarlarında üç parmakla sürüklemeyi açın.")
+                    } else {
+                        Text("Yerleşik trackpad’de bir parmağınızı kaldırarak sürüklemeyi bitirin. Diğer iki parmağınız TipTap için yerinde kalabilir.")
+                    }
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("Üç parmakla sürüklemeyi iyileştir")
                 Toggle(isOn: Binding(get: { !showsMenuBarIcon }, set: { showsMenuBarIcon = !$0 })) {
                     Text("Menü çubuğu simgesini gizle")
                     Text("Ayarları yeniden açmak için Uygulamalar klasöründen BetterGestures’ı açın.")
                 }
                 .toggleStyle(.switch)
+                .accessibilityLabel("Menü çubuğu simgesini gizle")
                 LabeledContent("Erişilebilirlik izni") {
                     if state.isAccessibilityTrusted {
                         Label("Verildi", systemImage: "checkmark.circle.fill")
@@ -110,6 +121,7 @@ struct GeneralPane: View {
                     Text("Her kare konsola ve unified log'a yazılır. Terminalde make logs ile izleyin.")
                 }
                 .toggleStyle(.switch)
+                .accessibilityLabel("Ham dokunmaları logla")
             } header: {
                 Text("Geliştirici")
             }
