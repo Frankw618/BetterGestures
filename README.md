@@ -10,8 +10,9 @@ On November 23, 2026, **1.1.15 (build 28)** was installed from the verified loca
 
 - Window-focused shortcuts now use the system's actual focused surface. A nonactivating panel can receive its shortcut while another application remains frontmost; sheets retain their own identity instead of being replaced by their containing window.
 - All 296 Swift tests, the C touch bridge and 18 packaging/input-integrity checks passed. A controlled receiver passed **18/18** trials across ordinary windows, a same-process sibling, an empty window, a custom responder, a sheet and a nonactivating panel. Each received the complete key pair in the intended window. The panel kept the other process frontmost throughout delivery.
-- In the same receiver, build 27 rejected the sheet (`targetChanged`) and the panel (`focusFailed`). The panel received only the paired modifier transitions, confirming the main key was cancelled. Spotlight remains for separate hands-on testing; this build adds no Spotlight-specific behavior.
+- In the same receiver, build 27 rejected the sheet (`targetChanged`) and the panel (`focusFailed`). The panel received only the paired modifier transitions, confirming the main key was cancelled. On November 24, 2026, the user also confirmed that Spotlight worked in their own test. This build adds no Spotlight-specific behavior.
 - Evidence is under `build.noindex/validation/build-28/implementation.md`. The [controlled receiver instructions](Support/FocusAcceptance/README.md) document the production-path fixture and its scope.
+- November 24 closeout kept the installed app unchanged and hardened the acceptance tools: exclusive build/run ownership, cancellation with one cleanup path, and immutable source snapshots with a matching replay runner. The tool regressions run without opening apps through `make test-tools`.
 
 ### Earlier build 27 validation
 
@@ -104,7 +105,8 @@ Local ZIPs for builds 2, 3, 10, 17 and 18 are kept under `rollbacks.noindex/`, e
 | Command | Effect |
 |---|---|
 | `make test` | Run the regression tests |
-| `make test-packaging` | Exercise failed builds, installation and rollback in a temporary directory |
+| `make test-tools` | Check the controlled receiver builder and runner with inert compiler, signer and app-launch stubs; opens no windows |
+| `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
 | `make verify` | Test and sign a local candidate, then verify that its inputs stayed identical throughout the run |
 | `make app` | Build and sign the local app bundle |
 | `make install-built` | Install the signed bundle already in `APP_BUILD_DIR` to `INSTALL_DIR` (default `~/Applications`) |

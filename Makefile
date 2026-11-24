@@ -5,7 +5,7 @@ INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
-.PHONY: app verify install install-built rollback run settings debug logs test test-packaging clean stop strings release
+.PHONY: app verify install install-built rollback run settings debug logs test test-tools test-packaging clean stop strings release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
@@ -49,7 +49,11 @@ test:
 	    xcrun clang -fblocks -I Sources/MultitouchBridge/include Tests/MultitouchBridge/bridge-tests.c \
 	        -framework CoreFoundation -framework IOKit -o "$$fixture/bridge-tests"; "$$fixture/bridge-tests"
 
-test-packaging:
+test-tools:
+	zsh Tests/FocusAcceptance/runner-tests.zsh
+	ruby Tests/FocusAcceptance/build-tests.rb
+
+test-packaging: test-tools
 	zsh Tests/Packaging/package-update-tests.zsh
 	zsh Tests/Packaging/verification-inputs.zsh
 

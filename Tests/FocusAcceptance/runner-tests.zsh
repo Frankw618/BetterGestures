@@ -1,0 +1,190 @@
+#!/bin/zsh
+# Exercise the real runner with inert helpers. No app or event-posting code is launched.
+set -euo pipefail
+unsetopt bgnice
+runner=${0:A:h:h:h}/Support/FocusAcceptance/run.zsh
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/focus-runner-tests.XXXXXXXX")
+trap 'rm -rf -- "$fixture"' EXIT
+mkdir "$fixture/bin"
+
+cat > "$fixture/bin/codesign" <<'STUB'
+#!/bin/zsh
+exit 0
+STUB
+cat > "$fixture/bin/open" <<'STUB'
+#!/bin/zsh
+set -euo pipefail
+for argument in "$@"; do
+    case "$argument" in
+        */Host.app) output=${argument:h}; kind=host ;;
+        */Receiver.app) output=${argument:h}; kind=receiver ;;
+    esac
+done
+print "open:$kind" >> "$FOCUS_TEST_LOG"
+print ready > "$output/$kind.json"
+if [[ $kind == host && -n ${FOCUS_TEST_SIGNAL:-} ]]; then
+    kill -${FOCUS_TEST_SIGNAL} $PPID
+fi
+STUB
+cat > "$fixture/sender" <<'STUB'
+#!/bin/zsh
+set -euo pipefail
+case $0 in *BaselineSender.app/*) role=baseline ;; *) role=candidate ;; esac
+case ${1:-} in
+    --preflight)
+        print "preflight:$role" >> "$FOCUS_TEST_LOG"
+        if [[ -n ${FOCUS_TEST_PREFLIGHT_SIGNAL:-} ]]; then
+            kill -${FOCUS_TEST_PREFLIGHT_SIGNAL} $PPID
+        fi
+        exit ${FOCUS_TEST_PREFLIGHT_EXIT:-0}
+        ;;
+    --prepare)
+        print prepare >> "$FOCUS_TEST_LOG"
+        if [[ ${FOCUS_TEST_HOLD_PREPARE:-0} == 1 ]]; then
+            touch "$FOCUS_TEST_STATE/preparing"
+            for attempt in {1..500}; do
+                [[ -e "$FOCUS_TEST_STATE/release" ]] && exit 0
+                sleep 0.01
+            done
+            exit 90
+        fi
+        ;;
+    --cleanup)
+        print cleanup >> "$FOCUS_TEST_LOG"
+        exit ${FOCUS_TEST_CLEANUP_EXIT:-0}
+        ;;
+    *)
+        print "run:$role" >> "$FOCUS_TEST_LOG"
+        if [[ $role == baseline ]]; then exit ${FOCUS_TEST_BASELINE_EXIT:-0}; fi
+        exit ${FOCUS_TEST_CANDIDATE_EXIT:-0}
+        ;;
+esac
+STUB
+chmod +x "$fixture/bin/codesign" "$fixture/bin/open" "$fixture/sender"
+
+failures=0
+check() {
+    if ! "$@"; then
+        print -u2 "FAIL [$case_name]: $*"
+        failures=$((failures + 1))
+    fi
+}
+new_case() {
+    case_name=$1
+    output="$fixture/$case_name"
+    mkdir "$output"
+    print '{}' > "$output/inputs.json"
+    : > "$output/events"
+    for app in Host Receiver BaselineSender CandidateSender; do
+        mkdir -p "$output/$app.app/Contents/MacOS"
+    done
+    cp "$fixture/sender" "$output/BaselineSender.app/Contents/MacOS/sender"
+    cp "$fixture/sender" "$output/CandidateSender.app/Contents/MacOS/sender"
+}
+invoke() {
+    env PATH="$fixture/bin:$PATH" FOCUS_TEST_LOG="$output/events" FOCUS_TEST_STATE="$output" \
+        "$@" zsh "$runner" "$output"
+}
+capture() {
+    result=0
+    invoke "$@" > "$output/stdout" 2> "$output/stderr" || result=$?
+}
+count() { awk -v event="$1" '$0 == event { count++ } END { print count + 0 }' "$output/events"; }
+
+new_case normal
+capture
+check test "$result" -eq 0
+check test -f "$output/PASS"
+check test ! -e "$output/active"
+check test -f "$output/done"
+check test "$(count cleanup)" -eq 1
+capture
+check test "$result" -ne 0
+check test "$(count prepare)" -eq 1
+check test "$(count cleanup)" -eq 1
+check test -f "$output/PASS"
+check test ! -e "$output/active"
+
+new_case sender_failure
+capture FOCUS_TEST_BASELINE_EXIT=37
+check test "$result" -eq 37
+check test ! -e "$output/PASS"
+check test ! -e "$output/active"
+check test "$(count cleanup)" -eq 1
+check test "$(count run:candidate)" -eq 0
+
+new_case cleanup_failure
+capture FOCUS_TEST_CLEANUP_EXIT=9
+check test "$result" -ne 0
+check test ! -e "$output/PASS"
+check test -e "$output/active"
+check test "$(count cleanup)" -eq 1
+
+new_case original_failure_and_cleanup_failure
+capture FOCUS_TEST_BASELINE_EXIT=37 FOCUS_TEST_CLEANUP_EXIT=9
+check test "$result" -eq 37
+check test ! -e "$output/PASS"
+check test -e "$output/active"
+
+new_case preflight_retry
+capture FOCUS_TEST_PREFLIGHT_EXIT=2
+check test "$result" -eq 2
+check test ! -e "$output/active"
+check test ! -e "$output/done"
+check test "$(count prepare)" -eq 0
+check test "$(count cleanup)" -eq 0
+check test "$(count open:host)" -eq 0
+capture
+check test "$result" -eq 0
+check test -f "$output/PASS"
+
+new_case preflight_signal
+capture FOCUS_TEST_PREFLIGHT_SIGNAL=TERM
+check test "$result" -eq 143
+check test ! -e "$output/active"
+check test ! -e "$output/done"
+check test "$(count prepare)" -eq 0
+check test "$(count cleanup)" -eq 0
+check test "$(count open:host)" -eq 0
+
+for signal in INT TERM; do
+    new_case "signal_${signal:l}"
+    capture FOCUS_TEST_SIGNAL=$signal
+    expected=130
+    [[ $signal == TERM ]] && expected=143
+    check test "$result" -eq "$expected"
+    check test "$(count cleanup)" -eq 1
+    check test "$(count open:receiver)" -eq 0
+    check test "$(count run:baseline)" -eq 0
+    check test "$(count run:candidate)" -eq 0
+    check test ! -e "$output/PASS"
+    check test ! -e "$output/active"
+done
+
+new_case concurrent_run
+invoke FOCUS_TEST_HOLD_PREPARE=1 > "$output/first.stdout" 2> "$output/first.stderr" &
+first=$!
+for attempt in {1..500}; do
+    [[ -e "$output/preparing" ]] && break
+    sleep 0.01
+done
+check test -e "$output/preparing"
+capture
+check test "$result" -ne 0
+check test "$(count prepare)" -eq 1
+check test "$(count open:host)" -eq 0
+check test "$(count cleanup)" -eq 0
+touch "$output/release"
+first_result=0
+wait "$first" || first_result=$?
+check test "$first_result" -eq 0
+check test "$(count prepare)" -eq 1
+check test "$(count open:host)" -eq 1
+check test "$(count cleanup)" -eq 1
+check test -f "$output/PASS"
+
+if (( failures )); then
+    print -u2 "$failures focus runner assertions failed"
+    exit 1
+fi
+print 'Passed inert focus runner tests (success, failures, signals, retry, concurrency).'

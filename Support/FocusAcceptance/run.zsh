@@ -3,7 +3,50 @@
 set -euo pipefail
 if (( $# != 1 )); then print -u2 'usage: zsh Support/FocusAcceptance/run.zsh OUTPUT_DIRECTORY'; exit 2; fi
 output=${1:A}
-[[ -f "$output/inputs.json" && ! -e "$output/active" && ! -e "$output/done" ]]
+[[ -f "$output/inputs.json" ]]
+# Own the directory before preflight or --prepare can write shared run state. An existing
+# file, directory or symlink all mean another run owns it or requires investigation.
+if ! mkdir "$output/active" 2>/dev/null; then
+    print -u2 'This output already has an active or unfinished controlled run.'
+    exit 1
+fi
+run_started=0
+completed=0
+cleanup() {
+    local exit_code=$1 cleanup_ok=1
+    # Signals select the exit status; this is the only cleanup call. Let it finish even if
+    # another interrupt arrives while the helpers are retiring.
+    trap - EXIT
+    trap '' INT TERM
+    if (( run_started )); then
+        # Exact bundle identity/path cleanup also handles an AppKit sheet delaying normal exit.
+        if touch "$output/done" &&
+           "$output/CandidateSender.app/Contents/MacOS/sender" --cleanup "$output" > "$output/cleanup.json"; then
+            rmdir "$output/active" || cleanup_ok=0
+        else
+            cleanup_ok=0
+        fi
+    else
+        # A failed preflight or preparation opened no windows and may be retried in place.
+        rmdir "$output/active" || cleanup_ok=0
+    fi
+    if (( ! cleanup_ok )); then
+        rm -f "$output/PASS" || true
+        print -u2 'Controlled run cleanup failed; inspect its output before another run.'
+        if (( exit_code == 0 )); then exit_code=1; fi
+    elif (( completed && exit_code == 0 )); then
+        print 'PASS' > "$output/PASS" || exit_code=$?
+        if (( exit_code == 0 )); then
+            print 'PASS: candidate received each key pair in its exact target; the nonactivating panel preserved the other foreground process.'
+        fi
+    fi
+    exit "$exit_code"
+}
+trap 'cleanup $?' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+# Recheck completion under the lock, including a run that finished during our acquisition.
+[[ ! -e "$output/done" && ! -L "$output/done" ]]
 for app in Receiver Host BaselineSender CandidateSender; do
     codesign --verify --strict --deep "$output/$app.app"
 done
@@ -11,19 +54,7 @@ done
 "$output/BaselineSender.app/Contents/MacOS/sender" --preflight
 "$output/CandidateSender.app/Contents/MacOS/sender" --preflight
 "$output/CandidateSender.app/Contents/MacOS/sender" --prepare "$output"
-touch "$output/active"
-cleanup() {
-    touch "$output/done"
-    # Exact bundle identity/path cleanup also handles an AppKit sheet delaying normal exit.
-    if "$output/CandidateSender.app/Contents/MacOS/sender" --cleanup "$output" > "$output/cleanup.json"; then
-        rm -f "$output/active"
-    else
-        rm -f "$output/PASS"
-        print -u2 'Controlled helper cleanup failed; inspect cleanup.json before another run.'
-        return 1
-    fi
-}
-trap cleanup EXIT INT TERM
+run_started=1
 open -n "$output/Host.app" --args "$output" host
 for attempt in {1..100}; do [[ -s "$output/host.json" ]] && break; sleep 0.02; done
 [[ -s "$output/host.json" ]]
@@ -32,5 +63,4 @@ for attempt in {1..100}; do [[ -s "$output/receiver.json" ]] && break; sleep 0.0
 [[ -s "$output/receiver.json" ]]
 "$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 1 1 > "$output/baseline.jsonl"
 "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 100 3 > "$output/candidate.jsonl"
-print 'PASS: candidate received each key pair in its exact target; the nonactivating panel preserved the other foreground process.'
-print 'PASS' > "$output/PASS"
+completed=1
