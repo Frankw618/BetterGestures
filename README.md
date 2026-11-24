@@ -6,15 +6,17 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Build 29 candidate
+### Installed build 29
 
 Version **1.1.16 (build 29)** adds a restricted compatibility check for ordinary windows when both the system and the target application explicitly report no focused Accessibility element. It verifies that the application's key window is exactly the original pointer target, requires a frontmost application and a standard, nonmodal, nonminimized window, and rechecks the key window and frontmost state before accepting the proof. All shortcut events remain directed to the original process. This addresses the observed WeChat case without using an application-name exception.
 
-The system-focused-surface path used by Spotlight, sheets and nonactivating panels remains preferred and adds no compatibility reads. Existing target identity, pointer-hit checks, exclusions, modifier ownership and the 500 ms / 35 ms deadlines remain in place. Candidate validation is recorded under `build.noindex/validation/build-29/`; installation and real-app acceptance are recorded separately. The installed version described below remains build 28 until that installation is verified.
+The system-focused-surface path used by Spotlight, sheets and nonactivating panels remains preferred and adds no compatibility reads. Existing target identity, pointer-hit checks, exclusions, modifier ownership and the 500 ms / 35 ms deadlines remain in place. On November 24, 2026, the final verified build 29 was installed and launched from `~/Applications/BetterGestures.app`; all installed file bytes and modes match the signed candidate. The rollback slot now holds the unchanged build 28, build 27 has a separately verified recovery ZIP, and the personal configuration checksum is unchanged. Validation and delivery records are under `build.noindex/validation/build-29/`.
 
 All 318 Swift tests pass. The controlled Receiver completed 188 declared trials, including reproduced system/app `noValue`, same-process sheet/panel rejection and cross-process event routing. Its candidate noValue dispatch median/P95 were 6.73/12.91 ms over 20 warm samples; ordinary-window and panel paths met the defined build-28 comparison threshold. These are fixture measurements, not real WeChat timing or manual Spotlight acceptance. See `build.noindex/validation/build-29/implementation.md` for the evidence and the corrected initial sheet-fixture setup failure.
 
-### Installed build 28
+Real WeChat and Spotlight manual acceptance is pending; the running listener has loaded all three gesture bindings.
+
+### Previous build 28
 
 On November 23, 2026, **1.1.15 (build 28)** was installed from the verified local candidate. The rollback slot holds the unchanged **1.1.15 (build 27)** executable, and the personal configuration checksum is unchanged.
 
