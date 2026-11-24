@@ -6,7 +6,16 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-On November 20, 2026, the installed **1.1.15 (build 27)** bundle matched the verified local build. The installed rollback slot held **1.1.15 (build 26)**.
+On November 23, 2026, **1.1.15 (build 28)** was installed from the verified local candidate. The rollback slot holds the unchanged **1.1.15 (build 27)** executable, and the personal configuration checksum is unchanged.
+
+- Window-focused shortcuts now use the system's actual focused surface. A nonactivating panel can receive its shortcut while another application remains frontmost; sheets retain their own identity instead of being replaced by their containing window.
+- All 296 Swift tests, the C touch bridge and 18 packaging/input-integrity checks passed. A controlled receiver passed **18/18** trials across ordinary windows, a same-process sibling, an empty window, a custom responder, a sheet and a nonactivating panel. Each received the complete key pair in the intended window. The panel kept the other process frontmost throughout delivery.
+- In the same receiver, build 27 rejected the sheet (`targetChanged`) and the panel (`focusFailed`). The panel received only the paired modifier transitions, confirming the main key was cancelled. Spotlight remains for separate hands-on testing; this build adds no Spotlight-specific behavior.
+- Evidence is under `build.noindex/validation/build-28/implementation.md`. The [controlled receiver instructions](Support/FocusAcceptance/README.md) document the production-path fixture and its scope.
+
+### Earlier build 27 validation
+
+On November 20, 2026, the installed **1.1.15 (build 27)** bundle matched the verified local build. At that time the rollback slot held build 26.
 
 - In a built-in trackpad test, the first native title-bar drag was followed by **six rapid re-drags** under the same native mouse event number. All six moved the Settings window and received a paired mouse-down and mouse-up. The application log subsequently recorded **two right and three left TipTaps** in Settings preview.
 - In the idle Live pane, average CPU dropped from **12.91% on build 26 to 0.025% on build 27**, using one CPU core as 100%. Each build had 57 one-second samples after the pane settled. The foreground app was Codex.
@@ -34,6 +43,10 @@ With two resting fingers, one can lift in the same frame as the tapping finger i
 The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each gesture action has its own 500 ms deadline, including time spent in the queue.
 
 When Accessibility returns a window, BetterGestures checks its owner and window number against the original pointer target. It looks up the optional system function `_AXUIElementGetWindow` at runtime. If the function is unavailable or cannot supply a window number, the public AX and WindowServer geometry checks establish the match. A different window from the same application cancels the shortcut.
+
+Window-focused shortcuts use the system-wide Accessibility focused element to identify the actual keyboard recipient. An already-focused nonactivating panel does not have to activate its owning application. Pointer hits and focused controls share the same window/sheet/drawer resolution: a specific sheet is never replaced with its containing document window. Background targets still get a focus attempt and must pass the same exact-surface check afterwards.
+
+Only an explicitly unsupported system focus API permits the application-level compatibility check for an ordinary window. Missing values, invalid elements, failed reads and expired queries do not prove focus. The foreground PID alone neither proves nor disproves that a window-focused shortcut has the correct recipient. User exclusions and the original-window checks still apply.
 
 Immediately before posting a shortcut's main key, BetterGestures checks the live recipient. Window-focused shortcuts also check focus and the pointer hit at the original point. If BetterGestures has already pressed a modifier, it gives this last check up to 35 ms within the original deadline, then releases any modifiers it owns.
 

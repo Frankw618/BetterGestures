@@ -7,6 +7,46 @@ import os
 @testable import BetterGestures
 
 struct PointerActionTests {
+    @Test(arguments: [false, true])
+    func aFocusedPanelReceivesItsKeyWhileAnotherProcessIsFrontmost(borrowed: Bool) throws {
+        let target = PendingWindowShortcut.Window(id: 101, pid: 7)
+        var reason: GestureOutcome?
+        var edges: [CGEventType] = []
+        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
+            heldFlags: borrowed ? .maskCommand : [], beforeKey: { ownsModifiers in
+                #expect(ownsModifiers == !borrowed)
+                reason = ShortcutSender.focusedKeyFailure(target: target, until: .now() + .seconds(1),
+                    hasFocus: { _ in true }, liveTarget: { _ in
+                        PointerClickTarget(window: target.id, foregroundPID: 99, foregroundBundleID: "other.frontmost")
+                    })
+                return reason == nil
+            }, keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
+                                      hardwareFlags: borrowed ? .maskCommand : []) },
+            post: { edges.append($0.type) })
+        #expect(sent && reason == nil)
+        #expect(edges == (borrowed ? [.keyDown, .keyUp] : [.flagsChanged, .keyDown, .keyUp, .flagsChanged]))
+    }
+
+    @Test(arguments: [false, true])
+    func aPanelLosingFocusStillCancelsAndReleasesOnlyOwnedModifiers(borrowed: Bool) throws {
+        let target = PendingWindowShortcut.Window(id: 101, pid: 7)
+        var reason: GestureOutcome?
+        var edges: [CGEventType] = []
+        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
+            heldFlags: borrowed ? .maskCommand : [], beforeKey: { _ in
+                reason = ShortcutSender.focusedKeyFailure(target: target, until: .now() + .seconds(1),
+                    hasFocus: { _ in false }, liveTarget: { _ in
+                        Issue.record("A failed focus proof must stop before reading the pointer target")
+                        return PointerClickTarget(window: target.id, foregroundPID: 99, foregroundBundleID: "other.frontmost")
+                    })
+                return reason == nil
+            }, keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
+                                      hardwareFlags: borrowed ? .maskCommand : []) },
+            post: { edges.append($0.type) })
+        #expect(!sent && reason == .focusFailed)
+        #expect(edges == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
+    }
+
     @Test(arguments: [GestureOutcome.targetChanged, .permissionDenied, .excludedApplication])
     func plainKeyRechecksSystemStateAfterClaimingCommand(denial: GestureOutcome) throws {
         let context = ActionContext(excludedBundleIDs: ["excluded"], frontmostPID: 10,

@@ -148,7 +148,8 @@ enum ShortcutSender {
     }
 
     /// Identity/geometry was proved before claiming modifiers. Verify focus on that exact AX
-    /// element, then sample the current pointer hit and foreground owner before posting the key.
+    /// surface, then sample the current pointer hit before posting the key. A nonactivating
+    /// panel can own keyboard focus while another process remains the foreground application.
     static func focusedKeyFailure(target: PendingWindowShortcut.Window, until deadline: DispatchTime,
                                   hasFocus: (DispatchTime) -> Bool, liveTarget: (DispatchTime) -> PointerClickTarget?) -> GestureOutcome? {
         guard DispatchTime.now() < deadline else { return .timedOut }
@@ -159,7 +160,7 @@ enum ShortcutSender {
         guard DispatchTime.now() < deadline else { return .timedOut }
         guard let live else { return .targetUnavailable }
         guard live.window == target.id else { return .targetChanged }
-        return live.foregroundPID == target.pid ? nil : .focusFailed
+        return nil
     }
 
     static func postPlainShortcut(_ shortcut: KeyShortcut, context: ActionContext, until deadline: DispatchTime,

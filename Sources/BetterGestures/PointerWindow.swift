@@ -160,7 +160,7 @@ struct WindowGeometry {
 /// A single gesture's AX reads and focus changes share its original dispatch deadline.
 private final class WindowLookup {
     let deadline: DispatchTime
-    private static let messageLimit: Float = 0.15
+    private static let messageLimit = WindowSystemQuery.messageLimit
     private var batchImplemented = true
     // Optional HIServices export. An unavailable getter never weakens the public geometry proof.
     private typealias GetWindowNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -199,15 +199,22 @@ private final class WindowLookup {
     }
 
     func hit(at point: CGPoint, result: inout AXUIElement?) -> AXError {
-        let timeout = min(Self.messageLimit, Float(remainingSeconds))
-        guard timeout > 0 else { return .cannotComplete }
-        let system = AXUIElementCreateSystemWide()
-        guard AXUIElementSetMessagingTimeout(system, timeout) == .success else { return .cannotComplete }
-        // A system-wide element changes our process default. Restore the normal limit after a short-budget hit.
-        defer {
-            if timeout < Self.messageLimit { AXUIElementSetMessagingTimeout(system, Self.messageLimit) }
+        let read: WindowRead<AXError> = systemQuery { system in
+            .value(AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &result))
         }
-        return AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &result)
+        if case .value(let error) = read { return error }
+        return .cannotComplete
+    }
+
+    private func systemQuery<Value>(_ read: (AXUIElement) -> WindowRead<Value>) -> WindowRead<Value> {
+        let system = AXUIElementCreateSystemWide()
+        return WindowSystemQuery.read(remainingSeconds: remainingSeconds,
+            setTimeout: { AXUIElementSetMessagingTimeout(system, $0) == .success },
+            isCurrent: { self.isCurrent }, read: { read(system) })
+    }
+
+    func systemFocusedElement() -> WindowRead<AXUIElement> {
+        systemQuery { readElement($0, kAXFocusedUIElementAttribute) }
     }
 
     func prepare(_ element: AXUIElement) -> Bool {
@@ -222,15 +229,48 @@ private final class WindowLookup {
     }
 
     func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-        guard prepare(element) else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-        return value
+        if case .value(let value) = readAttribute(element, name) { return value }
+        return nil
     }
 
-    func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
-        guard let value = attribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
+    func readAttribute(_ element: AXUIElement, _ name: String) -> WindowRead<CFTypeRef> {
+        guard isCurrent else { return .unavailable(.timedOut) }
+        guard prepare(element) else { return .unavailable(.axError(AXError.cannotComplete.rawValue)) }
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        guard isCurrent else { return .unavailable(.timedOut) }
+        guard error == .success else { return .unavailable(.init(error)) }
+        guard let value else { return .unavailable(.noValue) }
+        return .value(value)
+    }
+
+    func readElement(_ element: AXUIElement, _ name: String) -> WindowRead<AXUIElement> {
+        switch readAttribute(element, name) {
+        case .value(let value):
+            guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable(.invalidValue) }
+            return .value(value as! AXUIElement)
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+    }
+
+    func readRole(_ element: AXUIElement) -> WindowRead<String> {
+        switch readAttribute(element, kAXRoleAttribute) {
+        case .value(let value):
+            guard let role = value as? String else { return .unavailable(.invalidValue) }
+            return .value(role)
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+    }
+
+    var surfaceResolver: WindowSurfaceResolver<AXUIElement> {
+        .init(role: readRole, elementAttribute: readElement, sameElement: { CFEqual($0, $1) },
+              canContinue: { self.isCurrent })
+    }
+
+    func owner(of element: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        guard prepare(element), AXUIElementGetPid(element, &pid) == .success, isCurrent else { return nil }
+        return pid
     }
 
     /// Some AX servers implement only the individual reads, or omit a value in a batch.
@@ -290,7 +330,7 @@ private final class WindowLookup {
 struct PointerWindow {
     let pid: pid_t
     private let app: AXUIElement
-    private let window: AXUIElement
+    private let targetSurface: WindowSurface<AXUIElement>
     private let target: PendingWindowShortcut.Window
     private let lookup: WindowLookup
 
@@ -309,40 +349,38 @@ struct PointerWindow {
         let geometryAlreadyMatched: Bool
         switch lookup.hit(at: point, result: &hit) {
         case .success:
-            guard let hit else { throw .unavailable }
-            if lookup.attribute(hit, kAXRoleAttribute) as? String == kAXWindowRole {
-                window = hit
-            } else {
-                guard let enclosing = lookup.elementAttribute(hit, kAXWindowAttribute) else { throw .unavailable }
-                window = enclosing
-            }
+            guard let hit, case .value(let surface) = lookup.surfaceResolver.surface(containing: hit)
+            else { throw .unavailable }
+            targetSurface = surface
             geometryAlreadyMatched = false
         case .notImplemented:
             // Some apps expose their windows but do not implement lookup by pointer position.
-            guard let match = lookup.uniqueWindow(in: app, matching: target) else { throw .unavailable }
-            window = match
+            guard let match = lookup.uniqueWindow(in: app, matching: target),
+                  case .value(let surface) = lookup.surfaceResolver.surface(containing: match),
+                  CFEqual(surface.element, match) else { throw .unavailable }
+            targetSurface = surface
             geometryAlreadyMatched = true
         default:
             throw .unavailable
         }
-        guard lookup.identifies(window, as: target, geometryMatches: { geometryAlreadyMatched || geometryMatchesTarget })
+        guard lookup.identifies(targetSurface.element, as: target, geometryMatches: { geometryAlreadyMatched || geometryMatchesTarget })
         else { throw .identityMismatch }
     }
 
-    /// Wait for the exact AX window in the frontmost app before sending a focused shortcut.
+    /// A system-proved key surface does not need application activation. Otherwise try to
+    /// focus the original target, then require the same proof before any shortcut is sent.
     func focus(while isCurrent: () -> Bool, permitsRaise: () -> Bool, permitsInput: () -> Bool) -> Bool {
-        if hasFocus { return isCurrent() }
-        guard permitsRaise(), stillMatchesTarget, lookup.prepare(window), permitsInput() else { return false }
-        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-        guard lookup.prepare(app), permitsInput() else { return false }
-        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        guard lookup.prepare(window), permitsInput() else { return false }
-        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        while lookup.isCurrent, isCurrent() {
-            if hasFocus { return true }
-            lookup.waitForFocusPoll()
-        }
-        return false
+        WindowFocus.ensure(isCurrent: { lookup.isCurrent && isCurrent() },
+            readFocus: { focusResult(using: lookup) }, activate: {
+                guard permitsRaise(), stillMatchesTarget, let window = containingWindow,
+                      lookup.prepare(window), permitsInput() else { return false }
+                AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                guard lookup.prepare(app), permitsInput() else { return false }
+                AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                guard lookup.prepare(window), permitsInput() else { return false }
+                AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                return true
+            }, wait: lookup.waitForFocusPoll)
     }
 
     var verificationFailure: GestureOutcome? {
@@ -359,20 +397,40 @@ struct PointerWindow {
     }
 
     private func hasFocus(using reader: WindowLookup) -> Bool {
-        reader.pair(app, kAXFrontmostAttribute, kAXFocusedWindowAttribute) { frontmost, focused in
-            guard let frontmost = frontmost as? Bool else { return nil }
-            if !frontmost { return false }
-            guard CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-            return CFEqual(focused, window)
-        } ?? false
+        focusResult(using: reader) == .matched
+    }
+
+    private func focusResult(using reader: WindowLookup) -> WindowFocusResult {
+        WindowFocus.evaluate(target: targetSurface, systemFocus: reader.systemFocusedElement,
+                             resolver: reader.surfaceResolver, legacyFocus: {
+            switch reader.readAttribute(app, kAXFrontmostAttribute) {
+            case .value(let value):
+                guard let frontmost = value as? Bool else { return .unavailable(.invalidValue) }
+                guard frontmost else { return .different }
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+            switch reader.readElement(app, kAXFocusedWindowAttribute) {
+            case .value(let focused): return CFEqual(focused, targetSurface.element) ? .matched : .different
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+        })
+    }
+
+    /// A sheet may need its ordinary containing window raised. This is only an activation
+    /// target: keyboard focus must still resolve to the original sheet itself.
+    private var containingWindow: AXUIElement? {
+        if targetSurface.kind == .window { return targetSurface.element }
+        guard case .value(let window) = lookup.readElement(targetSurface.element, kAXWindowAttribute),
+              case .value(kAXWindowRole) = lookup.readRole(window), lookup.owner(of: window) == pid else { return nil }
+        return window
     }
 
     private var stillMatchesTarget: Bool {
-        lookup.identifies(window, as: target) { geometryMatchesTarget }
+        lookup.identifies(targetSurface.element, as: target) { geometryMatchesTarget }
     }
 
     private var geometryMatchesTarget: Bool {
         guard let match = lookup.uniqueWindow(in: app, matching: target) else { return false }
-        return CFEqual(match, window)
+        return CFEqual(match, targetSurface.element)
     }
 }
