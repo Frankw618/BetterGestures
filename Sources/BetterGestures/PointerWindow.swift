@@ -239,9 +239,7 @@ private final class WindowLookup {
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
         guard isCurrent else { return .unavailable(.timedOut) }
-        guard error == .success else { return .unavailable(.init(error)) }
-        guard let value else { return .unavailable(.noValue) }
-        return .value(value)
+        return .attribute(error: error, value: value)
     }
 
     func readElement(_ element: AXUIElement, _ name: String) -> WindowRead<AXUIElement> {
@@ -254,12 +252,15 @@ private final class WindowLookup {
     }
 
     func readRole(_ element: AXUIElement) -> WindowRead<String> {
-        switch readAttribute(element, kAXRoleAttribute) {
-        case .value(let value):
-            guard let role = value as? String else { return .unavailable(.invalidValue) }
-            return .value(role)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
+        readString(element, kAXRoleAttribute)
+    }
+
+    func readString(_ element: AXUIElement, _ name: String) -> WindowRead<String> {
+        readAttribute(element, name).string
+    }
+
+    func readBoolean(_ element: AXUIElement, _ name: String) -> WindowRead<Bool> {
+        readAttribute(element, name).boolean
     }
 
     var surfaceResolver: WindowSurfaceResolver<AXUIElement> {
@@ -413,6 +414,15 @@ struct PointerWindow {
             case .value(let focused): return CFEqual(focused, targetSurface.element) ? .matched : .different
             case .unavailable(let reason): return .unavailable(reason)
             }
+        }, noValueFocus: {
+            WindowNoValueFocus(frontmost: { reader.readBoolean(app, kAXFrontmostAttribute) },
+                focusedElement: { reader.readElement(app, kAXFocusedUIElementAttribute) },
+                focusedWindow: { reader.readElement(app, kAXFocusedWindowAttribute) },
+                subrole: { reader.readString(targetSurface.element, kAXSubroleAttribute) },
+                modal: { reader.readBoolean(targetSurface.element, kAXModalAttribute) },
+                minimized: { reader.readBoolean(targetSurface.element, kAXMinimizedAttribute) })
+                .evaluate(target: targetSurface.element, sameElement: { CFEqual($0, $1) },
+                          canContinue: { reader.isCurrent })
         })
     }
 

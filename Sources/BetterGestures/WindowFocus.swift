@@ -1,7 +1,6 @@
 import ApplicationServices
 
-/// Keep absence, unsupported APIs and failed reads distinct: only an explicitly unsupported
-/// system focus API permits the older application-level proof.
+/// Keep absent focus, unsupported APIs and failed reads distinct so each proof has a narrow entry.
 enum WindowReadFailure: Error, Equatable {
     case unsupported, noValue, timedOut, invalidValue
     case axError(Int32)
@@ -18,6 +17,32 @@ enum WindowReadFailure: Error, Equatable {
 enum WindowRead<Value> {
     case value(Value)
     case unavailable(WindowReadFailure)
+}
+
+extension WindowRead where Value == CFTypeRef {
+    static func attribute(error: AXError, value: CFTypeRef?) -> Self {
+        guard error == .success else { return .unavailable(.init(error)) }
+        guard let value else { return .unavailable(.invalidValue) }
+        return .value(value)
+    }
+
+    var boolean: WindowRead<Bool> {
+        switch self {
+        case .value(let value):
+            guard CFGetTypeID(value) == CFBooleanGetTypeID() else { return .unavailable(.invalidValue) }
+            return .value(CFBooleanGetValue(value as! CFBoolean))
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+    }
+
+    var string: WindowRead<String> {
+        switch self {
+        case .value(let value):
+            guard CFGetTypeID(value) == CFStringGetTypeID() else { return .unavailable(.invalidValue) }
+            return .value(value as! String)
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+    }
 }
 
 enum WindowSurfaceKind {
@@ -88,10 +113,51 @@ enum WindowFocusResult: Equatable {
     case unavailable(WindowReadFailure)
 }
 
+/// Application-owned evidence used only when the system reports no focused element.
+struct WindowNoValueFocus<Element> {
+    let frontmost: () -> WindowRead<Bool>
+    let focusedElement: () -> WindowRead<Element>
+    let focusedWindow: () -> WindowRead<Element>
+    let subrole: () -> WindowRead<String>
+    let modal: () -> WindowRead<Bool>
+    let minimized: () -> WindowRead<Bool>
+
+    func evaluate(target: Element, sameElement: (Element, Element) -> Bool,
+                  canContinue: () -> Bool) -> WindowFocusResult {
+        func checked<Value>(_ operation: () -> WindowRead<Value>) -> WindowRead<Value> {
+            guard canContinue() else { return .unavailable(.timedOut) }
+            let result = operation()
+            return canContinue() ? result : .unavailable(.timedOut)
+        }
+        func require<Value>(_ operation: () -> WindowRead<Value>, matches: (Value) -> Bool) -> WindowFocusResult? {
+            switch checked(operation) {
+            case .value(let value): return matches(value) ? nil : .different
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+        }
+
+        if let failure = require(frontmost, matches: { $0 }) { return failure }
+        switch checked(focusedElement) {
+        case .unavailable(.noValue): break
+        case .value: return .different
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+        if let failure = require(focusedWindow, matches: { sameElement($0, target) }) { return failure }
+        if let failure = require(subrole, matches: { $0 == kAXStandardWindowSubrole }) { return failure }
+        if let failure = require(modal, matches: { !$0 }) { return failure }
+        if let failure = require(minimized, matches: { !$0 }) { return failure }
+        // The surrounding app/window reads must agree after collecting the compatibility evidence.
+        if let failure = require(focusedWindow, matches: { sameElement($0, target) }) { return failure }
+        if let failure = require(frontmost, matches: { $0 }) { return failure }
+        return canContinue() ? .matched : .unavailable(.timedOut)
+    }
+}
+
 enum WindowFocus {
     static func evaluate<Element>(target: WindowSurface<Element>, systemFocus: () -> WindowRead<Element>,
                                   resolver: WindowSurfaceResolver<Element>,
-                                  legacyFocus: () -> WindowFocusResult) -> WindowFocusResult {
+                                  legacyFocus: () -> WindowFocusResult,
+                                  noValueFocus: () -> WindowFocusResult = { .unavailable(.noValue) }) -> WindowFocusResult {
         guard resolver.canContinue() else { return .unavailable(.timedOut) }
         let read = systemFocus()
         guard resolver.canContinue() else { return .unavailable(.timedOut) }
@@ -104,6 +170,9 @@ enum WindowFocus {
             }
         case .unavailable(.unsupported) where target.kind == .window:
             let result = legacyFocus()
+            return resolver.canContinue() ? result : .unavailable(.timedOut)
+        case .unavailable(.noValue) where target.kind == .window:
+            let result = noValueFocus()
             return resolver.canContinue() ? result : .unavailable(.timedOut)
         case .unavailable(let reason): return .unavailable(reason)
         }

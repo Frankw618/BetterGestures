@@ -44,7 +44,7 @@ loader = <<~'RUBY'
       $test_calls << { 'arguments' => arguments, 'inputs' => inputs }
       if ENV['BG_TEST_MUTATE'] == '1' && !$test_mutated && arguments[1] == 'clang'
         $test_mutated = true
-        %w[Receiver.m Sender.swift FixtureTypes.swift run.zsh].each do |name|
+        %w[Receiver.m Sender.swift FixtureTypes.swift run.zsh report.rb].each do |name|
           File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Support/FocusAcceptance', name), "// changed during compile: #{name}\n")
         end
         File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Sources/GestureCore/Example.swift'), "// changed core\n")
@@ -81,7 +81,7 @@ def fixture(root, builder)
   support = File.join(repo, 'Support/FocusAcceptance')
   FileUtils.mkdir_p([support, File.join(repo, 'Sources/GestureCore'), File.join(repo, 'Sources/BetterGestures')])
   FileUtils.cp(builder, File.join(support, 'build.rb'))
-  %w[Receiver.m Sender.swift FixtureTypes.swift run.zsh README.md].each do |name|
+  %w[Receiver.m Sender.swift FixtureTypes.swift run.zsh report.rb README.md].each do |name|
     File.write(File.join(support, name), "// original #{name}\n")
   end
   File.write(File.join(repo, 'Sources/GestureCore/Example.swift'), "// original core\n")
@@ -117,6 +117,11 @@ failures = 0
       assert(fixture_inputs.all? { |_, bytes| bytes.start_with?('// original ') }, 'A compiler consumed a live fixture edit')
       assert(File.binread(File.join(output, 'candidate/GestureCore/Example.swift')) == "// original core\n", 'Candidate sources were captured after compilation started')
       manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
+      assert(manifest['baseline'] == '5552f3749cc76431ca0bd3eb477be6f25be92636', 'Fixture no longer pins the build 28 baseline')
+      %w[baseline candidate].each do |variant|
+        assert(manifest.fetch('variants').fetch(variant).key?('Sources/BetterGestures/WindowFocus.swift'), "Missing #{variant} focus implementation")
+        assert(File.file?(File.join(output, variant, 'WindowFocus.swift')), "Missing compiled #{variant} focus source")
+      end
       manifest.fetch('fixture').each do |name, digest|
         snapshot = File.join(output, 'fixture', name)
         assert(File.file?(snapshot) && Digest::SHA256.file(snapshot).hexdigest == digest, "Missing or mismatched fixture snapshot: #{name}")
@@ -126,6 +131,7 @@ failures = 0
         assert(Digest::SHA256.hexdigest(bytes) == manifest.fetch('fixture').fetch(File.basename(path)), 'Compiled bytes differ from manifest')
       end
       assert(File.binread(File.join(output, 'fixture/run.zsh')) == "// original run.zsh\n", 'Matching replay runner was not retained')
+      assert(File.binread(File.join(output, 'fixture/report.rb')) == "// original report.rb\n", 'Matching report validator was not retained')
     end
   end,
   'concurrent builders cannot share an output directory' => lambda do

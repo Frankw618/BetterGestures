@@ -117,7 +117,13 @@ final class GestureActionDispatcher: Sendable {
             eventHandler.withLock { $0 }?(event)
             if event.outcome == .pending { return }
             if debug || event.recognized {
-                let line = "[gesture] \(event.gesture.rawValue) → \(event.action?.text ?? "—") (\(event.outcome))"
+                func milliseconds(_ duration: TimeInterval?) -> String {
+                    duration.map { String(format: "%.2fms", $0 * 1_000) } ?? "—"
+                }
+                let timing = event.timing
+                let line = "[gesture] \(event.gesture.rawValue) → \(event.action?.text ?? "—") (\(event.outcome))" +
+                    " capture=\(milliseconds(timing.capture)) queue=\(milliseconds(timing.queue))" +
+                    " dispatch=\(milliseconds(timing.dispatch))"
                 if debug { logger.enqueue(line) } else { Self.log.notice("\(line, privacy: .public)") }
             }
         }

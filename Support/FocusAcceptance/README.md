@@ -1,80 +1,114 @@
 # Controlled window-focus acceptance
 
-This helper exercises production `ShortcutSender.capture` through its final focus/hit check and
-`postToPid` delivery. It starts after gesture recognition; gesture recognition itself is covered by
-the normal tests. It compares pinned build 27 (`1ae1655`) with the current source and never reads or
-changes the user's gesture configuration.
+This fixture compares pinned build 28 (`5552f3749cc76431ca0bd3eb477be6f25be92636`) with the
+current source. It exercises production `ShortcutSender.capture` through its final focus/hit
+check and `postToPid` delivery, starting after gesture recognition. It never reads or changes
+personal gesture configuration. Real WeChat and Spotlight acceptance remains manual.
 
-Build without opening windows:
-
-```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-28/focus-acceptance-new
-```
-
-Choose an output directory that does not exist. The builder claims it atomically; concurrent
-builders cannot mix their files. A failed build retains its partial output and `build-error.txt`
-for diagnosis, so a retry needs another fresh directory.
-
-Before starting a compiler, the builder snapshots the fixture into `fixture/` and the production
-inputs into `baseline/` and `candidate/`. All compilation uses those copies. `inputs.json` records
-their source SHA-256 values and is written only after both signed variants finish. The pinned
-baseline's GestureCore file list comes from its own Git revision, independently of the current
-checkout's file list. Only three seams are
-changed in the sender copy: a supplied point replaces the physical pointer coordinate, a fixture
-identity guard restricts the target, and the post endpoint tags events and permits only keyboard
-events to the exact Receiver process. All global post endpoints reject input. Focus resolution,
-activation, original-window validation, the final deadline and modifier handling use production
-code. `FixtureTypes.swift` supplies only the otherwise unused haptic extension's event type.
-
-After the user approves opening controlled windows and generating test input, run:
+Build and sign without opening windows:
 
 ```sh
-zsh build.noindex/validation/build-28/focus-acceptance-new/fixture/run.zsh \
-    build.noindex/validation/build-28/focus-acceptance-new
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-29/focus-acceptance-new
 ```
 
-Use the saved runner with its matching helpers. A later checkout's runner can use a different
-sender protocol; for example, the historical build-28 v6 helpers predate `--cleanup`. Their saved
-results remain evidence, but replaying those older bundles requires a matching historical runner,
-not the current script. New builds retain that runner automatically.
+Use a new output directory. The builder claims it atomically, snapshots every fixture file into
+`fixture/` and both production revisions into `baseline/` and `candidate/` before compiling.
+Both variants include their own `WindowFocus.swift`. The baseline GestureCore file list comes
+from its Git revision. `inputs.json` records SHA-256 values and is written only after signing
+both variants. Failed builds retain partial output and `build-error.txt`; retries use a fresh
+output. Concurrent builders cannot mix sources.
 
-The runner claims an `active/` directory before preflight or preparation. An existing marker
-means a run owns the output or needs investigation. Preflight failures release their claim without
-opening windows; a run that started helpers writes `done`, and subsequent runs use a fresh build.
+Only three seams differ from production: a supplied coordinate replaces the pointer, an exact
+fixture target guard restricts window/PID, and a restricted endpoint tags keyboard events and
+posts only to the validated Receiver bundle/PID. All global post endpoints reject input. Focus
+resolution, activation, identity, deadlines and modifier handling use production code. There is
+no direct-post probe bypassing these gates. `FixtureTypes.swift` supplies only an unused haptic
+extension's event type.
 
-The run normally takes under a minute. It opens a Host and Receiver, changes focus among their
-ordinary windows, a sheet, and a nonactivating panel. It does not move the mouse. The user should
-leave keyboard/trackpad input idle during that interval. Keyboard shortcuts are tagged, sent only
-to Receiver, and swallowed by its event monitor before any command can close a window. The
-Sender saves the original foreground PID and bundle path before LaunchServices opens either app.
-The active fixture cooperatively yields activation to the other fixture during setup, and the
-sender waits for the actual foreground and key-window state rather than a fixed delay. On exit,
-whichever fixture is active yields to the validated original application. Both helpers are asked to
-quit normally on completion or after a 90-second timeout. Script cleanup waits two seconds, then
-force-terminates only a remaining helper whose exact PID, bundle identifier and bundle path still
-match that run, and verifies exit for another two seconds. The result is saved in `cleanup.json`.
-No Accessibility grant/reset or automatic permission prompt occurs;
-preflight stops before windows open if permission is missing.
+After permission to open controlled windows and generate fixture input, use the saved runner:
 
-Cases include an ordinary text control, a same-process sibling initially holding focus, an empty
-window, a custom view as first responder, a sheet, and a cross-process nonactivating panel. The
-panel's receiving process must differ from the foreground Host PID before and throughout key
-delivery. A baseline that sends only after activating Receiver therefore fails this behavior, even
-if it returns `sent`. Candidate must receive exactly one key-down/key-up pair in the requested
-window for all 18 trials and preserve Host foreground in panel trials. The receiver records
-window numbers, source PIDs, flags and timestamps; it records no personal window titles or text.
+```sh
+zsh build.noindex/validation/build-29/focus-acceptance-new/fixture/run.zsh \
+    build.noindex/validation/build-29/focus-acceptance-new
+```
 
-`baseline-results.json`, `candidate-results.json`, `receipts.jsonl`, and `inputs.json` are the durable
-evidence. `PASS` is written only after candidate checks, the baseline panel regression, and
-successful helper cleanup. Interrupts preserve their failure status and use the same cleanup path.
-An app activation race or missing AX information fails the run rather than silently weakening the
-conditions. A failed run should be investigated; rebuild into a fresh directory for another run.
+The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
+Leave keyboard/trackpad input idle. A held modifier or Caps Lock stops input generation. Both
+apps record and swallow tagged events before any shortcut can close a window; any Host receipt
+fails acceptance. Successful delivery requires Command-down, W-down, W-up, Command-up, exact
+device-independent modifier flags, the expected source/recipient PID, and both main-key events
+in the precise target window.
 
-The four helper bundles remain in the output for reproducibility. Their bundle identifiers are
-`local.bettergestures.focus28.{host,receiver,baseline,candidate}`. They are temporary validation
-tools, never installed in Applications. Any subsequent retirement should target these exact
-bundles/registrations and retain the compact evidence above.
+Each matrix case runs three times on baseline and candidate:
 
-`make test-tools` checks snapshot integrity, exclusive build/run ownership, failure handling and
-runner cleanup with inert compiler, signer and application substitutes. It does not build or open
-real apps, generate input, or request permissions. It also runs as part of `make test-packaging`.
+| Case | Independently established condition | Candidate expectation |
+|---|---|---|
+| ordinary / empty / custom | Original ordinary-window responder variations | Complete shortcut to target |
+| sibling | Same-process sibling initially key; target can become key | Send only after actual target focus |
+| sheet | Sheet is pointer and keyboard target | Complete shortcut to sheet |
+| panel | Receiver panel key while Host stays foreground | Send; preserve Host foreground throughout |
+| noValue | System/app focused-element reads return exact `AXError.noValue`; ordinary target key | Complete shortcut to target |
+| noValue-sibling | Same absence; sibling initially key; target can become key | Send only after actual target focus |
+| noValue-blocked | Sibling key; target refuses key/main status | No main key |
+| noValue-sheet-parent | Sheet key; pointer on exposed mother-window area; mother refuses key/main | No main key |
+| noValue-panel-sibling | Same-process panel key; pointer on normal window; target refuses key/main | No main key |
+| noValue-panel | Nonactivating Receiver panel target; another app initially foreground | No main key |
+| noValue-host-panel | Host panel key while Receiver stays foreground | Classified from independent AX/key-window facts before dispatch |
+
+For noValue cases, a fixture `NSApplication` subclass returns nil from
+`accessibilityApplicationFocusedUIElement`. This alone is **not** a successful reproduction:
+Sender reads system-wide and app AX across processes and requires raw `AXError.noValue` for both.
+Success plus nil or malformed output never qualifies. It verifies window owner/number and
+strictly typed frontmost, role, subrole, modal and minimized metadata. The sheet-parent negative
+case instead requires a valid focused `AXSheet` identity; sheets need not provide ordinary-window
+subrole/modal/minimized attributes. The ordinary/sibling
+cases must agree with Receiver's independently reported actual key window. Unestablished
+premises abort with evidence instead of PASS. System focused-application PID is recorded for
+inspection, never used as a substitute for target identity.
+
+For the competing Host panel, delivery is expected only if Receiver still reports the exact
+target as both actual and AX focused window, is frontmost, and exposes valid standard,
+nonmodal, nonminimized window metadata. Otherwise rejection is expected. Classification never
+uses the candidate outcome. Host must receive no event either way. Build 28 must reject all
+reproduced noValue cases while retaining its existing normal/panel successes. Positive noValue
+baseline failures establish the regression.
+
+ABBA blocks then run baseline, candidate, candidate, baseline. Each has one excluded first
+iteration plus ten measured iterations: **20 warm samples per shared ordinary/panel path** for
+each version, and 20 for candidate noValue. The two first-iteration samples per path are listed
+separately; these are not a claim about application cold-start latency. Baseline noValue only
+runs three matrix repetitions, avoiding twenty redundant half-second failures. Timings cover
+production capture through dispatch and monotonic first-main-key receipt. Setup activation,
+artifact writes and receipt polling are outside the measured interval.
+
+`performance.json` reports median and p95. An ordinary/panel increase above
+`max(2 ms, 20% of the corresponding baseline statistic)` sets `needsRepeat: true` and
+`meetsThreshold: false`. Confirm with a fresh immutable output from identical inputs:
+
+```sh
+zsh /absolute/path/to/fresh-output/fixture/run.zsh /absolute/path/to/fresh-output benchmark
+```
+
+Benchmark-only mode writes `BENCHMARK-PASS`, never the full `PASS`. Confirmed regression blocks
+delivery. PASS checks behavior and sample completeness; it does not override the timing gate
+or constitute real WeChat/Spotlight acceptance. Twenty warm samples are not a p99 guarantee.
+
+The runner claims `active/` before preflight; existing ownership/completion prevents reuse.
+Permission checks request no dialogs and stop before windows open if missing. Original foreground
+PID/path is saved before either helper opens. Setup uses cooperative activation and verifies
+actual foreground/key-window state. Helpers restore the validated original app where possible
+and quit on completion or their 180-second lifetime limit. Cleanup first waits for normal exit,
+then force-terminates only remaining helpers matching this run's exact PID, bundle ID and path.
+Signals use the same cleanup path. PASS markers require report validation and verified cleanup.
+
+Retain `inputs.json`, `run-mode.json`, per-block `*-results.json`, `receipts.jsonl`,
+`host-receipts.jsonl`, `performance.json`, any precondition failure and `cleanup.json`. Use the
+saved runner/report with matching helpers. Historical build-28 artifacts use their own protocol.
+Bundles use `local.bettergestures.focus29.{host,receiver,baseline,candidate}` and are never
+installed in Applications. Retirement targets only these exact fixture bundles/registrations.
+
+`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-28
+source inclusion, ownership, ABBA warm-up counts, benchmark-only scope, report failure, signals
+and cleanup. Report tests reject fake noValue premises, wrong shortcut flags/recipients, invalid
+outcome classification, and verify timing gates. They open no real apps and generate no input.
+They also run as part of `make test-packaging`.

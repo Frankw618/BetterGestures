@@ -55,6 +55,7 @@ case ${1:-} in
         ;;
     *)
         print "run:$role" >> "$FOCUS_TEST_LOG"
+        print "block:$role:$3:$4:$5" >> "$FOCUS_TEST_LOG"
         if [[ $role == baseline ]]; then exit ${FOCUS_TEST_BASELINE_EXIT:-0}; fi
         exit ${FOCUS_TEST_CANDIDATE_EXIT:-0}
         ;;
@@ -71,6 +72,7 @@ check() {
 }
 new_case() {
     case_name=$1
+    run_mode=full
     output="$fixture/$case_name"
     mkdir "$output"
     print '{}' > "$output/inputs.json"
@@ -80,10 +82,15 @@ new_case() {
     done
     cp "$fixture/sender" "$output/BaselineSender.app/Contents/MacOS/sender"
     cp "$fixture/sender" "$output/CandidateSender.app/Contents/MacOS/sender"
+    mkdir "$output/fixture"
+    cat > "$output/fixture/report.rb" <<'STUB'
+File.open(ENV.fetch('FOCUS_TEST_LOG'), 'a') { |file| file.puts('report') }
+exit ENV.fetch('FOCUS_TEST_REPORT_EXIT', '0').to_i
+STUB
 }
 invoke() {
     env PATH="$fixture/bin:$PATH" FOCUS_TEST_LOG="$output/events" FOCUS_TEST_STATE="$output" \
-        "$@" zsh "$runner" "$output"
+        "$@" zsh "$runner" "$output" "$run_mode"
 }
 capture() {
     result=0
@@ -98,6 +105,11 @@ check test -f "$output/PASS"
 check test ! -e "$output/active"
 check test -f "$output/done"
 check test "$(count cleanup)" -eq 1
+check test "$(count run:baseline)" -eq 3
+check test "$(count run:candidate)" -eq 3
+check test "$(count report)" -eq 1
+expected_blocks=$'block:baseline:1:3:matrix\nblock:candidate:100:3:matrix\nblock:baseline:1000:11:benchmark\nblock:candidate:2000:11:benchmark\nblock:candidate:3000:11:benchmark\nblock:baseline:4000:11:benchmark'
+check test "$(rg '^block:' "$output/events")" = "$expected_blocks"
 capture
 check test "$result" -ne 0
 check test "$(count prepare)" -eq 1
@@ -112,6 +124,24 @@ check test ! -e "$output/PASS"
 check test ! -e "$output/active"
 check test "$(count cleanup)" -eq 1
 check test "$(count run:candidate)" -eq 0
+
+new_case report_failure
+capture FOCUS_TEST_REPORT_EXIT=31
+check test "$result" -eq 31
+check test ! -e "$output/PASS"
+check test ! -e "$output/active"
+check test "$(count cleanup)" -eq 1
+
+new_case benchmark_repeat
+run_mode=benchmark
+capture
+check test "$result" -eq 0
+check test ! -e "$output/PASS"
+check test -f "$output/BENCHMARK-PASS"
+check test "$(count run:baseline)" -eq 2
+check test "$(count run:candidate)" -eq 2
+check test "$(count report)" -eq 1
+check test "$(count cleanup)" -eq 1
 
 new_case cleanup_failure
 capture FOCUS_TEST_CLEANUP_EXIT=9
@@ -188,3 +218,4 @@ if (( failures )); then
     exit 1
 fi
 print 'Passed inert focus runner tests (success, failures, signals, retry, concurrency).'
+ruby "${runner:h:h:h}/Tests/FocusAcceptance/report-tests.rb"

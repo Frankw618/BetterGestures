@@ -3,6 +3,7 @@ import ApplicationServices
 import Foundation
 import GestureCore
 import os
+import Darwin
 
 enum Probe {
     struct Target: Sendable {
@@ -20,8 +21,9 @@ enum Probe {
     static let directory = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
     static var point: CGPoint? { state.withLock { $0.target?.point } }
     static func accepts(_ pid: pid_t) -> Bool {
-        pid > 0 && NSRunningApplication(processIdentifier: pid)?.bundleURL?.standardizedFileURL
-            == directory.appendingPathComponent("Receiver.app")
+        guard pid > 0, let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return app.bundleIdentifier == "local.bettergestures.focus29.receiver" &&
+            app.bundleURL?.standardizedFileURL == directory.appendingPathComponent("Receiver.app")
     }
     static func permits(_ window: PendingWindowShortcut.Window) -> Bool {
         guard let target = state.withLock({ $0.target }) else { return false }
@@ -35,7 +37,7 @@ enum Probe {
             return
         }
         // This is the only event sink. It never posts to a global event tap.
-        event.setIntegerValueField(.eventSourceUserData, value: Int64(0x4247462800000000 | UInt64(target.trial)))
+        event.setIntegerValueField(.eventSourceUserData, value: Int64(0x4247462900000000 | UInt64(target.trial)))
         event.postToPid(recipient)
         state.withLock { $0.posts += 1 }
     }
@@ -52,7 +54,7 @@ enum Probe {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--prepare" {
             guard let current = NSWorkspace.shared.frontmostApplication, current.processIdentifier > 0,
                   let bundle = current.bundleURL?.standardizedFileURL,
-                  !(current.bundleIdentifier ?? "").hasPrefix("local.bettergestures.focus28.") else {
+                  !(current.bundleIdentifier ?? "").hasPrefix("local.bettergestures.focus") else {
                 errorLine("Cannot identify the original foreground application before opening fixtures.")
                 exit(2)
             }
@@ -67,8 +69,8 @@ enum Probe {
             print("AX=\(trusted) post=\(post)")
             exit(trusted && post ? 0 : 2)
         }
-        guard CommandLine.arguments.count == 5 else {
-            errorLine("usage: sender DIRECTORY baseline|candidate FIRST_TRIAL REPETITIONS")
+        guard CommandLine.arguments.count == 6 else {
+            errorLine("usage: sender DIRECTORY baseline|candidate FIRST_TRIAL REPETITIONS matrix|benchmark")
             exit(2)
         }
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
@@ -92,8 +94,8 @@ enum Probe {
     @MainActor
     static func cleanup(_ directory: URL) throws -> Int32 {
         let expected = [
-            "local.bettergestures.focus28.host": directory.appendingPathComponent("Host.app"),
-            "local.bettergestures.focus28.receiver": directory.appendingPathComponent("Receiver.app")
+            "local.bettergestures.focus29.host": directory.appendingPathComponent("Host.app"),
+            "local.bettergestures.focus29.receiver": directory.appendingPathComponent("Receiver.app")
         ]
         func matches(_ app: NSRunningApplication) -> Bool {
             guard let id = app.bundleIdentifier, let path = expected[id] else { return false }
@@ -147,34 +149,137 @@ enum Probe {
             NSWorkspace.shared.frontmostApplication?.processIdentifier
         }() ?? 0
     }
-    static func receipts(trial: Int) -> [[String: Any]] {
-        guard let text = try? String(contentsOf: Probe.directory.appendingPathComponent("receipts.jsonl"), encoding: .utf8) else { return [] }
+    static func receipts(trial: Int, host: Bool = false) -> [[String: Any]] {
+        let name = host ? "host-receipts.jsonl" : "receipts.jsonl"
+        guard let text = try? String(contentsOf: Probe.directory.appendingPathComponent(name), encoding: .utf8) else { return [] }
         return text.split(separator: "\n").compactMap {
             guard let object = try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any],
                   object["trial"] as? Int == trial else { return nil }
             return object
         }
     }
+
+    struct AXRead {
+        let error: AXError
+        let value: CFTypeRef?
+        var noValue: Bool { error == .noValue }
+        var element: AXUIElement? {
+            guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+            return value as! AXUIElement
+        }
+        var boolean: Bool? {
+            guard error == .success, let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+            return CFBooleanGetValue(value as! CFBoolean)
+        }
+        var string: String? {
+            guard error == .success, let value, CFGetTypeID(value) == CFStringGetTypeID() else { return nil }
+            return value as? String
+        }
+        var metadata: [String: Any] { ["status": error.rawValue, "hasValue": value != nil, "noValue": noValue] }
+    }
+    static func axRead(_ element: AXUIElement, _ name: String) -> AXRead {
+        _ = AXUIElementSetMessagingTimeout(element, 0.15)
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        return AXRead(error: error, value: error == .success ? value : nil)
+    }
+    static func owner(_ element: AXUIElement?) -> pid_t {
+        guard let element else { return 0 }
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success ? pid : 0
+    }
+    static func windowNumber(_ element: AXUIElement?) -> CGWindowID {
+        guard let element, let handle = dlopen(nil, RTLD_LAZY) else { return 0 }
+        defer { dlclose(handle) }
+        guard let symbol = dlsym(handle, "_AXUIElementGetWindow") else { return 0 }
+        typealias Getter = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+        let getter = unsafeBitCast(symbol, to: Getter.self)
+        var number: CGWindowID = 0
+        return getter(element, &number) == .success ? number : 0
+    }
+
+    // Independently interrogate the OS before production dispatch. No focus result is
+    // injected into production code, and a nil fixture override does not prove noValue.
+    static func axSnapshot(pid: pid_t) -> [String: Any] {
+        let system = AXUIElementCreateSystemWide(), app = AXUIElementCreateApplication(pid)
+        let systemElement = axRead(system, kAXFocusedUIElementAttribute)
+        let systemApp = axRead(system, kAXFocusedApplicationAttribute)
+        let appElement = axRead(app, kAXFocusedUIElementAttribute)
+        let appWindow = axRead(app, kAXFocusedWindowAttribute)
+        let front = axRead(app, kAXFrontmostAttribute)
+        var snapshot: [String: Any] = [
+            "systemElement": systemElement.metadata, "systemApp": systemApp.metadata,
+            "systemAppPID": owner(systemApp.element), "systemElementPID": owner(systemElement.element),
+            "appElement": appElement.metadata, "appWindow": appWindow.metadata,
+            "appWindowPID": owner(appWindow.element), "appWindowNumber": windowNumber(appWindow.element),
+            "frontmost": front.metadata,
+            "reproducedNoValue": systemElement.noValue && appElement.noValue
+        ]
+        if let value = front.boolean { snapshot["frontmostValue"] = value }
+        if let window = appWindow.element {
+            for (label, name) in [("role", kAXRoleAttribute), ("subrole", kAXSubroleAttribute),
+                                  ("modal", kAXModalAttribute), ("minimized", kAXMinimizedAttribute)] {
+                let read = axRead(window, name)
+                snapshot[label] = read.metadata
+                if label == "modal" || label == "minimized" {
+                    if let value = read.boolean { snapshot[label + "Value"] = value }
+                } else if let value = read.string { snapshot[label + "Value"] = value }
+            }
+        }
+        let validWindowIdentity = appWindow.element != nil && owner(appWindow.element) == pid &&
+            windowNumber(appWindow.element) != 0 && front.boolean != nil && snapshot["roleValue"] != nil
+        snapshot["validWindowIdentity"] = validWindowIdentity
+        snapshot["validFocusMetadata"] = validWindowIdentity &&
+            snapshot["subroleValue"] != nil && snapshot["modalValue"] != nil && snapshot["minimizedValue"] != nil
+        return snapshot
+    }
+
+    static func hostCommand(trial: Int, panel: Bool) throws {
+        let serial = trial * 10 + (panel ? 2 : 1)
+        try write("host-request.json", ["serial": serial, "scenario": panel ? "noValue-host-panel" : "reset"])
+        try wait("host panel state") { read("host-ready.json")?["serial"] as? Int == serial }
+    }
+
+    static func observedState(trial: Int, phase: Int) throws -> (receiver: [String: Any], host: [String: Any]) {
+        let serial = trial * 10 + phase
+        try write("audit-request.json", ["serial": serial])
+        try wait("fixture key-window observation") {
+            read("receiver-state.json")?["serial"] as? Int == serial && read("host-state.json")?["serial"] as? Int == serial
+        }
+        return (read("receiver-state.json")!, read("host-state.json")!)
+    }
+
     static func run() throws {
         let version = CommandLine.arguments[2]
+        let phase = CommandLine.arguments[5]
         guard ["baseline", "candidate"].contains(version),
               var trial = Int(CommandLine.arguments[3]), let repeats = Int(CommandLine.arguments[4]),
-              (1...5).contains(repeats), let receiver = read("receiver.json"),
+              trial > 0, trial < 100_000, (1...20).contains(repeats), ["matrix", "benchmark"].contains(phase),
+              let receiver = read("receiver.json"),
               let pid = receiver["pid"] as? Int32, Probe.accepts(pid),
               let host = read("host.json"), let hostPID = host["pid"] as? Int32,
               NSRunningApplication(processIdentifier: hostPID)?.bundleURL?.standardizedFileURL
-                == Probe.directory.appendingPathComponent("Host.app") else {
+                == Probe.directory.appendingPathComponent("Host.app"),
+              NSRunningApplication(processIdentifier: hostPID)?.bundleIdentifier == "local.bettergestures.focus29.host" else {
             throw Failure.failed("Invalid fixture identity or arguments")
         }
+        let firstTrial = trial
+        let scenarios = phase == "matrix"
+            ? ["ordinary", "sibling", "empty", "custom", "sheet", "panel", "noValue", "noValue-sibling",
+               "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel"]
+            : (version == "baseline" ? ["ordinary", "panel"] : ["ordinary", "panel", "noValue"])
         var results: [[String: Any]] = []
-        for _ in 0..<repeats {
-            for scenario in ["ordinary", "sibling", "empty", "custom", "sheet", "panel"] {
+        for iteration in 0..<repeats {
+            for scenario in scenarios {
                 defer { trial += 1 }
                 let held = CGEventSource.flagsState(.hidSystemState)
-                guard held.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]).isEmpty else {
-                    throw Failure.failed("A physical modifier is held; stopped before generating input")
+                guard held.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn, .maskAlphaShift]).isEmpty else {
+                    throw Failure.failed("A physical modifier or Caps Lock is active; stopped before generating input")
                 }
-                let desiredForeground = scenario == "panel" ? hostPID : pid
+                let isPanel = ["panel", "noValue-panel"].contains(scenario)
+                let startsInSibling = ["sibling", "noValue-sibling", "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling"].contains(scenario)
+                try hostCommand(trial: trial, panel: false)
+                let desiredForeground = isPanel ? hostPID : pid
                 let activationStarted = ProcessInfo.processInfo.systemUptime
                 try write("activation.json", ["trial": trial, "pid": desiredForeground])
                 do {
@@ -198,13 +303,55 @@ enum Probe {
                       let x = ready["x"] as? Double, let y = ready["y"] as? Double,
                       ready["pid"] as? Int32 == pid else { throw Failure.failed("Invalid ready metadata") }
                 guard initialKeyWindow == expectedKeyWindow,
-                      scenario == "sibling" ? expectedKeyWindow != window : expectedKeyWindow == window else {
+                      startsInSibling ? expectedKeyWindow != window : expectedKeyWindow == window else {
                     throw Failure.failed("Fixture did not establish the requested initial key window for \(scenario)")
                 }
+                if scenario == "noValue-host-panel" { try hostCommand(trial: trial, panel: true) }
+                let observed = try observedState(trial: trial, phase: 3)
+                let ax = axSnapshot(pid: pid)
                 let frontBefore = foregroundPID()
-                if scenario == "panel", frontBefore != hostPID {
+                if isPanel, frontBefore != hostPID {
                     throw Failure.failed("Fixture failed to create a cross-process nonactivating panel")
                 }
+                if scenario.hasPrefix("noValue"), ax["reproducedNoValue"] as? Bool != true {
+                    try write("ax-precondition-failure.json", ["trial": trial, "scenario": scenario, "ax": ax,
+                        "receiverState": observed.receiver, "hostState": observed.host])
+                    throw Failure.failed("The OS did not expose both system and application noValue in \(scenario); not a reproduced test")
+                }
+                // A focused sheet has its own AX identity but need not expose ordinary-window
+                // subrole/modal/minimized attributes. That is the negative case, not bad setup.
+                let validCaseMetadata = scenario == "noValue-sheet-parent"
+                    ? ax["validWindowIdentity"] as? Bool == true && ax["roleValue"] as? String == kAXSheetRole
+                    : ax["validFocusMetadata"] as? Bool == true
+                if scenario.hasPrefix("noValue"), !validCaseMetadata {
+                    try write("ax-precondition-failure.json", ["trial": trial, "scenario": scenario, "ax": ax,
+                        "receiverState": observed.receiver, "hostState": observed.host])
+                    throw Failure.failed("Focused-window metadata was missing or invalid in \(scenario); the declared case was not established")
+                }
+                if scenario.hasPrefix("noValue"), scenario != "noValue-host-panel",
+                   ax["appWindowPID"] as? Int32 != pid || ax["appWindowNumber"] as? UInt32 != observed.receiver["keyWindow"] as? UInt32 {
+                    throw Failure.failed("AX focused window differs from the fixture's actual key window in \(scenario)")
+                }
+                if ["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling"].contains(scenario),
+                   observed.receiver["blocksTargetFocus"] as? Bool != true {
+                    throw Failure.failed("Negative sibling fixture did not prevent target activation")
+                }
+                if scenario == "noValue-host-panel" {
+                    guard observed.host["panelIsKey"] as? Bool == true, frontBefore == pid,
+                          observed.host["keyWindow"] as? UInt32 == observed.host["panelWindow"] as? UInt32 else {
+                        throw Failure.failed("Host did not establish a nonactivating panel over the active Receiver")
+                    }
+                }
+                // Classify the competing-panel case from independent OS/receiver facts,
+                // never from the candidate's outcome. Any unsupported metadata fails closed.
+                let exactOrdinaryWindow = ax["appWindowNumber"] as? UInt32 == window &&
+                    observed.receiver["keyWindow"] as? UInt32 == window && ax["frontmostValue"] as? Bool == true &&
+                    ax["roleValue"] as? String == kAXWindowRole && ax["subroleValue"] as? String == kAXStandardWindowSubrole &&
+                    ax["modalValue"] as? Bool == false && ax["minimizedValue"] as? Bool == false &&
+                    ax["validFocusMetadata"] as? Bool == true
+                let shouldDeliver = !["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel"].contains(scenario) &&
+                    (scenario != "noValue-host-panel" || exactOrdinaryWindow)
+                let expectedDelivery = shouldDeliver && !(version == "baseline" && scenario.hasPrefix("noValue"))
                 let point = CGPoint(x: x, y: y)
                 let hit = PendingWindowShortcut.captureHit(at: point, until: .now() + .milliseconds(500))()
                 guard hit == window else { throw Failure.failed("Controlled point does not hit requested window in \(scenario)") }
@@ -212,6 +359,7 @@ enum Probe {
                 Probe.state.withLock { $0 = .init(target: target) }
                 let context = ActionContext(excludedBundleIDs: [], frontmostPID: frontBefore,
                     requiresOriginalForeground: false, isCurrent: { Probe.accepts(pid) })
+                let startedUptime = ProcessInfo.processInfo.systemUptime
                 let started = DispatchTime.now().uptimeNanoseconds
                 let deadline = DispatchTime.now() + .milliseconds(500)
                 let prepared = ShortcutSender.capture(.focusedShortcut(try KeyShortcut(parsing: "cmd+w")),
@@ -219,38 +367,59 @@ enum Probe {
                 let outcome = prepared()
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
                 if outcome == .sent {
-                    try wait("key-up receipt", seconds: 1) {
-                        receipts(trial: trial).contains { $0["type"] as? Int == Int(CGEventType.keyUp.rawValue) }
+                    try wait("complete shortcut receipt", seconds: 1) {
+                        receipts(trial: trial).count >= Probe.state.withLock { $0.posts }
                     }
-                } else { Thread.sleep(forTimeInterval: 0.03) }
+                } else { Thread.sleep(forTimeInterval: 0.05) }
                 let events = receipts(trial: trial)
+                let hostEvents = receipts(trial: trial, host: true)
                 let keys = events.filter { [Int(CGEventType.keyDown.rawValue), Int(CGEventType.keyUp.rawValue)].contains($0["type"] as? Int ?? -1) }
                 let keyTypes = keys.compactMap { $0["type"] as? Int }
+                let modifierMask = UInt64(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)
+                func modifierFlags(_ event: [String: Any]) -> UInt64? {
+                    (event["flags"] as? UInt64).map { $0 & modifierMask }
+                }
                 let correctPair = keyTypes == [Int(CGEventType.keyDown.rawValue), Int(CGEventType.keyUp.rawValue)] &&
-                    keys.allSatisfy { $0["window"] as? UInt32 == window && $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
+                    keys.allSatisfy { $0["window"] as? UInt32 == window && $0["keyWindow"] as? UInt32 == window &&
+                        $0["receiverPID"] as? Int32 == pid && $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier &&
+                        $0["keyCode"] as? Int == 13 && modifierFlags($0) == CGEventFlags.maskCommand.rawValue }
+                let edges = events.compactMap { $0["type"] as? Int }
+                let modifierEvents = events.filter { $0["type"] as? Int == Int(CGEventType.flagsChanged.rawValue) }
+                let balanced = modifierEvents.isEmpty || (modifierEvents.count == 2 &&
+                    modifierEvents.allSatisfy { $0["keyCode"] as? Int == 55 } &&
+                    modifierFlags(modifierEvents[0]) == CGEventFlags.maskCommand.rawValue && modifierFlags(modifierEvents[1]) == 0)
+                let completeChord = edges == [CGEventType.flagsChanged, .keyDown, .keyUp, .flagsChanged].map { Int($0.rawValue) } && balanced
                 let state = Probe.state.withLock { $0 }
                 let frontAfter = foregroundPID()
                 let preserved = scenario != "panel" || (frontAfter == hostPID && events.allSatisfy { $0["foregroundPID"] as? Int32 == hostPID })
-                let passed = outcome == .sent && correctPair && preserved && state.deniedPosts == 0
-                let result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario,
+                let correctDelivery = expectedDelivery ? outcome == .sent && correctPair && completeChord : outcome != .sent && keys.isEmpty
+                let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
+                    $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
+                let reproducesOriginalGate = version != "baseline" || !["noValue", "noValue-sibling"].contains(scenario) || outcome == .timedOut
+                let passed = correctDelivery && reproducesOriginalGate && balanced && exactProcess && preserved && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
+                let after = try observedState(trial: trial, phase: 4)
+                var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,
                     "outcome": String(describing: outcome), "elapsedMS": elapsed, "passed": passed,
+                    "iteration": iteration, "firstTrial": firstTrial, "expectedDelivery": expectedDelivery,
+                    "candidateShouldDeliver": shouldDeliver, "axBefore": ax,
+                    "receiverStateBefore": observed.receiver, "hostStateBefore": observed.host,
+                    "receiverStateAfter": after.receiver, "hostStateAfter": after.host,
                     "activationMS": activationMS,
-                    "targetPID": pid, "targetWindow": window, "foregroundBefore": frontBefore,
+                    "targetPID": pid, "targetWindow": window, "senderPID": ProcessInfo.processInfo.processIdentifier, "foregroundBefore": frontBefore,
                     "initialKeyWindow": initialKeyWindow, "expectedKeyWindow": expectedKeyWindow,
                     "foregroundAfter": frontAfter, "foregroundPreserved": preserved,
-                    "correctKeyPair": correctPair, "posts": state.posts, "deniedPosts": state.deniedPosts,
-                    "receipts": events]
+                    "correctKeyPair": correctPair, "completeChord": completeChord, "modifiersBalanced": balanced,
+                    "posts": state.posts, "deniedPosts": state.deniedPosts,
+                    "receipts": events, "hostReceipts": hostEvents]
+                if let received = keys.first?["uptime"] as? Double { result["firstKeyReceiptMS"] = (received - startedUptime) * 1_000 }
                 results.append(result)
-                try write("\(version)-results.json", ["results": results])
+                try write("\(version)-\(phase)-\(firstTrial)-results.json", ["results": results])
                 let line = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
                 FileHandle.standardOutput.write(line + Data([10]))
             }
         }
-        if version == "candidate", results.contains(where: { $0["passed"] as? Bool != true }) {
-            throw Failure.failed("Candidate did not pass all controlled focus cases; inspect candidate-results.json")
-        }
-        if version == "baseline", !results.contains(where: { $0["scenario"] as? String == "panel" && $0["passed"] as? Bool == false }) {
-            throw Failure.failed("Baseline unexpectedly passed panel behavior; this fixture did not reproduce the old restriction")
+        if results.contains(where: { $0["passed"] as? Bool != true }) {
+            throw Failure.failed("\(version) did not meet the independently declared case expectations; inspect its result file")
         }
     }
 }

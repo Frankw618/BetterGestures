@@ -6,6 +6,16 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
+### Build 29 candidate
+
+Version **1.1.16 (build 29)** adds a restricted compatibility check for ordinary windows when both the system and the target application explicitly report no focused Accessibility element. It verifies that the application's key window is exactly the original pointer target, requires a frontmost application and a standard, nonmodal, nonminimized window, and rechecks the key window and frontmost state before accepting the proof. All shortcut events remain directed to the original process. This addresses the observed WeChat case without using an application-name exception.
+
+The system-focused-surface path used by Spotlight, sheets and nonactivating panels remains preferred and adds no compatibility reads. Existing target identity, pointer-hit checks, exclusions, modifier ownership and the 500 ms / 35 ms deadlines remain in place. Candidate validation is recorded under `build.noindex/validation/build-29/`; installation and real-app acceptance are recorded separately. The installed version described below remains build 28 until that installation is verified.
+
+All 318 Swift tests pass. The controlled Receiver completed 188 declared trials, including reproduced system/app `noValue`, same-process sheet/panel rejection and cross-process event routing. Its candidate noValue dispatch median/P95 were 6.73/12.91 ms over 20 warm samples; ordinary-window and panel paths met the defined build-28 comparison threshold. These are fixture measurements, not real WeChat timing or manual Spotlight acceptance. See `build.noindex/validation/build-29/implementation.md` for the evidence and the corrected initial sheet-fixture setup failure.
+
+### Installed build 28
+
 On November 23, 2026, **1.1.15 (build 28)** was installed from the verified local candidate. The rollback slot holds the unchanged **1.1.15 (build 27)** executable, and the personal configuration checksum is unchanged.
 
 - Window-focused shortcuts now use the system's actual focused surface. A nonactivating panel can receive its shortcut while another application remains frontmost; sheets retain their own identity instead of being replaced by their containing window.
@@ -47,7 +57,9 @@ When Accessibility returns a window, BetterGestures checks its owner and window 
 
 Window-focused shortcuts use the system-wide Accessibility focused element to identify the actual keyboard recipient. An already-focused nonactivating panel does not have to activate its owning application. Pointer hits and focused controls share the same window/sheet/drawer resolution: a specific sheet is never replaced with its containing document window. Background targets still get a focus attempt and must pass the same exact-surface check afterwards.
 
-Only an explicitly unsupported system focus API permits the application-level compatibility check for an ordinary window. Missing values, invalid elements, failed reads and expired queries do not prove focus. The foreground PID alone neither proves nor disproves that a window-focused shortcut has the correct recipient. User exclusions and the original-window checks still apply.
+An explicitly unsupported system focus API retains the application-level compatibility check for an ordinary window. A separate check handles an explicit `noValue` from both the system and the target application: the application must be frontmost, its focused window must equal the original target, and that target must be a standard, nonmodal, nonminimized window. The focused window and frontmost state are read again before accepting this process-local key-window proof. A missing or invalid value returned with a successful API status is not an explicit `noValue`. Other errors, conflicting focused elements, failed surface resolution and expired queries do not enable this check. User exclusions and the original-window checks still apply.
+
+This compatibility path adds at most eight AX attribute reads per focus check, with no extra window enumeration, persistent focus cache or idle work. It relies on the application reporting its key window accurately; it cannot make the final check and event delivery atomic, or detect every incorrectly reported internal modal responder. When required evidence is absent or conflicting, the shortcut is cancelled.
 
 Immediately before posting a shortcut's main key, BetterGestures checks the live recipient. Window-focused shortcuts also check focus and the pointer hit at the original point. If BetterGestures has already pressed a modifier, it gives this last check up to 35 ms within the original deadline, then releases any modifiers it owns.
 
@@ -86,7 +98,7 @@ Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGesture
 <details>
 <summary>Restore an older signed archive</summary>
 
-Local ZIPs for builds 2, 3, 10, 17 and 18 are kept under `rollbacks.noindex/`, each with an adjacent SHA-256 file. These backups survive `make clean`. Build 3, tagged `personal/v1.1.1-build.3`, is the last personally tested version before the icon update. To restore it, quit BetterGestures and run these commands from the repository.
+Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/`, each with an adjacent SHA-256 file. Build 27 was additionally archived before preparing the build 29 update, so rotating the regular rollback slot will not discard it. These backups survive `make clean`. Build 3, tagged `personal/v1.1.1-build.3`, is the last personally tested version before the icon update. To restore it, quit BetterGestures and run these commands from the repository.
 
 ```sh
 (cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1.1-build-3-b6ddd77.zip.sha256) && (
@@ -144,7 +156,7 @@ A hold requires the fingers to remain inside the movement tolerance throughout t
 Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
-- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). An arrow beside the keys means BetterGestures posted the shortcut.
+- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). Terminal gesture logs also include capture, queue and dispatch durations; a dash means the stage was not reached. An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
 

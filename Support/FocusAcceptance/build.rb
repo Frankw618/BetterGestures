@@ -16,7 +16,7 @@ begin
   # The final directory is the ownership boundary. mkdir_p would let two builders share it.
   Dir.mkdir(output)
   claimed_output = true
-  baseline = '1ae1655'
+  baseline = '5552f3749cc76431ca0bd3eb477be6f25be92636'
   identity = ENV['SIGN_IDENTITY']
   unless identity
     identities, status = Open3.capture2('/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning')
@@ -41,7 +41,7 @@ begin
     fields = {
       'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
       'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '28',
+      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '29',
       'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
     }
     entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
@@ -86,8 +86,7 @@ begin
       File.write(target, contents)
       target
     end
-    names = %w[GestureOutcome PointerWindow ShortcutSender]
-    names << 'WindowFocus' if variant == 'candidate' && File.exist?(File.join(repo, 'Sources/BetterGestures/WindowFocus.swift'))
+    names = %w[GestureOutcome PointerWindow ShortcutSender WindowFocus]
     sources = names.map do |name|
       relative = "Sources/BetterGestures/#{name}.swift"
       contents = read_source.call(relative)
@@ -110,7 +109,7 @@ begin
 
   %w[Receiver Host].each do |kind|
     app = File.join(output, "#{kind}.app")
-    bundle(app, 'receiver', "local.bettergestures.focus28.#{kind.downcase}", "Focus acceptance #{kind}")
+    bundle(app, 'receiver', "local.bettergestures.focus29.#{kind.downcase}", "Focus acceptance #{kind}")
     run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-O2', File.join(fixture, 'Receiver.m'),
         '-framework', 'AppKit', '-framework', 'CoreGraphics', '-o', File.join(app, 'Contents/MacOS/receiver'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)
@@ -125,7 +124,7 @@ begin
         '-emit-module-path', File.join(destination, 'GestureCore.swiftmodule'), *build.fetch(:core),
         '-o', File.join(destination, 'libGestureCore.a'))
     app = File.join(output, "#{variant.capitalize}Sender.app")
-    bundle(app, 'sender', "local.bettergestures.focus28.#{variant}", "Focus acceptance #{variant} sender")
+    bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender")
     run(*compiler, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
         File.join(fixture, 'FixtureTypes.swift'), File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))

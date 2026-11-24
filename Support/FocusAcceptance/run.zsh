@@ -1,8 +1,10 @@
 #!/bin/zsh
 # Requires explicit permission to open these controlled windows and send tagged test input.
 set -euo pipefail
-if (( $# != 1 )); then print -u2 'usage: zsh Support/FocusAcceptance/run.zsh OUTPUT_DIRECTORY'; exit 2; fi
+if (( $# < 1 || $# > 2 )); then print -u2 'usage: zsh run.zsh OUTPUT_DIRECTORY [full|benchmark]'; exit 2; fi
 output=${1:A}
+mode=${2:-full}
+[[ $mode == full || $mode == benchmark ]]
 [[ -f "$output/inputs.json" ]]
 # Own the directory before preflight or --prepare can write shared run state. An existing
 # file, directory or symlink all mean another run owns it or requires investigation.
@@ -31,13 +33,15 @@ cleanup() {
         rmdir "$output/active" || cleanup_ok=0
     fi
     if (( ! cleanup_ok )); then
-        rm -f "$output/PASS" || true
+        rm -f "$output/PASS" "$output/BENCHMARK-PASS" || true
         print -u2 'Controlled run cleanup failed; inspect its output before another run.'
         if (( exit_code == 0 )); then exit_code=1; fi
     elif (( completed && exit_code == 0 )); then
-        print 'PASS' > "$output/PASS" || exit_code=$?
+        local marker=PASS
+        [[ $mode == benchmark ]] && marker=BENCHMARK-PASS
+        print 'PASS' > "$output/$marker" || exit_code=$?
         if (( exit_code == 0 )); then
-            print 'PASS: candidate received each key pair in its exact target; the nonactivating panel preserved the other foreground process.'
+            print "PASS ($mode): declared cases, exact shortcut receipts, ABBA samples and cleanup verified. Review performance.json thresholds; a regression requires confirmation before delivery."
         fi
     fi
     exit "$exit_code"
@@ -61,6 +65,16 @@ for attempt in {1..100}; do [[ -s "$output/host.json" ]] && break; sleep 0.02; d
 open -n -g "$output/Receiver.app" --args "$output" receiver
 for attempt in {1..100}; do [[ -s "$output/receiver.json" ]] && break; sleep 0.02; done
 [[ -s "$output/receiver.json" ]]
-"$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 1 1 > "$output/baseline.jsonl"
-"$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 100 3 > "$output/candidate.jsonl"
+print '{"mode":"'"$mode"'"}' > "$output/run-mode.json"
+if [[ $mode == full ]]; then
+    "$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 1 3 matrix > "$output/baseline.jsonl"
+    "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 100 3 matrix > "$output/candidate.jsonl"
+fi
+# Same immutable sources, alternating process order. Each normal path gets 20 samples
+# per version. The known-broken baseline noValue path is only run in the red matrix.
+"$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 1000 11 benchmark > "$output/benchmark-a1.jsonl"
+"$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 2000 11 benchmark > "$output/benchmark-b1.jsonl"
+"$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 3000 11 benchmark > "$output/benchmark-b2.jsonl"
+"$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 4000 11 benchmark > "$output/benchmark-a2.jsonl"
+ruby "$output/fixture/report.rb" "$output"
 completed=1

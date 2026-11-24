@@ -3,7 +3,7 @@
 #include <unistd.h>
 
 // All generated keys are consumed here. No fixture shortcut reaches an app menu.
-static const uint64_t eventPrefix = 0x4247462800000000ULL;
+static const uint64_t eventPrefix = 0x4247462900000000ULL;
 static NSString *directory;
 static FILE *receipts;
 static NSDictionary *request;
@@ -12,6 +12,34 @@ static NSWindow *normalWindow, *siblingWindow, *sheetWindow;
 static NSPanel *panel;
 static NSRunningApplication *previous;
 static BOOL terminating;
+
+static BOOL noFocusedElement(void) { return [request[@"scenario"] hasPrefix:@"noValue"]; }
+static BOOL blocksTargetFocus(void) {
+    NSString *scenario = request[@"scenario"];
+    return scenario && [@[@"noValue-blocked", @"noValue-sheet-parent", @"noValue-panel-sibling"] containsObject:scenario];
+}
+static BOOL panelScenario(NSString *scenario) {
+    return [scenario isEqualToString:@"panel"] || [scenario isEqualToString:@"noValue-panel"];
+}
+static BOOL siblingScenario(NSString *scenario) {
+    return [scenario isEqualToString:@"sibling"] || [scenario isEqualToString:@"noValue-sibling"] ||
+        [scenario isEqualToString:@"noValue-blocked"];
+}
+
+// Exercise the real AppKit AX server. The sender independently verifies the system-wide
+// and application AX errors; returning nil here alone never counts as a reproduced noValue.
+@interface AcceptanceApplication : NSApplication @end
+@implementation AcceptanceApplication
+- (id)accessibilityApplicationFocusedUIElement {
+    return noFocusedElement() ? nil : [super accessibilityApplicationFocusedUIElement];
+}
+@end
+
+@interface AcceptanceWindow : NSWindow @end
+@implementation AcceptanceWindow
+- (BOOL)canBecomeKeyWindow { return self == normalWindow && blocksTargetFocus() ? NO : [super canBecomeKeyWindow]; }
+- (BOOL)canBecomeMainWindow { return self == normalWindow && blocksTargetFocus() ? NO : [super canBecomeMainWindow]; }
+@end
 
 @interface AcceptancePanel : NSPanel @end
 @implementation AcceptancePanel
@@ -47,7 +75,7 @@ static NSTextField *field(NSWindow *window) {
     return view;
 }
 static NSWindow *newWindow(NSRect rect, NSString *title) {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:rect
+    NSWindow *window = [[AcceptanceWindow alloc] initWithContentRect:rect
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     window.title = title;
     window.releasedWhenClosed = NO;
@@ -69,8 +97,10 @@ static NSRunningApplication *fixtureApplication(pid_t pid) {
 static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointView, NSDate *deadline) {
     if (![request[@"trial"] isEqual:value[@"trial"]]) return;
     NSString *scenario = value[@"scenario"];
-    NSWindow *expected = [scenario isEqualToString:@"sibling"] ? siblingWindow : target;
-    pid_t desiredForeground = [scenario isEqualToString:@"panel"] ? [readJSON(@"host.json")[@"pid"] intValue] : getpid();
+    NSWindow *expected = siblingScenario(scenario) ? siblingWindow : target;
+    if ([scenario isEqualToString:@"noValue-sheet-parent"]) expected = sheetWindow;
+    if ([scenario isEqualToString:@"noValue-panel-sibling"]) expected = panel;
+    pid_t desiredForeground = panelScenario(scenario) ? [readJSON(@"host.json")[@"pid"] intValue] : getpid();
     NSRect inWindow = [pointView convertRect:pointView.bounds toView:nil];
     NSRect screen = [target convertRectToScreen:inWindow];
     NSPoint screenPoint = NSMakePoint(NSMidX(screen), NSMidY(screen));
@@ -110,8 +140,9 @@ static void setup(NSDictionary *value) {
     NSWindow *target = normalWindow;
     NSView *pointView = normalWindow.contentView;
     normalWindow.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 150)];
-    if ([scenario isEqualToString:@"panel"]) {
+    if (panelScenario(scenario)) {
         target = panel;
+        [panel setFrame:normalWindow.frame display:NO];
         panel.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 150)];
         pointView = field(panel);
         [panel orderFrontRegardless];
@@ -119,7 +150,7 @@ static void setup(NSDictionary *value) {
         [panel makeFirstResponder:pointView];
     } else {
         [normalWindow makeKeyAndOrderFront:nil];
-        if ([scenario isEqualToString:@"sheet"]) {
+        if ([scenario isEqualToString:@"sheet"] || [scenario isEqualToString:@"noValue-sheet-parent"]) {
             sheetWindow.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 120)];
             pointView = field(sheetWindow);
             [NSAnimationContext beginGrouping];
@@ -129,6 +160,17 @@ static void setup(NSDictionary *value) {
             target = sheetWindow;
             [sheetWindow makeKeyWindow];
             [sheetWindow makeFirstResponder:pointView];
+            if ([scenario isEqualToString:@"noValue-sheet-parent"]) {
+                target = normalWindow;
+                pointView = [[NSView alloc] initWithFrame:NSMakeRect(10, 2, 20, 12)];
+                [normalWindow.contentView addSubview:pointView];
+            }
+        } else if ([scenario isEqualToString:@"noValue-panel-sibling"]) {
+            pointView = field(normalWindow);
+            [panel setFrameOrigin:NSMakePoint(normalWindow.frame.origin.x, normalWindow.frame.origin.y + 220)];
+            [panel orderFrontRegardless];
+            [panel makeKeyWindow];
+            [panel makeFirstResponder:panel.contentView.subviews.firstObject];
         } else if ([scenario isEqualToString:@"empty"]) {
             pointView = normalWindow.contentView;
             [normalWindow makeFirstResponder:nil];
@@ -140,7 +182,7 @@ static void setup(NSDictionary *value) {
         } else {
             pointView = field(normalWindow);
             [normalWindow makeFirstResponder:pointView];
-            if ([scenario isEqualToString:@"sibling"]) [siblingWindow makeKeyAndOrderFront:nil];
+            if (siblingScenario(scenario)) [siblingWindow makeKeyAndOrderFront:nil];
         }
     }
     publishReady(value, target, pointView, [NSDate dateWithTimeIntervalSinceNow:1]);
@@ -151,7 +193,7 @@ int main(int argc, char **argv) {
         if (argc != 3) return 2;
         directory = [NSString stringWithUTF8String:argv[1]];
         isHost = strcmp(argv[2], "host") == 0;
-        NSApplication *app = [NSApplication sharedApplication];
+        NSApplication *app = [AcceptanceApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSDictionary *original = readJSON(@"original-foreground.json");
         NSRunningApplication *originalApplication = [NSRunningApplication runningApplicationWithProcessIdentifier:[original[@"pid"] intValue]];
@@ -160,6 +202,22 @@ int main(int argc, char **argv) {
         NSRect visible = screen.visibleFrame;
         CGFloat width = 360, x = NSMidX(visible) - width / 2, y = NSMidY(visible) - 75;
         normalWindow = newWindow(NSMakeRect(x, y, width, 150), isHost ? @"BetterGestures · Focus test host" : @"BetterGestures · Focus test receiver");
+        siblingWindow = newWindow(NSMakeRect(x + width + 12 < NSMaxX(visible) - 180 ? x + width + 12 : x - 192, y, 180, 100), @"Same-process sibling");
+        field(siblingWindow);
+        sheetWindow = newWindow(NSMakeRect(x, y, width, 120), @"Controlled sheet");
+        NSRect panelRect = isHost ? NSMakeRect(x, y + 210, width, 100) : NSMakeRect(x, y, width, 150);
+        panel = [[AcceptancePanel alloc] initWithContentRect:panelRect
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        panel.title = @"Nonactivating panel · separate process";
+        panel.releasedWhenClosed = NO;
+        panel.animationBehavior = NSWindowAnimationBehaviorNone;
+        panel.hidesOnDeactivate = NO;
+        panel.becomesKeyOnlyIfNeeded = NO;
+        panel.level = NSFloatingWindowLevel;
+        field(panel);
+        receipts = fopen(path(isHost ? @"host-receipts.jsonl" : @"receipts.jsonl").fileSystemRepresentation, "a");
+        if (!receipts) return 3;
         if (isHost) {
             [field(normalWindow) setStringValue:@"Host stays active while another process owns panel focus"];
             [app finishLaunching];
@@ -167,38 +225,24 @@ int main(int argc, char **argv) {
             [app activate];
             writeJSON(@"host.json", @{@"pid": @(getpid()), @"previousPID": @(previous.processIdentifier)});
         } else {
-            receipts = fopen(path(@"receipts.jsonl").fileSystemRepresentation, "a");
-            if (!receipts) return 3;
-            siblingWindow = newWindow(NSMakeRect(x + width + 12 < NSMaxX(visible) - 180 ? x + width + 12 : x - 192, y, 180, 100), @"Same-process sibling");
-            field(siblingWindow);
-            sheetWindow = newWindow(NSMakeRect(x, y, width, 120), @"Controlled sheet");
-            panel = [[AcceptancePanel alloc] initWithContentRect:NSMakeRect(x, y, width, 150)
-                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskNonactivatingPanel
-                backing:NSBackingStoreBuffered defer:NO];
-            panel.title = @"Nonactivating panel · separate process";
-            panel.releasedWhenClosed = NO;
-            panel.animationBehavior = NSWindowAnimationBehaviorNone;
-            panel.hidesOnDeactivate = NO;
-            panel.becomesKeyOnlyIfNeeded = NO;
-            panel.level = NSFloatingWindowLevel;
             [app finishLaunching];
             writeJSON(@"receiver.json", @{@"pid": @(getpid())});
-            [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged
+        }
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged
                 handler:^NSEvent *(NSEvent *event) {
                 CGEventRef cg = event.CGEvent;
                 uint64_t tag = cg ? CGEventGetIntegerValueField(cg, kCGEventSourceUserData) : 0;
                 if ((tag & 0xffffffff00000000ULL) != eventPrefix) return event;
                 appendReceipt(@{@"trial": @(tag & 0xffffffffULL), @"type": @(event.type),
-                    @"window": @(event.windowNumber), @"keyWindow": @(NSApp.keyWindow.windowNumber),
+                    @"window": @(event.windowNumber), @"keyWindow": @(NSApp.keyWindow.windowNumber), @"receiverPID": @(getpid()),
                     @"keyCode": @(event.keyCode), @"flags": @(event.modifierFlags),
                     @"sourcePID": @(CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID)),
                     @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
                     @"uptime": @(NSProcessInfo.processInfo.systemUptime)});
                 return nil;
             }];
-        }
-        __block NSInteger last = -1, lastYield = -1, lastActivate = -1;
-        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:90];
+        __block NSInteger last = -1, lastYield = -1, lastActivate = -1, lastHostRequest = -1, lastAudit = -1;
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:180];
         [NSTimer scheduledTimerWithTimeInterval:0.01 repeats:YES block:^(NSTimer *timer) {
             if ([[NSFileManager defaultManager] fileExistsAtPath:path(@"done")] || limit.timeIntervalSinceNow <= 0) {
                 if (terminating) return;
@@ -243,6 +287,34 @@ int main(int argc, char **argv) {
                 NSDictionary *value = readJSON(@"request.json");
                 NSInteger trial = [value[@"trial"] integerValue];
                 if (value && trial != last) { last = trial; setup(value); }
+            } else {
+                NSDictionary *value = readJSON(@"host-request.json");
+                NSInteger serial = [value[@"serial"] integerValue];
+                if (value && serial != lastHostRequest) {
+                    lastHostRequest = serial;
+                    request = value;
+                    if ([value[@"scenario"] isEqualToString:@"noValue-host-panel"]) {
+                        [panel orderFrontRegardless];
+                        [panel makeKeyWindow];
+                        [panel makeFirstResponder:panel.contentView.subviews.firstObject];
+                    } else {
+                        [panel orderOut:nil];
+                    }
+                    writeJSON(@"host-ready.json", @{@"serial": @(serial), @"pid": @(getpid()),
+                        @"panelWindow": @(panel.windowNumber), @"keyWindow": @(NSApp.keyWindow.windowNumber),
+                        @"panelIsKey": @(panel.isKeyWindow),
+                        @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)});
+                }
+            }
+            NSDictionary *audit = readJSON(@"audit-request.json");
+            NSInteger auditSerial = [audit[@"serial"] integerValue];
+            if (audit && auditSerial != lastAudit) {
+                lastAudit = auditSerial;
+                writeJSON(isHost ? @"host-state.json" : @"receiver-state.json", @{@"serial": @(auditSerial),
+                    @"pid": @(getpid()), @"keyWindow": @(NSApp.keyWindow.windowNumber),
+                    @"normalWindow": @(normalWindow.windowNumber), @"panelWindow": @(panel.windowNumber),
+                    @"panelIsKey": @(panel.isKeyWindow), @"blocksTargetFocus": @(blocksTargetFocus()),
+                    @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)});
             }
         }];
         [app run];
