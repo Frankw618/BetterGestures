@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import GestureCore
@@ -8,43 +9,82 @@ import os
 
 struct PointerActionTests {
     @Test(arguments: [false, true])
-    func aFocusedPanelReceivesItsKeyWhileAnotherProcessIsFrontmost(borrowed: Bool) throws {
-        let target = PendingWindowShortcut.Window(id: 101, pid: 7)
-        var reason: GestureOutcome?
+    func aCoveredButStillKeyPanelReceivesTheCompleteChordWithOneHitAndOneFocusRead(borrowed: Bool) async throws {
+        let panel = PendingWindowShortcut.Window(id: 101, pid: 7)
+        let sibling = PendingWindowShortcut.Window(id: 102, pid: 7)
+        var stack = [panel, sibling]
+        let hits = OSAllocatedUnfairLock(initialState: 0)
+        let capture = PendingWindowShortcut.captureTarget(at: CGPoint(x: 150, y: 100), original: stack,
+            until: .now() + .seconds(2), hit: { _ in hits.withLock { $0 += 1 }; return panel.id },
+            stack: { _ in [panel, sibling] })
+        let captured = await Task.detached { capture() }.value
+        let target = try #require(captured).get()
+        let resolver = WindowSurfaceResolver<UInt32>(role: { element in
+            element == panel.id ? .value(kAXWindowRole) : .unavailable(.noValue)
+        }, elementAttribute: { _, _ in
+            Issue.record("An already-focused panel does not need attributes of the document under the cursor")
+            return .unavailable(.noValue)
+        }, canContinue: { true })
+        // The original window remains key even though something now covers the original point.
+        stack = [sibling, panel]
+        var reads = 0
         var edges: [CGEventType] = []
-        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
-            heldFlags: borrowed ? .maskCommand : [], beforeKey: { ownsModifiers in
-                #expect(ownsModifiers == !borrowed)
-                reason = ShortcutSender.focusedKeyFailure(target: target, until: .now() + .seconds(1),
-                    hasFocus: { _ in true }, liveTarget: { _ in
-                        PointerClickTarget(window: target.id, foregroundPID: 99, foregroundBundleID: "other.frontmost")
-                    })
-                return reason == nil
-            }, keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
-                                      hardwareFlags: borrowed ? .maskCommand : []) },
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 99, requiresOriginalForeground: false,
+                                    isCurrent: { true })
+        let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), heldFlags: { borrowed ? .maskCommand : [] }, focus: { current, _ in
+                WindowFocus.ensure(isCurrent: current, readFocus: {
+                    WindowFocus.evaluate(matches: { $0.element == target.id }, isOrdinaryTarget: {
+                        Issue.record("A valid focused surface skips the background lookup"); return false
+                    }, systemFocus: {
+                        reads += 1
+                        return .value(panel.id)
+                    }, resolver: resolver, legacyFocus: { .different })
+                }, activate: { Issue.record("An already-key panel must not be raised"); return false }, wait: {})
+            }, trusted: { true }, foreground: { (99, "other.frontmost") },
+            keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
+                                  hardwareFlags: borrowed ? .maskCommand : []) },
             post: { edges.append($0.type) })
-        #expect(sent && reason == nil)
+        #expect(stack.first != target)
+        #expect(outcome == .sent && reads == 1 && hits.withLock { $0 } == 1)
         #expect(edges == (borrowed ? [.keyDown, .keyUp] : [.flagsChanged, .keyDown, .keyUp, .flagsChanged]))
     }
 
     @Test(arguments: [false, true])
-    func aPanelLosingFocusStillCancelsAndReleasesOnlyOwnedModifiers(borrowed: Bool) throws {
-        let target = PendingWindowShortcut.Window(id: 101, pid: 7)
-        var reason: GestureOutcome?
+    func cancellingAfterRoutingReleasesOnlyOwnedModifiers(borrowed: Bool) throws {
+        let current = OSAllocatedUnfairLock(initialState: true)
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 7, requiresOriginalForeground: false,
+                                    isCurrent: { current.withLock { $0 } })
         var edges: [CGEventType] = []
-        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
-            heldFlags: borrowed ? .maskCommand : [], beforeKey: { _ in
-                reason = ShortcutSender.focusedKeyFailure(target: target, until: .now() + .seconds(1),
-                    hasFocus: { _ in false }, liveTarget: { _ in
-                        Issue.record("A failed focus proof must stop before reading the pointer target")
-                        return PointerClickTarget(window: target.id, foregroundPID: 99, foregroundBundleID: "other.frontmost")
-                    })
-                return reason == nil
-            }, keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
-                                      hardwareFlags: borrowed ? .maskCommand : []) },
-            post: { edges.append($0.type) })
-        #expect(!sent && reason == .focusFailed)
+        let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), heldFlags: {
+                if borrowed { current.withLock { $0 = false } }
+                return borrowed ? .maskCommand : []
+            }, focus: { _, _ in true }, trusted: { true }, foreground: { (7, "test.app") },
+            keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
+                                  hardwareFlags: borrowed ? .maskCommand : []) }, post: { event in
+                edges.append(event.type)
+                current.withLock { $0 = false }
+            })
+        #expect(outcome == .cancelled)
         #expect(edges == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
+    }
+
+    @Test func aNewForegroundExclusionDuringWindowLookupPreventsBackgroundActivation() throws {
+        let context = ActionContext(excludedBundleIDs: ["excluded"], frontmostPID: 7,
+                                    requiresOriginalForeground: false, isCurrent: { true })
+        var foreground = "receiver"
+        var raised = false
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), focus: { _, permitsActivation in
+                foreground = "excluded"
+                guard permitsActivation() else { return false }
+                raised = true
+                return true
+            }, trusted: { true }, foreground: { (7, foreground) },
+            post: { _ in Issue.record("An excluded app must not receive any input") })
+        #expect(result == .excludedApplication)
+        #expect(!raised)
     }
 
     @Test(arguments: [GestureOutcome.targetChanged, .permissionDenied, .excludedApplication])
@@ -66,26 +106,6 @@ struct PointerActionTests {
             })
         #expect(outcome == denial)
         #expect(edges == [.flagsChanged, .flagsChanged])
-    }
-
-    @Test(arguments: [false, true])
-    func coveringTheTargetDuringTheFinalAXFocusReadCancelsTheKey(borrowed: Bool) throws {
-        let original = PendingWindowShortcut.Window(id: 101, pid: 7)
-        var hit: CGWindowID = original.id
-        var reason: GestureOutcome?
-        var edges: [CGEventType] = []
-        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"), heldFlags: borrowed ? .maskCommand : [],
-            beforeKey: { ownsModifiers in
-                #expect(ownsModifiers == !borrowed)
-                reason = ShortcutSender.focusedKeyFailure(target: original, until: .now() + .seconds(1), hasFocus: { _ in
-                    hit = 202 // Another window covers the point; the intended AX window still has keyboard focus.
-                    return true
-                }, liveTarget: { _ in PointerClickTarget(window: hit, foregroundPID: original.pid, foregroundBundleID: "original") })
-                return reason == nil
-            }, keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
-            post: { edges.append($0.type) })
-        #expect(!sent && reason == .targetChanged)
-        #expect(edges == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
     }
 
     @Test func aStalledFinalRecipientCheckReleasesCommandBeforeTheOverallDeadline() throws {

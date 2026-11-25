@@ -267,7 +267,7 @@ enum Probe {
         let scenarios = phase == "matrix"
             ? ["ordinary", "sibling", "empty", "custom", "sheet", "panel", "noValue", "noValue-sibling",
                "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel"]
-            : (version == "baseline" ? ["ordinary", "panel"] : ["ordinary", "panel", "noValue"])
+            : ["ordinary", "panel", "noValue"]
         var results: [[String: Any]] = []
         for iteration in 0..<repeats {
             for scenario in scenarios {
@@ -351,14 +351,17 @@ enum Probe {
                     ax["validFocusMetadata"] as? Bool == true
                 let shouldDeliver = !["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel"].contains(scenario) &&
                     (scenario != "noValue-host-panel" || exactOrdinaryWindow)
-                let expectedDelivery = shouldDeliver && !(version == "baseline" && scenario.hasPrefix("noValue"))
                 let point = CGPoint(x: x, y: y)
                 let hit = PendingWindowShortcut.captureHit(at: point, until: .now() + .milliseconds(500))()
                 guard hit == window else { throw Failure.failed("Controlled point does not hit requested window in \(scenario)") }
                 let target = Probe.Target(trial: trial, pid: pid, window: window, point: point)
                 Probe.state.withLock { $0 = .init(target: target) }
+                // Production checks a local generation under a lock. Keep the same cost here;
+                // permits/post independently verify the fixture receiver before focus and input.
                 let context = ActionContext(excludedBundleIDs: [], frontmostPID: frontBefore,
-                    requiresOriginalForeground: false, isCurrent: { Probe.accepts(pid) })
+                    requiresOriginalForeground: false, isCurrent: {
+                        Probe.state.withLock { $0.target?.trial == target.trial }
+                    })
                 let startedUptime = ProcessInfo.processInfo.systemUptime
                 let started = DispatchTime.now().uptimeNanoseconds
                 let deadline = DispatchTime.now() + .milliseconds(500)
@@ -392,16 +395,14 @@ enum Probe {
                 let state = Probe.state.withLock { $0 }
                 let frontAfter = foregroundPID()
                 let preserved = scenario != "panel" || (frontAfter == hostPID && events.allSatisfy { $0["foregroundPID"] as? Int32 == hostPID })
-                let correctDelivery = expectedDelivery ? outcome == .sent && correctPair && completeChord : outcome != .sent && keys.isEmpty
+                let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : outcome != .sent && keys.isEmpty
                 let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
                     $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
-                let reproducesOriginalGate = version != "baseline" || !["noValue", "noValue-sibling"].contains(scenario) || outcome == .timedOut
-                let passed = correctDelivery && reproducesOriginalGate && balanced && exactProcess && preserved && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
+                let passed = correctDelivery && balanced && exactProcess && preserved && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
                 let after = try observedState(trial: trial, phase: 4)
                 var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,
                     "outcome": String(describing: outcome), "elapsedMS": elapsed, "passed": passed,
-                    "iteration": iteration, "firstTrial": firstTrial, "expectedDelivery": expectedDelivery,
-                    "candidateShouldDeliver": shouldDeliver, "axBefore": ax,
+                    "iteration": iteration, "firstTrial": firstTrial, "expectedDelivery": shouldDeliver, "axBefore": ax,
                     "receiverStateBefore": observed.receiver, "hostStateBefore": observed.host,
                     "receiverStateAfter": after.receiver, "hostStateAfter": after.host,
                     "activationMS": activationMS,

@@ -1,6 +1,8 @@
 import CoreGraphics
 import Dispatch
+import Foundation
 import Testing
+import os
 @testable import BetterGestures
 
 struct QueuedPointerShortcutTests {
@@ -44,117 +46,79 @@ struct QueuedPointerShortcutTests {
         #expect(ShortcutSender.clickOwnerDenial(a, excluded: [], bundleID: unexpectedLookup) == nil)
     }
 
-    @Test func rapidClosesKeepTheirOriginalWindowAsTabsAndWindowsDisappear() {
+    @Test func captureRunsExactlyOneAppKitHitAndFreezesTheOriginalPoint() async throws {
+        let point = CGPoint(x: 150, y: 125)
+        let counts = OSAllocatedUnfairLock(initialState: (hits: 0, stacks: 0))
+        let target = a
+        let capture = PendingWindowShortcut.captureTarget(at: point, original: [target], until: .now() + .seconds(2),
+            hit: { actual in
+                #expect(actual == point)
+                counts.withLock { $0.hits += 1 }
+                return target.id
+            }, stack: { actual in
+                #expect(actual == point)
+                counts.withLock { $0.stacks += 1 }
+                return [target]
+            })
+        let result = await Task.detached { capture() }.value
+        #expect(result == .success(target))
+        let (hits, stacks) = counts.withLock { $0 }
+        #expect(hits == 1 && stacks == 1)
+    }
+
+    @Test func anOffscreenMissingOrReassignedWindowCannotBeRaised() {
+        func record(_ window: Window, visible: Bool?) -> NSDictionary {
+            var fields: [String: Any] = [kCGWindowNumber as String: window.id, kCGWindowOwnerPID as String: window.pid]
+            fields[kCGWindowIsOnscreen as String] = visible
+            return fields as NSDictionary
+        }
+        for records: [NSDictionary]? in [nil, [], [record(b, visible: true)], [record(a, visible: false)],
+                                         [record(a, visible: nil)], [record(.init(id: a.id, pid: 777), visible: true)]] {
+            let visible = a.isOnScreen { originalID in
+                #expect(originalID == a.id)
+                return records
+            }
+            #expect(!visible)
+        }
+        #expect(a.isOnScreen { _ in [record(a, visible: true)] })
+    }
+
+    @Test func aNewlyExposedSiblingCannotInheritTheGestureBeforeAppKitRuns() {
+        let result = PendingWindowShortcut.frozenTarget(original: [a, b], hit: b.id, current: [b])
+        #expect(result == .failure(.changed))
+    }
+
+    @Test func onlyTheStackThroughTheMouseReceivingWindowMattersDuringCapture() {
+        let stack = [overlay, a, b]
+        #expect(PendingWindowShortcut.frozenTarget(original: stack, hit: a.id, current: [overlay, a]) == .success(a))
+        #expect(PendingWindowShortcut.frozenTarget(original: stack, hit: a.id, current: [a, b]) == .failure(.changed))
+        let replacement = Window(id: a.id, pid: 777)
+        #expect(PendingWindowShortcut.frozenTarget(original: stack, hit: a.id, current: [overlay, replacement, b])
+                == .failure(.changed))
+    }
+
+    @Test func aMissingInteractiveHitOrUnreadableStackCannotCreateATarget() {
+        #expect(PendingWindowShortcut.frozenTarget(original: [a], hit: nil, current: [a]) == .failure(.unavailable))
+        #expect(PendingWindowShortcut.frozenTarget(original: [a], hit: a.id, current: nil) == .failure(.unavailable))
+        #expect(PendingWindowShortcut.frozenTarget(original: [a], hit: b.id, current: [b]) == .failure(.changed))
+    }
+
+    @Test func aQueuedCloseRetainsItsOwnWindowAsTabsAndWindowsDisappear() throws {
         var stack = [a, b]
+        let queued = try (0..<4).map { _ in
+            try PendingWindowShortcut.frozenTarget(original: stack, hit: a.id, current: stack).get()
+        }
         var posted: [Window] = []
-        func send(_ pending: PendingWindowShortcut) -> Bool {
-            pending.perform(currentWindows: stack, hitWindow: { stack.first?.id }, focus: { $0 },
-                            isFocused: { $0 == stack.first }, post: { posted.append($0); return true })
+        func dispatch(_ window: Window) {
+            if WindowFocus.ensure(isCurrent: { true }, readFocus: { stack.first == window ? .matched : .different },
+                                  activate: { stack.contains(window) }, wait: {}) {
+                posted.append(window)
+            }
         }
-
-        // Four separate gestures initially pointed at A. Closing each of its first two
-        // tabs leaves the same window in place; closing its last tab reveals B.
-        let queued = (0..<4).map { _ in
-            PendingWindowShortcut(windows: stack, deadline: .distantFuture, intendedWindow: a.id)
-        }
-        for gesture in queued.prefix(3) { #expect(send(gesture)) }
+        for original in queued.prefix(3) { dispatch(original) }
         stack = [b]
-        #expect(!send(queued[3]))
-        let fresh = PendingWindowShortcut(windows: stack, deadline: .distantFuture, intendedWindow: b.id)
-        #expect(send(fresh))
+        dispatch(try #require(queued.last))
+        dispatch(try PendingWindowShortcut.frozenTarget(original: stack, hit: b.id, current: stack).get())
         #expect(posted == [a, a, a, b])
-    }
-
-    @Test func queuedShortcutDoesNotCloseAReplacementWindow() {
-        let pending = PendingWindowShortcut(windows: [a, b], deadline: .distantFuture, intendedWindow: a.id)
-        for newStack in [[b, a], [b]] {
-            var focused = false
-            var posted = false
-            let sent = pending.perform(currentWindows: newStack, hitWindow: { b.id },
-                                       focus: { focused = true; return $0 },
-                                       isFocused: { _ in true },
-                                       post: { _ in posted = true; return true })
-            #expect(!sent)
-            #expect(!focused)
-            #expect(!posted)
-        }
-    }
-
-    @Test func permitsTheSameWindowBeneathAClickThroughOverlay() {
-        let stack = [overlay, a, b]
-        let pending = PendingWindowShortcut(windows: stack, deadline: .distantFuture, intendedWindow: a.id)
-        var posted: Window?
-        let sent = pending.perform(currentWindows: stack, hitWindow: { a.id }, focus: { $0 },
-                                   isFocused: { _ in true },
-                                   post: { posted = $0; return true })
-        #expect(sent)
-        #expect(posted == a)
-    }
-
-    @Test func replacementBeforeAppKitCaptureIsDetectedByTheGestureTimeStack() {
-        // AppKit first runs after A disappeared. B is now the interactive hit, but it was
-        // behind A at gesture time, so the queued action must not open or close its tab.
-        let pending = PendingWindowShortcut(windows: [a, b], deadline: .distantFuture, intendedWindow: b.id)
-        var focused = false
-        #expect(!pending.perform(currentWindows: [b], hitWindow: { b.id },
-                                 focus: { focused = true; return $0 },
-                                 isFocused: { _ in true }, post: { _ in true }))
-        #expect(!focused)
-    }
-
-    @Test func windowCoveredDuringFocusDoesNotReceiveTheShortcut() {
-        let pending = PendingWindowShortcut(windows: [a, b], deadline: .distantFuture, intendedWindow: a.id)
-        var hitID = a.id
-        var posted = false
-        let sent = pending.perform(currentWindows: [a, b], hitWindow: { hitID },
-                                   focus: { hitID = b.id; return $0 },
-                                   isFocused: { _ in true },
-                                   post: { _ in posted = true; return true })
-        #expect(!sent)
-        #expect(!posted)
-    }
-
-    @Test func windowCoveredDuringFinalFocusCheckDoesNotReceiveTheShortcut() {
-        let stack = [overlay, a]
-        let pending = PendingWindowShortcut(windows: stack, deadline: .distantFuture, intendedWindow: a.id)
-        var hitID = a.id
-        var posted = false
-        let sent = pending.perform(currentWindows: stack, hitWindow: { hitID }, focus: { $0 },
-                                   isFocused: { _ in
-                                       // The panel starts receiving clicks while AX checks the still-focused window.
-                                       hitID = overlay.id
-                                       return true
-                                   }, post: { _ in posted = true; return true })
-        #expect(!sent)
-        #expect(!posted)
-    }
-
-    @Test func losingFocusCancelsEvenIfThePointerStillHitsTheSameWindow() {
-        let pending = PendingWindowShortcut(windows: [a, b], deadline: .distantFuture, intendedWindow: a.id)
-        var posted = false
-        let sent = pending.perform(currentWindows: [a, b], hitWindow: { a.id }, focus: { $0 },
-                                   isFocused: { _ in false }, post: { _ in posted = true; return true })
-        #expect(!sent)
-        #expect(!posted)
-    }
-
-    @Test func changedMouseHitWithUnchangedGeometryCancelsTheShortcut() {
-        let stack = [overlay, a, b]
-        let pending = PendingWindowShortcut(windows: stack, deadline: .distantFuture, intendedWindow: a.id)
-        // A formerly click-through panel now consumes clicks. Its geometry and z-order stayed identical.
-        var posted = false
-        #expect(!pending.perform(currentWindows: stack, hitWindow: { overlay.id }, focus: { $0 },
-                                 isFocused: { _ in true },
-                                 post: { _ in posted = true; return true }))
-        #expect(!posted)
-    }
-
-    @Test func expiredShortcutDoesNotFocusAWindow() {
-        let pending = PendingWindowShortcut(windows: [a], deadline: .now() - .seconds(1), intendedWindow: a.id)
-        var focused = false
-        #expect(!pending.perform(currentWindows: [a], hitWindow: { a.id },
-                                 focus: { focused = true; return $0 },
-                                 isFocused: { _ in true }, post: { _ in true }))
-        #expect(!focused)
     }
 }

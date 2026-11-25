@@ -33,12 +33,12 @@ struct WindowNoValueFocusTests {
 
         var resolver: WindowSurfaceResolver<Int> {
             WindowSurfaceResolver(role: { element in .value(element == 2 ? kAXSheetRole : kAXWindowRole) },
-                elementAttribute: { _, _ in .unavailable(.unsupported) }, sameElement: ==, canContinue: { self.current })
+                elementAttribute: { _, _ in .unavailable(.unsupported) }, canContinue: { self.current })
         }
 
         func evaluate(system: WindowRead<Int> = .unavailable(.noValue), kind: WindowSurfaceKind = .window,
                       legacy: () -> WindowFocusResult = { .unavailable(.unsupported) }) -> WindowFocusResult {
-            WindowFocus.evaluate(target: WindowSurface(element: 1, kind: kind), systemFocus: { system },
+            WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { kind == .window }, systemFocus: { system },
                 resolver: resolver, legacyFocus: legacy,
                 noValueFocus: { self.reader.evaluate(target: 1, sameElement: ==, canContinue: { self.current }) })
         }
@@ -49,8 +49,8 @@ struct WindowNoValueFocusTests {
             focusedElement: { WindowRead<Int>.unavailable(.noValue) }, focusedWindow: { .value(1) },
             subrole: { .value(kAXStandardWindowSubrole) }, modal: { .value(false) }, minimized: { .value(false) })
         let resolver = WindowSurfaceResolver<Int>(role: { _ in .value(kAXWindowRole) },
-            elementAttribute: { _, _ in .unavailable(.unsupported) }, sameElement: ==, canContinue: { true })
-        let result = WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+            elementAttribute: { _, _ in .unavailable(.unsupported) }, canContinue: { true })
+        let result = WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
             systemFocus: { .unavailable(.noValue) }, resolver: resolver,
             legacyFocus: { Issue.record("Missing focus must not use the unsupported-API fallback"); return .different },
             noValueFocus: { evidence.evaluate(target: 1, sameElement: ==, canContinue: { true }) })
@@ -151,8 +151,8 @@ struct WindowNoValueFocusTests {
     @Test func failedResolutionOfAnExplicitSystemElementCannotUseEitherFallback() {
         let evidence = Evidence()
         let resolver = WindowSurfaceResolver<Int>(role: { _ in .unavailable(.noValue) },
-            elementAttribute: { _, _ in .unavailable(.unsupported) }, sameElement: ==, canContinue: { true })
-        let result = WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+            elementAttribute: { _, _ in .unavailable(.unsupported) }, canContinue: { true })
+        let result = WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
             systemFocus: { .value(1) }, resolver: resolver,
             legacyFocus: { Issue.record("An explicit but unreadable system element cannot use legacy focus"); return .matched },
             noValueFocus: { evidence.reader.evaluate(target: 1, sameElement: ==, canContinue: { true }) })

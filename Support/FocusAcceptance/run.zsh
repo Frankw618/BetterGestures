@@ -70,8 +70,7 @@ if [[ $mode == full ]]; then
     "$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 1 3 matrix > "$output/baseline.jsonl"
     "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 100 3 matrix > "$output/candidate.jsonl"
 fi
-# Same immutable sources, alternating process order. Each normal path gets 20 samples
-# per version. The known-broken baseline noValue path is only run in the red matrix.
+# Both versions exercise the same three paths with two warm-ups and 20 measured samples each.
 "$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 1000 11 benchmark > "$output/benchmark-a1.jsonl"
 "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 2000 11 benchmark > "$output/benchmark-b1.jsonl"
 "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 3000 11 benchmark > "$output/benchmark-b2.jsonl"

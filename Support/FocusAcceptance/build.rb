@@ -16,7 +16,7 @@ begin
   # The final directory is the ownership boundary. mkdir_p would let two builders share it.
   Dir.mkdir(output)
   claimed_output = true
-  baseline = '5552f3749cc76431ca0bd3eb477be6f25be92636'
+  baseline = '59e3c80c3d025530b1fc790988610168363041d5'
   identity = ENV['SIGN_IDENTITY']
   unless identity
     identities, status = Open3.capture2('/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning')
@@ -41,7 +41,7 @@ begin
     fields = {
       'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
       'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '29',
+      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '30',
       'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
     }
     entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
@@ -93,12 +93,18 @@ begin
       inputs[relative] = Digest::SHA256.hexdigest(contents)
       if name == 'ShortcutSender'
         contents = substitute_once(contents, 'let point = CGEvent(source: nil)?.location', 'let point = Probe.point')
-        contents = substitute_once(contents, 'focus: { target -> PointerWindow? in',
-                                   "focus: { target -> PointerWindow? in\n                        guard Probe.permits(target) else { return nil }")
-        contents = substitute_once(contents, '$0.postToPid(window.pid)', 'Probe.post($0, recipient: window.pid)')
+        if variant == 'baseline'
+          contents = substitute_once(contents, 'focus: { target -> PointerWindow? in',
+                                     "focus: { target -> PointerWindow? in\n                        guard Probe.permits(target) else { return nil }")
+          contents = substitute_once(contents, '$0.postToPid(window.pid)', 'Probe.post($0, recipient: window.pid)')
+        else
+          contents = substitute_once(contents, 'case .success(let target):',
+                                     "case .success(let target):\n                    guard Probe.permits(target) else { return .targetChanged }")
+          contents = substitute_once(contents, '$0.postToPid(target.pid)', 'Probe.post($0, recipient: target.pid)')
+        end
         contents = contents.gsub('$0.post(tap: .cghidEventTap)', 'Probe.rejectGlobal($0)')
-        raise 'Unrestricted event-post endpoint in fixture source' if contents.match?(/\.postToPid\(|\.post\(tap:/)
       end
+      raise "Unrestricted event-post endpoint in #{relative}" if contents.match?(/\.postToPid\(|\.post\(tap:|CGEventPost(?:ToPid)?\(/)
       target = File.join(destination, name + '.swift')
       File.write(target, contents)
       target

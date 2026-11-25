@@ -4,6 +4,7 @@ require 'json'
 
 module FocusAcceptanceReport
   MATRIX = %w[ordinary sibling empty custom sheet panel noValue noValue-sibling noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel noValue-host-panel].freeze
+  BENCHMARK = %w[ordinary panel noValue].freeze
   BLOCKS = [['baseline', 1, 3, 'matrix'], ['candidate', 100, 3, 'matrix'],
             ['baseline', 1000, 11, 'benchmark'], ['candidate', 2000, 11, 'benchmark'],
             ['candidate', 3000, 11, 'benchmark'], ['baseline', 4000, 11, 'benchmark']].freeze
@@ -19,13 +20,15 @@ module FocusAcceptanceReport
   end
 
   def self.build(directory)
+    baseline_revision = JSON.parse(File.read(File.join(directory, 'inputs.json'))).fetch('baseline')
+    raise 'Expected the verified build 29 baseline' unless baseline_revision == '59e3c80c3d025530b1fc790988610168363041d5'
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
     raise 'Unknown run mode' unless %w[full benchmark].include?(mode)
     blocks = mode == 'full' ? BLOCKS : BLOCKS.drop(2)
     rows = blocks.flat_map do |version, first, repeats, phase|
       name = "#{version}-#{phase}-#{first}-results.json"
       data = JSON.parse(File.read(File.join(directory, name))).fetch('results')
-      scenarios = phase == 'matrix' ? MATRIX : (version == 'baseline' ? %w[ordinary panel] : %w[ordinary panel noValue])
+      scenarios = phase == 'matrix' ? MATRIX : BENCHMARK
       expected = repeats.times.flat_map { |iteration| scenarios.map { |scenario| [iteration, scenario] } }
       actual = data.map { |row| [row.fetch('iteration'), row.fetch('scenario')] }
       raise "Incomplete or reordered result block: #{name}" unless actual == expected
@@ -52,13 +55,8 @@ module FocusAcceptanceReport
             ax['roleValue'] == 'AXWindow' && ax['subroleValue'] == 'AXStandardWindow' &&
             ax['modalValue'] == false && ax['minimizedValue'] == false && ax['validFocusMetadata'] == true
         end
-        raise "Wrong independent case classification: #{row['trial']}" unless row['candidateShouldDeliver'] == should_deliver
-        expected_delivery = should_deliver && !(version == 'baseline' && row.fetch('scenario').start_with?('noValue'))
-        raise "Wrong delivery classification: #{row['trial']}" unless row['expectedDelivery'] == expected_delivery
-        if version == 'baseline' && %w[noValue noValue-sibling].include?(row['scenario'])
-          raise "Baseline did not reproduce the original focus timeout: #{row['trial']}" unless row['outcome'] == 'timedOut'
-        end
-        if expected_delivery
+        raise "Wrong independent case classification: #{row['trial']}" unless row['expectedDelivery'] == should_deliver
+        if should_deliver
           raise "Missing intended key pair: #{row['trial']}" unless row['outcome'] == 'sent' && row['correctKeyPair'] && row['completeChord']
           events = row.fetch('receipts')
           raise "Wrong shortcut sequence: #{row['trial']}" unless events.map { |event| event['type'] } == [12, 10, 11, 12]
@@ -72,7 +70,8 @@ module FocusAcceptanceReport
             end
           end
         else
-          raise "Unexpected key delivery: #{row['trial']}" if row['outcome'] == 'sent' || row.fetch('receipts').any? { |event| [10, 11].include?(event['type']) }
+          raise "Unrelated failure in focus rejection case: #{row['trial']}" unless %w[focusFailed targetChanged targetUnavailable timedOut].include?(row['outcome'])
+          raise "Unexpected key delivery: #{row['trial']}" if row.fetch('receipts').any? { |event| [10, 11].include?(event['type']) }
         end
       end
       data
@@ -87,7 +86,7 @@ module FocusAcceptanceReport
         'firstIterationSamples' => samples.select { |row| row['iteration'] == 0 }.map { |row| row.slice('trial', 'elapsedMS', 'firstKeyReceiptMS') },
         'allDispatch' => statistics(samples.map { |row| row.fetch('elapsedMS') }) }
     end
-    comparisons = %w[ordinary panel].map do |scenario|
+    comparisons = BENCHMARK.map do |scenario|
       baseline = summaries.find { |row| row['version'] == 'baseline' && row['scenario'] == scenario }.fetch('dispatch')
       candidate = summaries.find { |row| row['version'] == 'candidate' && row['scenario'] == scenario }.fetch('dispatch')
       stats = %w[medianMS p95MS].to_h do |stat|
@@ -99,7 +98,7 @@ module FocusAcceptanceReport
       { 'scenario' => scenario, 'statistics' => stats, 'meetsThreshold' => stats.values.all? { |stat| stat['meetsThreshold'] } }
     end
     meets_threshold = comparisons.all? { |comparison| comparison['meetsThreshold'] }
-    { 'baseline' => '5552f3749cc76431ca0bd3eb477be6f25be92636', 'mode' => mode, 'order' => 'ABBA', 'trials' => rows.length,
+    { 'baseline' => baseline_revision, 'mode' => mode, 'order' => 'ABBA', 'trials' => rows.length,
       'meetsThreshold' => meets_threshold, 'needsRepeat' => !meets_threshold,
       'timingScope' => 'Production capture through dispatch; first-key receipt uses monotonic receiver time. Setup and artifact writes are excluded.',
       'interpretation' => 'Twenty warm samples per path, with two first-iteration samples excluded; these do not measure app cold start. Any median or p95 regression above max(2 ms, 20% of baseline) requires a fresh benchmark run; confirmed regression blocks delivery. PASS covers functional checks and sample completeness, not latency approval.',

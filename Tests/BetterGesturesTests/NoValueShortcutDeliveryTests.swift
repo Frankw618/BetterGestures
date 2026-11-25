@@ -31,8 +31,8 @@ struct NoValueShortcutDeliveryTests {
                 elementAttribute: { _, _ in
                     Issue.record("The no-value proof must not traverse a control hierarchy")
                     return .unavailable(.noValue)
-                }, sameElement: ==, canContinue: current)
-            return WindowFocus.evaluate(target: .init(element: target, kind: .window),
+                }, canContinue: current)
+            return WindowFocus.evaluate(matches: { $0.element == self.target }, isOrdinaryTarget: { true },
                 systemFocus: { .unavailable(.noValue) }, resolver: resolver,
                 legacyFocus: {
                     Issue.record("Missing controls must use the distinct no-value proof")
@@ -40,10 +40,6 @@ struct NoValueShortcutDeliveryTests {
                 }, noValueFocus: {
                     reader.evaluate(target: self.target, sameElement: ==, canContinue: current)
                 })
-        }
-
-        var liveTarget: PointerClickTarget {
-            .init(window: target.id, foregroundPID: target.pid, foregroundBundleID: "fixture.receiver")
         }
 
         func selectSibling() {
@@ -57,24 +53,18 @@ struct NoValueShortcutDeliveryTests {
     }
 
     @Test(arguments: [false, true])
-    func aProvedNoValueWindowReceivesTheCompleteChord(borrowed: Bool) throws {
+    func anOrdinaryNoValueWindowReceivesTheChordAfterOneProof(borrowed: Bool) throws {
         let focus = FocusState()
-        try #require(focus.evaluate() == .matched)
-        var reason: GestureOutcome?
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
+                                    requiresOriginalForeground: false, isCurrent: { true })
         var events: [CGEvent] = []
+        let result = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), heldFlags: { borrowed ? .maskCommand : [] },
+            focus: { _, _ in focus.evaluate() == .matched }, trusted: { true }, foreground: { (focus.target.pid, "receiver") },
+            keyboard: { _ in keyboardState(borrowed: borrowed) }, post: { events.append($0) })
 
-        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
-            heldFlags: borrowed ? .maskCommand : [], beforeKey: { ownsModifiers in
-                #expect(ownsModifiers == !borrowed)
-                reason = ShortcutSender.focusedKeyFailure(target: focus.target, until: .now() + .seconds(1),
-                    hasFocus: { focus.evaluate(until: $0) == .matched },
-                    liveTarget: { _ in focus.liveTarget })
-                return reason == nil
-            }, keyboard: { _ in keyboardState(borrowed: borrowed) },
-            post: { events.append($0) })
-
-        #expect(sent && reason == nil)
-        #expect(focus.evaluations == 2)
+        #expect(result == .sent)
+        #expect(focus.evaluations == 1)
         #expect(events.map(\.type) == (borrowed
             ? [.keyDown, .keyUp]
             : [.flagsChanged, .keyDown, .keyUp, .flagsChanged]))
@@ -87,66 +77,29 @@ struct NoValueShortcutDeliveryTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func aSiblingBecomingKeyInvalidatesTheEarlierNoValueProof(borrowed: Bool) throws {
+    @Test func aNoValueWindowThatCannotBecomeKeyReceivesNoModifierOrMainKey() throws {
         let focus = FocusState()
-        try #require(focus.evaluate() == .matched)
-        var reason: GestureOutcome?
-        var events: [CGEvent] = []
-
-        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
-            heldFlags: borrowed ? .maskCommand : [], beforeKey: { _ in
-                // Borrowed Command has no synthetic press at which to change the recipient.
-                if borrowed { focus.selectSibling() }
-                reason = ShortcutSender.focusedKeyFailure(target: focus.target, until: .now() + .seconds(1),
-                    hasFocus: { focus.evaluate(until: $0) == .matched }, liveTarget: { _ in
-                        Issue.record("A rejected key-window proof must stop before the pointer query")
-                        return focus.liveTarget
-                    })
-                return reason == nil
-            }, keyboard: { _ in keyboardState(borrowed: borrowed) }, post: { event in
-                events.append(event)
-                if event.type == .flagsChanged && event.flags.contains(.maskCommand) {
-                    focus.selectSibling()
-                }
-            })
-
-        #expect(!sent && reason == .focusFailed)
-        #expect(focus.evaluations == 2)
-        #expect(events.map(\.type) == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
-        if !borrowed {
-            #expect(events.first?.flags == .maskCommand)
-            #expect(events.last?.flags.isEmpty == true)
-        }
+        focus.selectSibling()
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
+                                    requiresOriginalForeground: false, isCurrent: { true })
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), heldFlags: { [] }, focus: { current, _ in
+                WindowFocus.ensure(isCurrent: current, readFocus: { focus.evaluate() }, activate: { false }, wait: {})
+            }, trusted: { true }, foreground: { (focus.target.pid, "receiver") },
+            post: { _ in Issue.record("A sibling cannot inherit the target's chord") })
+        #expect(result == .focusFailed)
+        #expect(focus.evaluations == 1)
     }
 
-    @Test(arguments: [false, true])
-    func anExpiredFinalBudgetCancelsANoValueShortcutAndReleasesOwnedCommand(borrowed: Bool) throws {
-        let focus = FocusState()
-        try #require(focus.evaluate() == .matched)
-        var reason: GestureOutcome?
-        var events: [CGEvent] = []
-
-        let sent = ShortcutSender.postShortcut(try KeyShortcut(parsing: "cmd+w"),
-            heldFlags: borrowed ? .maskCommand : [], beforeKey: { _ in
-                reason = ShortcutSender.focusedKeyFailure(target: focus.target, until: .now() - .milliseconds(1),
-                    hasFocus: { _ in
-                        Issue.record("An expired final budget must not start AX reads")
-                        return true
-                    }, liveTarget: { _ in
-                        Issue.record("An expired final budget must not query the pointer")
-                        return focus.liveTarget
-                    })
-                return reason == nil
-            }, keyboard: { _ in keyboardState(borrowed: borrowed) },
-            post: { events.append($0) })
-
-        #expect(!sent && reason == .timedOut)
-        #expect(focus.evaluations == 1)
-        #expect(events.map(\.type) == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
-        if !borrowed {
-            #expect(events.first?.flags == .maskCommand)
-            #expect(events.last?.flags.isEmpty == true)
-        }
+    @Test func anExpiredGestureDoesNotReadFocusOrClaimCommand() throws {
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 7,
+                                    requiresOriginalForeground: false, isCurrent: { true })
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() - .milliseconds(1), heldFlags: { [] }, focus: { _, _ in
+                Issue.record("An expired gesture must not start focus reads")
+                return false
+            }, trusted: { true }, foreground: { (7, "receiver") },
+            post: { _ in Issue.record("An expired gesture cannot claim Command") })
+        #expect(result == .timedOut)
     }
 }

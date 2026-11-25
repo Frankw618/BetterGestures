@@ -15,6 +15,7 @@ loader = <<~'RUBY'
   require 'open3'
   repo = ENV.fetch('BG_TEST_REPO')
   originals = Dir[File.join(repo, 'Sources/**/*.swift')].to_h { |p| [p.delete_prefix(repo + '/'), File.binread(p)] }
+  originals['Sources/BetterGestures/ShortcutSender.swift'] = File.binread(File.join(repo, 'baseline-shortcut.swift'))
   $test_calls = []
   $test_mutated = false
   if ENV['BG_TEST_RACE'] == '1'
@@ -88,10 +89,16 @@ def fixture(root, builder)
   %w[GestureOutcome PointerWindow WindowFocus].each do |name|
     File.write(File.join(repo, 'Sources/BetterGestures', name + '.swift'), "// original #{name}\n")
   end
-  File.write(File.join(repo, 'Sources/BetterGestures/ShortcutSender.swift'), <<~'SWIFT')
+  File.write(File.join(repo, 'baseline-shortcut.swift'), <<~'SWIFT')
     let point = CGEvent(source: nil)?.location
     focus: { target -> PointerWindow? in
     $0.postToPid(window.pid)
+    $0.post(tap: .cghidEventTap)
+  SWIFT
+  File.write(File.join(repo, 'Sources/BetterGestures/ShortcutSender.swift'), <<~'SWIFT')
+    let point = CGEvent(source: nil)?.location
+    case .success(let target):
+    $0.postToPid(target.pid)
     $0.post(tap: .cghidEventTap)
   SWIFT
   repo
@@ -117,10 +124,13 @@ failures = 0
       assert(fixture_inputs.all? { |_, bytes| bytes.start_with?('// original ') }, 'A compiler consumed a live fixture edit')
       assert(File.binread(File.join(output, 'candidate/GestureCore/Example.swift')) == "// original core\n", 'Candidate sources were captured after compilation started')
       manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
-      assert(manifest['baseline'] == '5552f3749cc76431ca0bd3eb477be6f25be92636', 'Fixture no longer pins the build 28 baseline')
+      assert(manifest['baseline'] == '59e3c80c3d025530b1fc790988610168363041d5', 'Fixture no longer pins the build 29 baseline')
       %w[baseline candidate].each do |variant|
         assert(manifest.fetch('variants').fetch(variant).key?('Sources/BetterGestures/WindowFocus.swift'), "Missing #{variant} focus implementation")
         assert(File.file?(File.join(output, variant, 'WindowFocus.swift')), "Missing compiled #{variant} focus source")
+        sender = File.read(File.join(output, variant, 'ShortcutSender.swift'))
+        assert(sender.include?('guard Probe.permits(target)') && sender.include?('Probe.post(') && sender.include?('Probe.rejectGlobal('),
+               "Missing target restriction or event sink in #{variant}")
       end
       manifest.fetch('fixture').each do |name, digest|
         snapshot = File.join(output, 'fixture', name)

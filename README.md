@@ -6,7 +6,17 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Installed build 29
+### Installed build 30
+
+Version **1.1.16 (build 30)** targets the window selected by each gesture. Finder Quick Look can receive ⌘W anywhere in its PDF preview, including page content whose Accessibility element does not expose a containing window.
+
+On macOS 27.3, the build 29 production sender reproduced the PDF body failure in Finder. Build 30 closed the preview from the PDF center, upper page, title bar and edge, and from the center of a text preview. Every trial kept the underlying Finder window open and recorded one AppKit hit and one system focus read. The Finder trials supplied sample coordinates to the production routing code. Local evidence is under `build.noindex/validation/build-30/quick-look/`.
+
+On November 25, 2026, the verified build 30 was installed and launched from `~/Applications/BetterGestures.app`. The installed bundle matched the signed candidate, the rollback bundle matched the prior build 29 installation, and the configuration checksum was unchanged. All 315 Swift tests passed. The controlled receiver completed 210 trials across both builds. For an ordinary window, median time to first W receipt fell from 9.16 ms to 5.19 ms, and P95 from 12.22 ms to 9.87 ms over 20 warm samples per build. The other measured paths and receiver results are in `build.noindex/validation/build-30/focus-acceptance-v2/performance.json`.
+
+After installation, the user also tested the physical left TipTap with the pointer over the center of a PDF page in Finder Quick Look. The preview closed and the Finder window behind it stayed open.
+
+### Previous build 29
 
 Version **1.1.16 (build 29)** adds a restricted compatibility check for ordinary windows when both the system and the target application explicitly report no focused Accessibility element. It verifies that the application's key window is exactly the original pointer target, requires a frontmost application and a standard, nonmodal, nonminimized window, and rechecks the key window and frontmost state before accepting the proof. All shortcut events remain directed to the original process. This addresses the observed WeChat case without using an application-name exception.
 
@@ -52,17 +62,13 @@ For TipTap, the resting fingers must settle before the tapping finger lands. Aft
 
 With two resting fingers, one can lift in the same frame as the tapping finger if the other stays steady. When both resting fingers stay down, one may momentarily shift a little farther on the tapper’s release frame. At a 2% resting-finger movement setting, that single-frame limit is 2.75%. Earlier movement and tapping-finger movement use their configured limits.
 
-The TipTaps skip the shortcut if the window under the pointer changes while the action is queued or its focus cannot be verified. When an app reports that Accessibility lookup at the pointer is unimplemented, BetterGestures can identify its window by matching its position and size. This applies to WeChat and other apps that expose readable window geometry. The match must be unique within the app, including offscreen windows. Each gesture action has its own 500 ms deadline, including time spent in the queue.
+For each window-focused shortcut, BetterGestures records the pointer position and the windows covering it when the gesture is recognized. AppKit identifies the window that would receive a click at that point. The result is checked against the original window order during capture. Each queued action keeps the captured window number and owner. A later action can target a newly exposed window when its own gesture occurs.
 
-When Accessibility returns a window, BetterGestures checks its owner and window number against the original pointer target. It looks up the optional system function `_AXUIElementGetWindow` at runtime. If the function is unavailable or cannot supply a window number, the public AX and WindowServer geometry checks establish the match. A different window from the same application cancels the shortcut.
-
-Window-focused shortcuts use the system-wide Accessibility focused element to identify the actual keyboard recipient. An already-focused nonactivating panel does not have to activate its owning application. Pointer hits and focused controls share the same window/sheet/drawer resolution: a specific sheet is never replaced with its containing document window. Background targets still get a focus attempt and must pass the same exact-surface check afterwards.
+If that window already has keyboard focus, BetterGestures sends the shortcut directly to its process. This also works with sheets and nonactivating panels. When the target is in the background, BetterGestures finds its Accessibility window, requests focus once and waits for the keyboard focus to reach it. If window numbers are unavailable, position and size can identify a unique window among the owner's windows, including offscreen siblings. The 500 ms deadline starts at recognition and includes queue time. A disappeared target or an unsuccessful focus change cancels delivery.
 
 An explicitly unsupported system focus API retains the application-level compatibility check for an ordinary window. A separate check handles an explicit `noValue` from both the system and the target application: the application must be frontmost, its focused window must equal the original target, and that target must be a standard, nonmodal, nonminimized window. The focused window and frontmost state are read again before accepting this process-local key-window proof. A missing or invalid value returned with a successful API status is not an explicit `noValue`. Other errors, conflicting focused elements, failed surface resolution and expired queries do not enable this check. User exclusions and the original-window checks still apply.
 
-This compatibility path adds at most eight AX attribute reads per focus check, with no extra window enumeration, persistent focus cache or idle work. It relies on the application reporting its key window accurately; it cannot make the final check and event delivery atomic, or detect every incorrectly reported internal modal responder. When required evidence is absent or conflicting, the shortcut is cancelled.
-
-Immediately before posting a shortcut's main key, BetterGestures checks the live recipient. Window-focused shortcuts also check focus and the pointer hit at the original point. If BetterGestures has already pressed a modifier, it gives this last check up to 35 ms within the original deadline, then releases any modifiers it owns.
+Window routing finishes before BetterGestures presses Command or another shortcut modifier. The main key gets a paired press and release, and BetterGestures releases only the modifiers it owns. Ordinary foreground shortcuts retain their own recipient checks.
 
 Command-click uses the original pointer position. If BetterGestures needs to press Command, it waits 80 ms before the mouse click and releases Command afterward. A Command key already held by the user skips this wait and stays held. Both paths check the receiving window, foreground app and action policy immediately before mouse-down. A background window can receive a Command-click. Keyboard shortcuts also borrow requested modifiers that are already held.
 
@@ -157,7 +163,7 @@ A hold requires the fingers to remain inside the movement tolerance throughout t
 Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
 
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click a field to record a physical key combination, or use its adjacent menu to choose a preset or **⌘ + Click**. When a keyboard shortcut is assigned, that menu also offers **Focus window under pointer first**.
-- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture of the original target, time in the queue after capture, and dispatch (including final window and focus checks). Terminal gesture logs also include capture, queue and dispatch durations; a dash means the stage was not reached. An arrow beside the keys means BetterGestures posted the shortcut.
+- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. While a trackpad button is held, a label on that trackpad shows why TipTap is paused. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture, queue and dispatch. Terminal gesture logs also include capture, queue and dispatch durations; a dash means the stage was not reached. An arrow beside the keys means BetterGestures posted the shortcut.
 - **Tuning**: recognition thresholds as sliders, applied immediately.
 - **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
 

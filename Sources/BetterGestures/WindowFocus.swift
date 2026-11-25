@@ -63,12 +63,11 @@ struct WindowSurface<Element> {
     let kind: WindowSurfaceKind
 }
 
-/// The same precedence is used for a pointer hit and a focused control. In particular, a
+/// Resolve keyboard focus to its own surface. In particular, a
 /// sheet's AXWindow is its mother window, so it must never override a resolved sheet.
 struct WindowSurfaceResolver<Element> {
     let role: (Element) -> WindowRead<String>
     let elementAttribute: (Element, String) -> WindowRead<Element>
-    let sameElement: (Element, Element) -> Bool
     let canContinue: () -> Bool
 
     func surface(containing element: Element) -> WindowRead<WindowSurface<Element>> {
@@ -154,7 +153,8 @@ struct WindowNoValueFocus<Element> {
 }
 
 enum WindowFocus {
-    static func evaluate<Element>(target: WindowSurface<Element>, systemFocus: () -> WindowRead<Element>,
+    static func evaluate<Element>(matches: (WindowSurface<Element>) -> Bool, isOrdinaryTarget: () -> Bool,
+                                  systemFocus: () -> WindowRead<Element>,
                                   resolver: WindowSurfaceResolver<Element>,
                                   legacyFocus: () -> WindowFocusResult,
                                   noValueFocus: () -> WindowFocusResult = { .unavailable(.noValue) }) -> WindowFocusResult {
@@ -165,13 +165,13 @@ enum WindowFocus {
         case .value(let focused):
             switch resolver.surface(containing: focused) {
             case .value(let surface):
-                return resolver.sameElement(surface.element, target.element) ? .matched : .different
+                return matches(surface) ? .matched : .different
             case .unavailable(let reason): return .unavailable(reason)
             }
-        case .unavailable(.unsupported) where target.kind == .window:
+        case .unavailable(.unsupported) where isOrdinaryTarget():
             let result = legacyFocus()
             return resolver.canContinue() ? result : .unavailable(.timedOut)
-        case .unavailable(.noValue) where target.kind == .window:
+        case .unavailable(.noValue) where isOrdinaryTarget():
             let result = noValueFocus()
             return resolver.canContinue() ? result : .unavailable(.timedOut)
         case .unavailable(let reason): return .unavailable(reason)
@@ -198,7 +198,7 @@ enum WindowSystemQuery {
     static let messageLimit: Float = 0.15
 
     /// Setting the timeout on a system-wide AX element changes the process default. Restore
-    /// the regular bound even on a failed/late read, especially after the final 35 ms check.
+    /// the regular bound even on a failed/late read, especially after a short remaining gesture deadline.
     static func read<Value>(remainingSeconds: Double, setTimeout: (Float) -> Bool,
                             isCurrent: () -> Bool, read: () -> WindowRead<Value>) -> WindowRead<Value> {
         let timeout = min(messageLimit, Float(remainingSeconds))

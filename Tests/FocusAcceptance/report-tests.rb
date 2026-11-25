@@ -9,17 +9,18 @@ end
 
 def artifacts(directory, delta: 0.0, mode: 'full')
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => mode))
+  File.write(File.join(directory, 'inputs.json'), JSON.generate('baseline' => '59e3c80c3d025530b1fc790988610168363041d5'))
   FocusAcceptanceReport::BLOCKS.each do |version, first, repeats, phase|
     next if mode == 'benchmark' && phase == 'matrix'
-    scenarios = phase == 'matrix' ? FocusAcceptanceReport::MATRIX : (version == 'baseline' ? %w[ordinary panel] : %w[ordinary panel noValue])
+    scenarios = phase == 'matrix' ? FocusAcceptanceReport::MATRIX : FocusAcceptanceReport::BENCHMARK
     rows = repeats.times.flat_map do |iteration|
       scenarios.map do |scenario|
         should_deliver = !%w[noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel].include?(scenario)
-        delivered = should_deliver && !(version == 'baseline' && scenario.start_with?('noValue'))
+        delivered = should_deliver
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
         { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
           'trial' => first + iteration * scenarios.length + scenarios.index(scenario), 'passed' => true, 'deniedPosts' => 0,
-          'hostReceipts' => [], 'modifiersBalanced' => true, 'candidateShouldDeliver' => should_deliver,
+          'hostReceipts' => [], 'modifiersBalanced' => true,
           'expectedDelivery' => delivered, 'outcome' => delivered ? 'sent' : 'timedOut', 'correctKeyPair' => delivered,
           'completeChord' => delivered, 'receipts' => delivered ? [12, 10, 11, 12].each_with_index.map { |type, index|
             { 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : 13,
@@ -55,7 +56,8 @@ end
 Dir.mktmpdir('focus-report-tests-') do |directory|
   artifacts(directory)
   report = FocusAcceptanceReport.build(directory)
-  assert(report['trials'] == 188, 'Full matrix/benchmark trial count differs')
+  assert(report['trials'] == 210, 'Full matrix/benchmark trial count differs')
+  assert(report['comparisons'].map { |row| row['scenario'] } == %w[ordinary panel noValue], 'Both builds need all three paired performance comparisons')
   assert(report['meetsThreshold'] && !report['needsRepeat'], 'Unchanged warm timings failed thresholds')
   report['paths'].each do |path|
     assert(path['dispatch']['n'] == 20 && path['dispatch']['medianMS'] == 10.0, 'Cold samples polluted the 20 warm samples')
@@ -75,7 +77,7 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     ['extra Shift cannot masquerade as Command-W', ->(row) { row['receipts'][1]['flags'] |= 0x20000 }],
     ['main key-up must use the same exact modifier chord', ->(row) { row['receipts'][2]['flags'] = 0 }],
     ['modifiers sent to another process must fail', ->(row) { row['receipts'][0]['receiverPID'] = 8 }],
-    ['candidate output cannot choose its own expected delivery', ->(row) { row['candidateShouldDeliver'] = false; row['expectedDelivery'] = false }],
+    ['candidate output cannot choose its own expected delivery', ->(row) { row['expectedDelivery'] = false }],
     ['duplicate or mismatched trial must fail', ->(row) { row['trial'] = 1 }]
   ].each do |name, mutation|
     artifacts(directory)
@@ -99,9 +101,12 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
   data = JSON.parse(File.read(path))
   data['results'].find { |row| row['scenario'] == 'noValue' }['outcome'] = 'permissionDenied'
   File.write(path, JSON.generate(data))
-  assert(rejects { FocusAcceptanceReport.build(directory) }, 'A permission failure cannot masquerade as the original focus-gate regression')
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Build 29 must still deliver noValue, like the candidate')
+  artifacts(directory)
+  change_row(directory, scenario: 'noValue-blocked') { |row| row['outcome'] = 'permissionDenied' }
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Permission denial cannot masquerade as a rejected wrong target')
 
   artifacts(directory, mode: 'benchmark')
-  assert(FocusAcceptanceReport.build(directory)['trials'] == 110, 'Benchmark-only repeat should retain 20 warm samples without claiming matrix coverage')
+  assert(FocusAcceptanceReport.build(directory)['trials'] == 132, 'Benchmark-only repeat should retain 20 warm samples per shared path without claiming matrix coverage')
 end
 puts 'Passed focus report tests (strict AX premises, recipient leakage, expected outcomes, warm samples, thresholds, repeat scope).'

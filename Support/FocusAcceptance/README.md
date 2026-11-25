@@ -1,14 +1,14 @@
 # Controlled window-focus acceptance
 
-This fixture compares pinned build 28 (`5552f3749cc76431ca0bd3eb477be6f25be92636`) with the
-current source. It exercises production `ShortcutSender.capture` through its final focus/hit
-check and `postToPid` delivery, starting after gesture recognition. It never reads or changes
-personal gesture configuration. Real WeChat and Spotlight acceptance remains manual.
+This fixture compares pinned build 29 (`59e3c80c3d025530b1fc790988610168363041d5`) with the
+build 30 candidate. It exercises each version's production `ShortcutSender.capture` through
+window targeting and `postToPid` delivery, starting after recognition. It runs with a supplied
+gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately.
 
 Build and sign without opening windows:
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-29/focus-acceptance-new
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-30/focus-acceptance-new
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
@@ -28,8 +28,8 @@ extension's event type.
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-29/focus-acceptance-new/fixture/run.zsh \
-    build.noindex/validation/build-29/focus-acceptance-new
+zsh build.noindex/validation/build-30/focus-acceptance-new/fixture/run.zsh \
+    build.noindex/validation/build-30/focus-acceptance-new
 ```
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
@@ -39,9 +39,9 @@ fails acceptance. Successful delivery requires Command-down, W-down, W-up, Comma
 device-independent modifier flags, the expected source/recipient PID, and both main-key events
 in the precise target window.
 
-Each matrix case runs three times on baseline and candidate:
+Each matrix case runs three times on each version with the same expectations.
 
-| Case | Independently established condition | Candidate expectation |
+| Case | Independently established condition | Expected receipt |
 |---|---|---|
 | ordinary / empty / custom | Original ordinary-window responder variations | Complete shortcut to target |
 | sibling | Same-process sibling initially key; target can become key | Send only after actual target focus |
@@ -69,19 +69,16 @@ inspection, never used as a substitute for target identity.
 For the competing Host panel, delivery is expected only if Receiver still reports the exact
 target as both actual and AX focused window, is frontmost, and exposes valid standard,
 nonmodal, nonminimized window metadata. Otherwise rejection is expected. Classification never
-uses the candidate outcome. Host must receive no event either way. Build 28 must reject all
-reproduced noValue cases while retaining its existing normal/panel successes. Positive noValue
-baseline failures establish the regression.
+uses the candidate outcome. Host must receive no event either way. Both versions must deliver
+the existing positive noValue cases to the exact target window.
 
 ABBA blocks then run baseline, candidate, candidate, baseline. Each has one excluded first
-iteration plus ten measured iterations: **20 warm samples per shared ordinary/panel path** for
-each version, and 20 for candidate noValue. The two first-iteration samples per path are listed
-separately; these are not a claim about application cold-start latency. Baseline noValue only
-runs three matrix repetitions, avoiding twenty redundant half-second failures. Timings cover
-production capture through dispatch and monotonic first-main-key receipt. Setup activation,
+iteration plus ten measured iterations on ordinary, panel and noValue. This gives **20 warm
+samples per path per version**. Two first-iteration samples per path are listed separately.
+Timings cover production capture through dispatch and monotonic first-main-key receipt. Setup activation,
 artifact writes and receipt polling are outside the measured interval.
 
-`performance.json` reports median and p95. An ordinary/panel increase above
+`performance.json` reports median and p95 for dispatch and first main-key receipt. A dispatch increase above
 `max(2 ms, 20% of the corresponding baseline statistic)` sets `needsRepeat: true` and
 `meetsThreshold: false`. Confirm with a fresh immutable output from identical inputs:
 
@@ -91,7 +88,7 @@ zsh /absolute/path/to/fresh-output/fixture/run.zsh /absolute/path/to/fresh-outpu
 
 Benchmark-only mode writes `BENCHMARK-PASS`, never the full `PASS`. Confirmed regression blocks
 delivery. PASS checks behavior and sample completeness; it does not override the timing gate
-or constitute real WeChat/Spotlight acceptance. Twenty warm samples are not a p99 guarantee.
+or constitute real-app acceptance. Twenty warm samples are not a p99 guarantee.
 
 The runner claims `active/` before preflight; existing ownership/completion prevents reuse.
 Permission checks request no dialogs and stop before windows open if missing. Original foreground
@@ -103,11 +100,12 @@ Signals use the same cleanup path. PASS markers require report validation and ve
 
 Retain `inputs.json`, `run-mode.json`, per-block `*-results.json`, `receipts.jsonl`,
 `host-receipts.jsonl`, `performance.json`, any precondition failure and `cleanup.json`. Use the
-saved runner/report with matching helpers. Historical build-28 artifacts use their own protocol.
-Bundles use `local.bettergestures.focus29.{host,receiver,baseline,candidate}` and are never
+saved runner/report with matching helpers. Historical artifacts use their saved protocols.
+The helper bundle IDs stay at `local.bettergestures.focus29.{host,receiver,baseline,candidate}`
+to reuse their existing signing and Accessibility identities. They are never
 installed in Applications. Retirement targets only these exact fixture bundles/registrations.
 
-`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-28
+`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-29
 source inclusion, ownership, ABBA warm-up counts, benchmark-only scope, report failure, signals
 and cleanup. Report tests reject fake noValue premises, wrong shortcut flags/recipients, invalid
 outcome classification, and verify timing gates. They open no real apps and generate no input.

@@ -92,75 +92,46 @@ enum ShortcutSender {
         }
         if case .focusedShortcut(let shortcut) = action {
             guard !windows.isEmpty else { return { .targetUnavailable } }
-            let originalHit = PendingWindowShortcut.captureHit(at: point, until: deadline)
+            let capture = PendingWindowShortcut.captureTarget(at: point, original: windows, until: deadline)
             return {
-                guard check.allowed(), let id = originalHit() else { return check.outcome(false, otherwise: .targetUnavailable) }
-                let pending = PendingWindowShortcut(windows: windows, deadline: deadline, intendedWindow: id)
-                let hit = { PendingWindowShortcut.captureHit(at: point, until: deadline)() }
-                let sent = pending.perform(currentWindows: PendingWindowShortcut.windows(at: point) ?? [], hitWindow: hit,
-                    focus: { target -> PointerWindow? in
-                        let window: PointerWindow
-                        do {
-                            window = try PointerWindow(at: point, target: target, excluding: context.excludedBundleIDs, until: deadline)
-                        } catch PointerWindow.LookupError.excludedApplication {
-                            _ = check.reject(.excludedApplication)
-                            return nil
-                        } catch PointerWindow.LookupError.identityMismatch {
-                            _ = check.reject(.targetChanged)
-                            return nil
-                        } catch {
-                            _ = check.reject(.targetUnavailable)
-                            return nil
-                        }
-                        guard window.focus(while: check.current,
-                                           permitsRaise: { hit() == target.id || check.reject(.targetChanged) },
-                                           permitsInput: { check.allowed() })
-                        else { _ = check.reject(.focusFailed); return nil }
-                        return window
-                    },
-                    isFocused: { window in
-                        if let reason = window.verificationFailure { return check.reject(reason) }
-                        return true
-                    },
-                    post: { window in
-                        let target = PendingWindowShortcut.Window(id: id, pid: window.pid)
-                        let sent = postShortcut(shortcut, heldFlags: CGEventSource.flagsState(.combinedSessionState),
-                                                beforeModifiers: { check.allowed() },
-                                                beforeKey: { ownsModifiers in
-                                                    let limit = check.keyDeadline(ownsModifiers: ownsModifiers)
-                                                    let reason = focusedKeyFailure(target: target, until: limit,
-                                                        hasFocus: window.hasFocus(until:), liveTarget: { until in
-                                                            PointerClickTarget.capture(at: point, until: until, accepting: { live in
-                                                                check.allowed(foreground: { (live.foregroundPID, live.foregroundBundleID) })
-                                                            })()
-                                                        })
-                                                    if let reason { return check.reject(reason) }
-                                                    return check.current()
-                                                },
-                                                post: { $0.postToPid(window.pid) })
-                        return sent || check.reject(.eventCreationFailed)
-                    })
-                return check.outcome(sent, otherwise: .targetChanged)
+                guard let captured = capture() else { return check.outcome(false, otherwise: .targetUnavailable) }
+                switch captured {
+                case .failure(.unavailable): return check.outcome(false, otherwise: .targetUnavailable)
+                case .failure(.changed): return check.outcome(false, otherwise: .targetChanged)
+                case .success(let target):
+                    guard target.pid > 0 else { return .targetUnavailable }
+                    if let reason = clickOwnerDenial(target, excluded: context.excludedBundleIDs) { return reason }
+                    let window = PointerWindow(target: target, until: deadline)
+                    return postFocusedShortcut(shortcut, context: context, until: deadline, focus: window.focus(while:permitsActivation:),
+                                               post: { $0.postToPid(target.pid) })
+                }
             }
         }
         let original = PointerClickTarget.capture(at: point, until: deadline)
         return { performCommandClick(at: point, windows: windows, original: original, check: check) }
     }
 
-    /// Identity/geometry was proved before claiming modifiers. Verify focus on that exact AX
-    /// surface, then sample the current pointer hit before posting the key. A nonactivating
-    /// panel can own keyboard focus while another process remains the foreground application.
-    static func focusedKeyFailure(target: PendingWindowShortcut.Window, until deadline: DispatchTime,
-                                  hasFocus: (DispatchTime) -> Bool, liveTarget: (DispatchTime) -> PointerClickTarget?) -> GestureOutcome? {
-        guard DispatchTime.now() < deadline else { return .timedOut }
-        let focused = hasFocus(deadline)
-        guard DispatchTime.now() < deadline else { return .timedOut }
-        guard focused else { return .focusFailed }
-        let live = liveTarget(deadline)
-        guard DispatchTime.now() < deadline else { return .timedOut }
-        guard let live else { return .targetUnavailable }
-        guard live.window == target.id else { return .targetChanged }
-        return nil
+    /// Establish the recipient before claiming any modifiers. Once routed, only local
+    /// cancellation and the original gesture deadline can interrupt the prepared chord.
+    static func postFocusedShortcut(_ shortcut: KeyShortcut, context: ActionContext, until deadline: DispatchTime,
+                                    heldFlags: () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) },
+                                    focus: (_ isCurrent: () -> Bool, _ permitsActivation: () -> Bool) -> Bool,
+                                    trusted: @escaping () -> Bool = { Accessibility.isTrusted },
+                                    foreground: @escaping ActionContext.Foreground = ActionContext.foreground,
+                                    keyboard: (CGKeyCode) -> ModifierState = ModifierState.current,
+                                    post: (CGEvent) -> Void) -> GestureOutcome {
+        let check = DispatchCheck(context, deadline)
+        guard check.allowed(trusted: trusted, foreground: foreground) else {
+            return check.outcome(false, otherwise: .cancelled)
+        }
+        func permitsInput() -> Bool { check.allowed(trusted: trusted, foreground: foreground) }
+        guard focus(check.current, permitsInput) else { return check.outcome(false, otherwise: .focusFailed) }
+        guard check.allowed(trusted: trusted, foreground: foreground) else {
+            return check.outcome(false, otherwise: .cancelled)
+        }
+        let sent = postShortcut(shortcut, heldFlags: heldFlags(), beforeModifiers: check.current,
+                                beforeKey: { _ in check.current() }, keyboard: keyboard, post: post)
+        return check.outcome(sent, otherwise: .eventCreationFailed)
     }
 
     static func postPlainShortcut(_ shortcut: KeyShortcut, context: ActionContext, until deadline: DispatchTime,

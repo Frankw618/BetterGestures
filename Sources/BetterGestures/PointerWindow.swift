@@ -25,23 +25,37 @@ struct PendingWindowShortcut: Sendable {
     struct Window: Equatable, Sendable {
         let id: CGWindowID
         let pid: pid_t
+
+        // A closed panel can keep its AX element after it has been ordered off screen.
+        // Query only the captured window by ID, just before a background activation.
+        func isOnScreen(info: (CGWindowID) -> [NSDictionary]? = {
+            CGWindowListCopyWindowInfo(.optionIncludingWindow, $0) as? [NSDictionary]
+        }) -> Bool {
+            guard let record = info(id)?.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id })
+            else { return false }
+            return record[kCGWindowOwnerPID as String] as? pid_t == pid && record[kCGWindowIsOnscreen as String] as? Bool == true
+        }
     }
 
-    let windows: [Window]
-    let deadline: DispatchTime
-    let intendedWindow: CGWindowID
+    enum CaptureFailure: Error { case unavailable, changed }
 
-    /// The stack up to the interactive window must still match the gesture-time stack.
-    /// Changes behind the target don't affect it.
-    func perform<Prepared>(currentWindows: @autoclosure () -> [Window], hitWindow: () -> CGWindowID?,
-                           focus: (Window) -> Prepared?, isFocused: (Prepared) -> Bool,
-                           post: (Prepared) -> Bool) -> Bool {
-        guard DispatchTime.now() < deadline, hitWindow() == intendedWindow,
-              let index = windows.firstIndex(where: { $0.id == intendedWindow }),
-              Self.sameStack(windows, currentWindows(), through: index),
-              let prepared = focus(windows[index]), isFocused(prepared), hitWindow() == intendedWindow,
-              DispatchTime.now() < deadline else { return false }
-        return post(prepared)
+    /// Reconcile the callback's stack with the single AppKit mouse hit, both at the original
+    /// coordinate. A preceding queued close may have exposed a new window before AppKit ran.
+    static func frozenTarget(original: [Window], hit: CGWindowID?, current: @autoclosure () -> [Window]?)
+        -> Result<Window, CaptureFailure> {
+        guard let hit, let current = current() else { return .failure(.unavailable) }
+        guard let index = original.firstIndex(where: { $0.id == hit }),
+              sameStack(original, current, through: index) else { return .failure(.changed) }
+        return .success(original[index])
+    }
+
+    static func captureTarget(at point: CGPoint, original: [Window], until deadline: DispatchTime,
+                              hit: @escaping @MainActor @Sendable (CGPoint) -> CGWindowID? = interactiveWindow(at:),
+                              stack: @escaping @Sendable (CGPoint) -> [Window]? = windows(at:))
+        -> @Sendable () -> Result<Window, CaptureFailure>? {
+        captureOnMain(until: deadline) {
+            frozenTarget(original: original, hit: hit(point), current: stack(point))
+        }
     }
 
     static func sameStack(_ original: [Window], _ current: [Window], through index: Int?) -> Bool {
@@ -172,22 +186,21 @@ private final class WindowLookup {
     }()
 
     func identifies(_ window: AXUIElement, as target: PendingWindowShortcut.Window, geometryMatches: () -> Bool) -> Bool {
-        var owner: pid_t = 0
-        guard prepare(window), AXUIElementGetPid(window, &owner) == .success else { return false }
-        var number = kCGNullWindowID
-        let hasNumber = Self.getWindowNumber?(window, &number) == .success && number != kCGNullWindowID
-        return isCurrent && WindowGeometry.identifies(target, ownerPID: owner, windowNumber: hasNumber ? number : nil,
+        guard let owner = owner(of: window) else { return false }
+        let number = windowNumber(of: window)
+        return isCurrent && WindowGeometry.identifies(target, ownerPID: owner, windowNumber: number,
                                                       geometryMatches: geometryMatches)
+    }
+
+    private func windowNumber(of element: AXUIElement) -> CGWindowID? {
+        var number = kCGNullWindowID
+        guard prepare(element), Self.getWindowNumber?(element, &number) == .success,
+              number != kCGNullWindowID else { return nil }
+        return number
     }
 
     init(until deadline: DispatchTime) {
         self.deadline = deadline
-    }
-
-    func limited(to limit: DispatchTime) -> WindowLookup {
-        let short = WindowLookup(until: min(deadline, limit))
-        short.batchImplemented = batchImplemented
-        return short
     }
 
     var isCurrent: Bool { DispatchTime.now() < deadline }
@@ -196,14 +209,6 @@ private final class WindowLookup {
         let now = DispatchTime.now().uptimeNanoseconds
         let end = deadline.uptimeNanoseconds
         return end > now ? Double(end - now) / 1_000_000_000 : 0
-    }
-
-    func hit(at point: CGPoint, result: inout AXUIElement?) -> AXError {
-        let read: WindowRead<AXError> = systemQuery { system in
-            .value(AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &result))
-        }
-        if case .value(let error) = read { return error }
-        return .cannotComplete
     }
 
     private func systemQuery<Value>(_ read: (AXUIElement) -> WindowRead<Value>) -> WindowRead<Value> {
@@ -264,8 +269,7 @@ private final class WindowLookup {
     }
 
     var surfaceResolver: WindowSurfaceResolver<AXUIElement> {
-        .init(role: readRole, elementAttribute: readElement, sameElement: { CFEqual($0, $1) },
-              canContinue: { self.isCurrent })
+        .init(role: readRole, elementAttribute: readElement, canContinue: { self.isCurrent })
     }
 
     func owner(of element: AXUIElement) -> pid_t? {
@@ -297,7 +301,38 @@ private final class WindowLookup {
         return decode(a, b)
     }
 
-    func uniqueWindow(in app: AXUIElement, matching target: PendingWindowShortcut.Window) -> AXUIElement? {
+    /// AXWindows may omit an attached sheet or drawer. Look only at window surfaces and
+    /// their attached surfaces. Controls inside the document do not select the recipient.
+    func surface(in app: AXUIElement, matching target: PendingWindowShortcut.Window) -> WindowSurface<AXUIElement>? {
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        func numberedSurface(_ element: AXUIElement) -> WindowSurface<AXUIElement>? {
+            guard windowNumber(of: element) == target.id, owner(of: element) == target.pid,
+                  case .value(let role) = readRole(element), let kind = WindowSurfaceKind(role: role) else { return nil }
+            return .init(element: element, kind: kind)
+        }
+        for window in windows {
+            guard isCurrent else { return nil }
+            if let match = numberedSurface(window) { return match }
+        }
+        var candidates = windows
+        for window in windows {
+            guard isCurrent else { return nil }
+            let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            for child in children {
+                guard isCurrent else { return nil }
+                guard case .value(let role) = readRole(child), let kind = WindowSurfaceKind(role: role),
+                      kind == .sheet || kind == .drawer else { continue }
+                if let match = numberedSurface(child) { return match }
+                if !candidates.contains(where: { CFEqual($0, child) }) { candidates.append(child) }
+            }
+        }
+        guard let match = uniqueWindow(matching: target, candidates: { candidates }),
+              identifies(match, as: target, geometryMatches: { true }),
+              case .value(let role) = readRole(match), let kind = WindowSurfaceKind(role: role) else { return nil }
+        return .init(element: match, kind: kind)
+    }
+
+    func uniqueWindow(matching target: PendingWindowShortcut.Window, candidates: () -> [AXUIElement]?) -> AXUIElement? {
         guard isCurrent, let records = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID)
             as? [NSDictionary] else { return nil }
         // Include offscreen siblings: a hidden window may occupy the same frame.
@@ -309,7 +344,7 @@ private final class WindowLookup {
             owned.append(WindowGeometry(window: .init(id: id, pid: target.pid), frame: frame))
         }
         return WindowGeometry.uniqueAXWindow(for: target, in: owned, canContinue: { isCurrent },
-                                             axWindows: { attribute(app, kAXWindowsAttribute) as? [AXUIElement] },
+                                             axWindows: candidates,
                                              frameOf: frame)
     }
 
@@ -326,121 +361,71 @@ private final class WindowLookup {
     }
 }
 
-/// The particular window hit by the pointer. Looking up an app's main window instead would send
-/// tab shortcuts to the wrong window whenever the pointer rests over a different one.
-struct PointerWindow {
-    let pid: pid_t
-    private let app: AXUIElement
-    private let targetSurface: WindowSurface<AXUIElement>
+/// All routing uses the one window captured by AppKit. A key window usually needs only
+/// the system focused element's top-level surface and its WindowServer identity.
+final class PointerWindow {
     private let target: PendingWindowShortcut.Window
+    private let app: AXUIElement
     private let lookup: WindowLookup
+    private lazy var backgroundSurface = lookup.surface(in: app, matching: target)
 
-    enum LookupError: Error { case unavailable, excludedApplication, identityMismatch }
-
-    init(at point: CGPoint, target: PendingWindowShortcut.Window, excluding bundleIDs: Set<String>,
-          until deadline: DispatchTime) throws(LookupError) {
-        guard DispatchTime.now() < deadline, target.pid > 0,
-              let bundleID = NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier else { throw .unavailable }
-        guard !bundleIDs.contains(bundleID) else { throw .excludedApplication }
-        pid = target.pid
+    init(target: PendingWindowShortcut.Window, until deadline: DispatchTime) {
         self.target = target
         app = AXUIElementCreateApplication(target.pid)
         lookup = WindowLookup(until: deadline)
-        var hit: AXUIElement?
-        let geometryAlreadyMatched: Bool
-        switch lookup.hit(at: point, result: &hit) {
-        case .success:
-            guard let hit, case .value(let surface) = lookup.surfaceResolver.surface(containing: hit)
-            else { throw .unavailable }
-            targetSurface = surface
-            geometryAlreadyMatched = false
-        case .notImplemented:
-            // Some apps expose their windows but do not implement lookup by pointer position.
-            guard let match = lookup.uniqueWindow(in: app, matching: target),
-                  case .value(let surface) = lookup.surfaceResolver.surface(containing: match),
-                  CFEqual(surface.element, match) else { throw .unavailable }
-            targetSurface = surface
-            geometryAlreadyMatched = true
-        default:
-            throw .unavailable
-        }
-        guard lookup.identifies(targetSurface.element, as: target, geometryMatches: { geometryAlreadyMatched || geometryMatchesTarget })
-        else { throw .identityMismatch }
     }
 
-    /// A system-proved key surface does not need application activation. Otherwise try to
-    /// focus the original target, then require the same proof before any shortcut is sent.
-    func focus(while isCurrent: () -> Bool, permitsRaise: () -> Bool, permitsInput: () -> Bool) -> Bool {
-        WindowFocus.ensure(isCurrent: { lookup.isCurrent && isCurrent() },
-            readFocus: { focusResult(using: lookup) }, activate: {
-                guard permitsRaise(), stillMatchesTarget, let window = containingWindow,
-                      lookup.prepare(window), permitsInput() else { return false }
-                AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-                guard lookup.prepare(app), permitsInput() else { return false }
-                AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-                guard lookup.prepare(window), permitsInput() else { return false }
-                AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-                return true
-            }, wait: lookup.waitForFocusPoll)
+    func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool) -> Bool {
+        WindowFocus.ensure(isCurrent: { lookup.isCurrent && isCurrent() }, readFocus: focusResult, activate: {
+            guard let surface = backgroundSurface, let window = containingWindow(for: surface),
+                  lookup.prepare(window), target.isOnScreen(), permitsActivation() else { return false }
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            guard lookup.prepare(app), permitsActivation() else { return false }
+            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            guard lookup.prepare(window), permitsActivation() else { return false }
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            return true
+        }, wait: lookup.waitForFocusPoll)
     }
 
-    var verificationFailure: GestureOutcome? {
-        guard stillMatchesTarget else { return .targetChanged }
-        return hasFocus ? nil : .focusFailed
-    }
-
-    var hasFocus: Bool {
-        hasFocus(using: lookup)
-    }
-
-    func hasFocus(until deadline: DispatchTime) -> Bool {
-        hasFocus(using: lookup.limited(to: deadline))
-    }
-
-    private func hasFocus(using reader: WindowLookup) -> Bool {
-        focusResult(using: reader) == .matched
-    }
-
-    private func focusResult(using reader: WindowLookup) -> WindowFocusResult {
-        WindowFocus.evaluate(target: targetSurface, systemFocus: reader.systemFocusedElement,
-                             resolver: reader.surfaceResolver, legacyFocus: {
-            switch reader.readAttribute(app, kAXFrontmostAttribute) {
-            case .value(let value):
-                guard let frontmost = value as? Bool else { return .unavailable(.invalidValue) }
-                guard frontmost else { return .different }
+    private func focusResult() -> WindowFocusResult {
+        WindowFocus.evaluate(matches: { focused in
+            lookup.identifies(focused.element, as: target) {
+                guard let match = backgroundSurface else { return false }
+                return CFEqual(match.element, focused.element)
+            }
+        }, isOrdinaryTarget: { backgroundSurface?.kind == .window },
+        systemFocus: lookup.systemFocusedElement, resolver: lookup.surfaceResolver, legacyFocus: {
+            guard let surface = backgroundSurface else { return .different }
+            switch lookup.readBoolean(app, kAXFrontmostAttribute) {
+            case .value(true): break
+            case .value(false): return .different
             case .unavailable(let reason): return .unavailable(reason)
             }
-            switch reader.readElement(app, kAXFocusedWindowAttribute) {
-            case .value(let focused): return CFEqual(focused, targetSurface.element) ? .matched : .different
+            switch lookup.readElement(app, kAXFocusedWindowAttribute) {
+            case .value(let focused): return CFEqual(focused, surface.element) ? .matched : .different
             case .unavailable(let reason): return .unavailable(reason)
             }
-        }, noValueFocus: {
-            WindowNoValueFocus(frontmost: { reader.readBoolean(app, kAXFrontmostAttribute) },
-                focusedElement: { reader.readElement(app, kAXFocusedUIElementAttribute) },
-                focusedWindow: { reader.readElement(app, kAXFocusedWindowAttribute) },
-                subrole: { reader.readString(targetSurface.element, kAXSubroleAttribute) },
-                modal: { reader.readBoolean(targetSurface.element, kAXModalAttribute) },
-                minimized: { reader.readBoolean(targetSurface.element, kAXMinimizedAttribute) })
-                .evaluate(target: targetSurface.element, sameElement: { CFEqual($0, $1) },
-                          canContinue: { reader.isCurrent })
+        }, noValueFocus: { [lookup, app] in
+            guard let surface = backgroundSurface else { return .different }
+            return WindowNoValueFocus(frontmost: { lookup.readBoolean(app, kAXFrontmostAttribute) },
+                focusedElement: { lookup.readElement(app, kAXFocusedUIElementAttribute) },
+                focusedWindow: { lookup.readElement(app, kAXFocusedWindowAttribute) },
+                subrole: { lookup.readString(surface.element, kAXSubroleAttribute) },
+                modal: { lookup.readBoolean(surface.element, kAXModalAttribute) },
+                minimized: { lookup.readBoolean(surface.element, kAXMinimizedAttribute) })
+                .evaluate(target: surface.element, sameElement: { CFEqual($0, $1) },
+                          canContinue: { self.lookup.isCurrent })
         })
     }
 
-    /// A sheet may need its ordinary containing window raised. This is only an activation
-    /// target: keyboard focus must still resolve to the original sheet itself.
-    private var containingWindow: AXUIElement? {
-        if targetSurface.kind == .window { return targetSurface.element }
-        guard case .value(let window) = lookup.readElement(targetSurface.element, kAXWindowAttribute),
-              case .value(kAXWindowRole) = lookup.readRole(window), lookup.owner(of: window) == pid else { return nil }
+    // A sheet or drawer may need its host raised. Only the captured surface can match the
+    // subsequent keyboard-focus read.
+    private func containingWindow(for surface: WindowSurface<AXUIElement>) -> AXUIElement? {
+        if surface.kind == .window { return surface.element }
+        guard case .value(let window) = lookup.readElement(surface.element, kAXWindowAttribute),
+              case .value(kAXWindowRole) = lookup.readRole(window),
+              lookup.owner(of: window) == target.pid else { return nil }
         return window
-    }
-
-    private var stillMatchesTarget: Bool {
-        lookup.identifies(targetSurface.element, as: target) { geometryMatchesTarget }
-    }
-
-    private var geometryMatchesTarget: Bool {
-        guard let match = lookup.uniqueWindow(in: app, matching: target) else { return false }
-        return CFEqual(match, targetSurface.element)
     }
 }

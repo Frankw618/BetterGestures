@@ -15,7 +15,7 @@ struct WindowFocusTests {
                 elementAttribute: { element, name in
                     self.reads.append("\(element):\(name)")
                     return self.elements[element]?[name] ?? .unavailable(.unsupported)
-                }, sameElement: ==, canContinue: { self.current })
+                }, canContinue: { self.current })
         }
     }
 
@@ -76,7 +76,7 @@ struct WindowFocusTests {
     @Test func systemFocusAcceptsTheExactPanelWithoutConsultingTheForegroundApp() {
         let tree = Tree()
         tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(1)]
-        let result = WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+        let result = WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
             systemFocus: { .value(3) }, resolver: tree.resolver,
             legacyFocus: { Issue.record("A valid system focus must not consult app activation"); return .different })
         var raised = false
@@ -89,11 +89,11 @@ struct WindowFocusTests {
     @Test func focusedSheetCannotAuthorizeItsMotherEvenWithAStaleAppFocusedWindow() {
         let tree = Tree()
         tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(2), kAXWindowAttribute: .value(1)]
-        let result = WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+        let result = WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
             systemFocus: { .value(3) }, resolver: tree.resolver,
             legacyFocus: { Issue.record("Explicit sheet focus must override the mother window"); return .matched })
         #expect(result == .different)
-        #expect(WindowFocus.evaluate(target: WindowSurface(element: 2, kind: .sheet),
+        #expect(WindowFocus.evaluate(matches: { $0.element == 2 }, isOrdinaryTarget: { false },
             systemFocus: { .value(3) }, resolver: tree.resolver,
             legacyFocus: { .different }) == .matched)
     }
@@ -102,10 +102,10 @@ struct WindowFocusTests {
         let tree = Tree()
         var legacyReads = 0
         let legacy = { legacyReads += 1; return WindowFocusResult.matched }
-        #expect(WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+        #expect(WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
             systemFocus: { .unavailable(.unsupported) }, resolver: tree.resolver, legacyFocus: legacy) == .matched)
         #expect(legacyReads == 1)
-        #expect(WindowFocus.evaluate(target: WindowSurface(element: 2, kind: .sheet),
+        #expect(WindowFocus.evaluate(matches: { $0.element == 2 }, isOrdinaryTarget: { false },
             systemFocus: { .unavailable(.unsupported) }, resolver: tree.resolver, legacyFocus: legacy)
             == .unavailable(.unsupported))
         #expect(legacyReads == 1)
@@ -114,7 +114,7 @@ struct WindowFocusTests {
     @Test(arguments: [WindowReadFailure.noValue, .timedOut, .invalidValue, .axError(AXError.cannotComplete.rawValue)])
     func absentOrFailedSystemFocusDoesNotUseTheAppFallback(failure: WindowReadFailure) {
         let tree = Tree()
-        #expect(WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+        #expect(WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
             systemFocus: { .unavailable(failure) }, resolver: tree.resolver,
             legacyFocus: { Issue.record("Only explicitly unsupported reads allow compatibility fallback"); return .matched })
             == .unavailable(failure))
@@ -125,7 +125,7 @@ struct WindowFocusTests {
         var current = 4
         var activations = 0
         let read = {
-            WindowFocus.evaluate(target: WindowSurface(element: 1, kind: .window),
+            WindowFocus.evaluate(matches: { $0.element == 1 }, isOrdinaryTarget: { true },
                 systemFocus: { .value(current) }, resolver: tree.resolver, legacyFocus: { .matched })
         }
         #expect(WindowFocus.ensure(isCurrent: { true }, readFocus: read,
