@@ -1,26 +1,27 @@
 # Controlled window-focus acceptance
 
-This fixture compares pinned build 29 (`59e3c80c3d025530b1fc790988610168363041d5`) with the
-build 30 candidate. It exercises each version's production `ShortcutSender.capture` through
+This fixture compares pinned build 30 (`3053c5e558426f3c77938ebdbce635ffb74ff8f9`) with the
+build 31 candidate. It exercises each version's production `ShortcutSender.capture` through
 window targeting and `postToPid` delivery, starting after recognition. It runs with a supplied
 gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately.
 
 Build and sign without opening windows:
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-30/focus-acceptance-new
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-31/focus-acceptance-new
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
 `fixture/` and both production revisions into `baseline/` and `candidate/` before compiling.
 Both variants include their own `WindowFocus.swift`. The baseline GestureCore file list comes
-from its Git revision. `inputs.json` records SHA-256 values and is written only after signing
+from its Git revision. `inputs.json` records source, fixture and executable SHA-256 values after signing
 both variants. Failed builds retain partial output and `build-error.txt`; retries use a fresh
 output. Concurrent builders cannot mix sources.
 
-Only three seams differ from production: a supplied coordinate replaces the pointer, an exact
-fixture target guard restricts window/PID, and a restricted endpoint tags keyboard events and
-posts only to the validated Receiver bundle/PID. All global post endpoints reject input. Focus
+The fixture supplies a coordinate, restricts the resolved target to the expected window/PID,
+counts actual production reads of the application's AXWindows attribute, and tags keyboard events
+before posting to the validated Receiver bundle/PID. A rejected target or event fails its trial.
+All global post endpoints reject input. Focus
 resolution, activation, identity, deadlines and modifier handling use production code. There is
 no direct-post probe bypassing these gates. `FixtureTypes.swift` supplies only an unused haptic
 extension's event type.
@@ -28,8 +29,8 @@ extension's event type.
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-30/focus-acceptance-new/fixture/run.zsh \
-    build.noindex/validation/build-30/focus-acceptance-new
+zsh build.noindex/validation/build-31/focus-acceptance-new/fixture/run.zsh \
+    build.noindex/validation/build-31/focus-acceptance-new
 ```
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
@@ -39,21 +40,22 @@ fails acceptance. Successful delivery requires Command-down, W-down, W-up, Comma
 device-independent modifier flags, the expected source/recipient PID, and both main-key events
 in the precise target window.
 
-Each matrix case runs three times on each version with the same expectations.
+Each matrix case runs three times on each version.
 
 | Case | Independently established condition | Expected receipt |
 |---|---|---|
 | ordinary / empty / custom | Original ordinary-window responder variations | Complete shortcut to target |
 | sibling | Same-process sibling initially key; target can become key | Send only after actual target focus |
 | sheet | Sheet is pointer and keyboard target | Complete shortcut to sheet |
-| panel | Receiver panel key while Host stays foreground | Send; preserve Host foreground throughout |
+| panel | Receiver panel key while Host is foreground | Send; Host is foreground before, on every receipt, and after dispatch |
 | noValue | System/app focused-element reads return exact `AXError.noValue`; ordinary target key | Complete shortcut to target |
 | noValue-sibling | Same absence; sibling initially key; target can become key | Send only after actual target focus |
-| noValue-blocked | Sibling key; target refuses key/main status | No main key |
-| noValue-sheet-parent | Sheet key; pointer on exposed mother-window area; mother refuses key/main | No main key |
-| noValue-panel-sibling | Same-process panel key; pointer on normal window; target refuses key/main | No main key |
-| noValue-panel | Nonactivating Receiver panel target; another app initially foreground | No main key |
+| noValue-blocked | Sibling key; target refuses key/main status | No events |
+| noValue-sheet-parent | Sheet key; pointer on exposed mother-window area; mother refuses key/main | No events |
+| noValue-panel-sibling | Same-process panel key; pointer on normal window; target refuses key/main | No events |
+| noValue-panel | Nonactivating Receiver panel target; another app initially foreground | No events |
 | noValue-host-panel | Host panel key while Receiver stays foreground | Classified from independent AX/key-window facts before dispatch |
+| noValue-unlisted | Exact ordinary key window exposed by AXFocusedWindow while AXWindows is unavailable | Build 30 reads the window list and fails focus without posting; build 31 delivers the complete chord with zero window-list reads |
 
 For noValue cases, a fixture `NSApplication` subclass returns nil from
 `accessibilityApplicationFocusedUIElement`. This alone is **not** a successful reproduction:
@@ -70,7 +72,10 @@ For the competing Host panel, delivery is expected only if Receiver still report
 target as both actual and AX focused window, is frontmost, and exposes valid standard,
 nonmodal, nonminimized window metadata. Otherwise rejection is expected. Classification never
 uses the candidate outcome. Host must receive no event either way. Both versions must deliver
-the existing positive noValue cases to the exact target window.
+the existing positive noValue cases to the exact target window. In the unlisted case, Receiver
+returns nil for its accessibility window list. Sender reads AXWindows and AXFocusedWindow from
+the separate process before dispatch. A successful list read, including an empty list, fails
+the precondition. The production lookup counter excludes this independent observation.
 
 ABBA blocks then run baseline, candidate, candidate, baseline. Each has one excluded first
 iteration plus ten measured iterations on ordinary, panel and noValue. This gives **20 warm
@@ -105,8 +110,9 @@ The helper bundle IDs stay at `local.bettergestures.focus29.{host,receiver,basel
 to reuse their existing signing and Accessibility identities. They are never
 installed in Applications. Retirement targets only these exact fixture bundles/registrations.
 
-`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-29
+`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-30
 source inclusion, ownership, ABBA warm-up counts, benchmark-only scope, report failure, signals
-and cleanup. Report tests reject fake noValue premises, wrong shortcut flags/recipients, invalid
-outcome classification, and verify timing gates. They open no real apps and generate no input.
+and cleanup. The report checks the complete event ledger, negative cases, OS attribute premises,
+lookup counts, exact shortcut receipts and dispatch timing thresholds. The tool tests open no
+real apps and generate no input.
 They also run as part of `make test-packaging`.

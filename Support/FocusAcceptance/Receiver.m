@@ -33,6 +33,10 @@ static BOOL siblingScenario(NSString *scenario) {
 - (id)accessibilityApplicationFocusedUIElement {
     return noFocusedElement() ? nil : [super accessibilityApplicationFocusedUIElement];
 }
+- (NSArray *)accessibilityWindows {
+    if ([request[@"scenario"] isEqualToString:@"noValue-unlisted"]) return nil;
+    return [super accessibilityWindows];
+}
 @end
 
 @interface AcceptanceWindow : NSWindow @end

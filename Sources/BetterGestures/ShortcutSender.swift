@@ -22,6 +22,7 @@ struct ActionContext: Sendable {
                 foreground: Foreground = Self.foreground) -> GestureOutcome? {
         guard isCurrent() else { return .cancelled }
         guard trusted() else { return .permissionDenied }
+        if !requiresOriginalForeground && excludedBundleIDs.isEmpty { return isCurrent() ? nil : .cancelled }
         let (pid, bundleID) = foreground()
         guard let pid else { return .targetUnavailable }
         if !excludedBundleIDs.isEmpty {
@@ -69,10 +70,6 @@ private struct DispatchCheck: Sendable {
         _ = current()
         return failure.withLock { $0 } ?? otherwise
     }
-
-    func keyDeadline(ownsModifiers: Bool) -> DispatchTime {
-        ownsModifiers ? min(deadline, .now() + .milliseconds(35)) : deadline
-    }
 }
 
 enum ShortcutSender {
@@ -100,7 +97,7 @@ enum ShortcutSender {
                 case .failure(.changed): return check.outcome(false, otherwise: .targetChanged)
                 case .success(let target):
                     guard target.pid > 0 else { return .targetUnavailable }
-                    if let reason = clickOwnerDenial(target, excluded: context.excludedBundleIDs) { return reason }
+                    if let reason = windowOwnerDenial(target, excluded: context.excludedBundleIDs) { return reason }
                     let window = PointerWindow(target: target, until: deadline)
                     return postFocusedShortcut(shortcut, context: context, until: deadline, focus: window.focus(while:permitsActivation:),
                                                post: { $0.postToPid(target.pid) })
@@ -147,7 +144,7 @@ enum ShortcutSender {
                                 beforeKey: { ownsModifiers in
                                     // Workspace notifications may still be queued even though the recipient changed.
                                     guard ownsModifiers else { return check.allowed(trusted: trusted, foreground: foreground) }
-                                    let limit = check.keyDeadline(ownsModifiers: true)
+                                    let limit = min(deadline, .now() + .milliseconds(35))
                                     let read = captureBeforeDeadline(on: validationQueue, until: limit) {
                                         check.allowed(trusted: trusted, foreground: foreground)
                                     }
@@ -160,7 +157,7 @@ enum ShortcutSender {
     // Shared with the physical click filter so our generated press/release pass through together.
     static let commandClickEventTag: Int64 = 0x4247_434C_4943_4B
 
-    static func clickOwnerDenial(_ listed: PendingWindowShortcut.Window?, excluded: Set<String>,
+    static func windowOwnerDenial(_ listed: PendingWindowShortcut.Window?, excluded: Set<String>,
                                  bundleID: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }) -> GestureOutcome? {
         guard !excluded.isEmpty, let listed else { return nil }
         guard let owner = bundleID(listed.pid), !owner.isEmpty else { return .targetUnavailable }
@@ -173,7 +170,7 @@ enum ShortcutSender {
         let excluded = check.context.excludedBundleIDs
         if let bundle = target.foregroundBundleID, excluded.contains(bundle) { return .excludedApplication }
         let listed = windows.first { $0.id == target.window }
-        if let reason = clickOwnerDenial(listed, excluded: excluded) { return reason }
+        if let reason = windowOwnerDenial(listed, excluded: excluded) { return reason }
 
         var stackVerified = false
         let canClick = {

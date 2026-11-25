@@ -16,6 +16,8 @@ enum Probe {
         var target: Target?
         var posts = 0
         var deniedPosts = 0
+        var rejectedTargets = 0
+        var windowListReads = 0
     }
     static let state = OSAllocatedUnfairLock(initialState: State())
     static let directory = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
@@ -26,8 +28,16 @@ enum Probe {
             app.bundleURL?.standardizedFileURL == directory.appendingPathComponent("Receiver.app")
     }
     static func permits(_ window: PendingWindowShortcut.Window) -> Bool {
-        guard let target = state.withLock({ $0.target }) else { return false }
-        return window.id == target.window && window.pid == target.pid && accepts(target.pid)
+        guard let target = state.withLock({ $0.target }), window.id == target.window,
+              window.pid == target.pid, accepts(target.pid) else {
+            state.withLock { $0.rejectedTargets += 1 }
+            return false
+        }
+        return true
+    }
+    static func readWindowList(_ read: () -> CFTypeRef?) -> CFTypeRef? {
+        state.withLock { $0.windowListReads += 1 }
+        return read()
     }
     static func rejectGlobal(_ event: CGEvent) { state.withLock { $0.deniedPosts += 1 } }
     static func post(_ event: CGEvent, recipient: pid_t) {
@@ -200,7 +210,7 @@ enum Probe {
 
     // Independently interrogate the OS before production dispatch. No focus result is
     // injected into production code, and a nil fixture override does not prove noValue.
-    static func axSnapshot(pid: pid_t) -> [String: Any] {
+    static func axSnapshot(pid: pid_t, checkWindowList: Bool) -> [String: Any] {
         let system = AXUIElementCreateSystemWide(), app = AXUIElementCreateApplication(pid)
         let systemElement = axRead(system, kAXFocusedUIElementAttribute)
         let systemApp = axRead(system, kAXFocusedApplicationAttribute)
@@ -216,6 +226,7 @@ enum Probe {
             "reproducedNoValue": systemElement.noValue && appElement.noValue
         ]
         if let value = front.boolean { snapshot["frontmostValue"] = value }
+        if checkWindowList { snapshot["appWindows"] = axRead(app, kAXWindowsAttribute).metadata }
         if let window = appWindow.element {
             for (label, name) in [("role", kAXRoleAttribute), ("subrole", kAXSubroleAttribute),
                                   ("modal", kAXModalAttribute), ("minimized", kAXMinimizedAttribute)] {
@@ -266,7 +277,7 @@ enum Probe {
         let firstTrial = trial
         let scenarios = phase == "matrix"
             ? ["ordinary", "sibling", "empty", "custom", "sheet", "panel", "noValue", "noValue-sibling",
-               "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel"]
+               "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel", "noValue-unlisted"]
             : ["ordinary", "panel", "noValue"]
         var results: [[String: Any]] = []
         for iteration in 0..<repeats {
@@ -308,7 +319,8 @@ enum Probe {
                 }
                 if scenario == "noValue-host-panel" { try hostCommand(trial: trial, panel: true) }
                 let observed = try observedState(trial: trial, phase: 3)
-                let ax = axSnapshot(pid: pid)
+                let unlisted = scenario == "noValue-unlisted"
+                let ax = axSnapshot(pid: pid, checkWindowList: unlisted)
                 let frontBefore = foregroundPID()
                 if isPanel, frontBefore != hostPID {
                     throw Failure.failed("Fixture failed to create a cross-process nonactivating panel")
@@ -349,10 +361,22 @@ enum Probe {
                     ax["roleValue"] as? String == kAXWindowRole && ax["subroleValue"] as? String == kAXStandardWindowSubrole &&
                     ax["modalValue"] as? Bool == false && ax["minimizedValue"] as? Bool == false &&
                     ax["validFocusMetadata"] as? Bool == true
+                if unlisted {
+                    let list = ax["appWindows"] as? [String: Any]
+                    let missing = [AXError.noValue, .attributeUnsupported, .notImplemented].map(\.rawValue)
+                    guard exactOrdinaryWindow, let status = list?["status"] as? Int32,
+                          missing.contains(status), list?["hasValue"] as? Bool == false else {
+                        try write("ax-precondition-failure.json", ["trial": trial, "scenario": scenario, "ax": ax,
+                            "receiverState": observed.receiver])
+                        throw Failure.failed("The exact key window and unavailable AXWindows were not established")
+                    }
+                }
                 let shouldDeliver = !["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel"].contains(scenario) &&
-                    (scenario != "noValue-host-panel" || exactOrdinaryWindow)
+                    (scenario != "noValue-host-panel" || exactOrdinaryWindow) && !(unlisted && version == "baseline")
                 let point = CGPoint(x: x, y: y)
-                let hit = PendingWindowShortcut.captureHit(at: point, until: .now() + .milliseconds(500))()
+                let hit = PendingWindowShortcut.captureOnMain(until: .now() + .milliseconds(500)) {
+                    PendingWindowShortcut.interactiveWindow(at: point)
+                }()
                 guard hit == window else { throw Failure.failed("Controlled point does not hit requested window in \(scenario)") }
                 let target = Probe.Target(trial: trial, pid: pid, window: window, point: point)
                 Probe.state.withLock { $0 = .init(target: target) }
@@ -395,10 +419,13 @@ enum Probe {
                 let state = Probe.state.withLock { $0 }
                 let frontAfter = foregroundPID()
                 let preserved = scenario != "panel" || (frontAfter == hostPID && events.allSatisfy { $0["foregroundPID"] as? Int32 == hostPID })
-                let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : outcome != .sent && keys.isEmpty
+                let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : outcome != .sent && events.isEmpty
                 let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
                     $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
-                let passed = correctDelivery && balanced && exactProcess && preserved && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
+                let expectedLookup = !unlisted || (version == "baseline"
+                    ? state.windowListReads > 0 && outcome == .focusFailed : state.windowListReads == 0)
+                let passed = correctDelivery && expectedLookup && balanced && exactProcess && preserved &&
+                    state.rejectedTargets == 0 && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
                 let after = try observedState(trial: trial, phase: 4)
                 var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,
                     "outcome": String(describing: outcome), "elapsedMS": elapsed, "passed": passed,
@@ -410,7 +437,8 @@ enum Probe {
                     "initialKeyWindow": initialKeyWindow, "expectedKeyWindow": expectedKeyWindow,
                     "foregroundAfter": frontAfter, "foregroundPreserved": preserved,
                     "correctKeyPair": correctPair, "completeChord": completeChord, "modifiersBalanced": balanced,
-                    "posts": state.posts, "deniedPosts": state.deniedPosts,
+                    "posts": state.posts, "deniedPosts": state.deniedPosts, "rejectedTargets": state.rejectedTargets,
+                    "windowListReads": state.windowListReads,
                     "receipts": events, "hostReceipts": hostEvents]
                 if let received = keys.first?["uptime"] as? Double { result["firstKeyReceiptMS"] = (received - startedUptime) * 1_000 }
                 results.append(result)

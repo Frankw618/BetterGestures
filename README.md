@@ -6,11 +6,23 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Installed build 30
+### Installed build 31
+
+Version **1.1.16 (build 31)** keeps the focused-window shortcut working when an application can identify its key window but does not expose a list of all its windows. A background target still requires a successful focus change. Finder Quick Look continues to use the captured window directly.
+
+On macOS 27.3 the controlled receiver exposed its key window and returned `AXError.noValue` for its window list. Build 30 rejected all three attempts. Build 31 delivered all three chords to the intended window with zero window-list reads. The full comparison passed 216 trials, including 27 expected refusals that produced zero keyboard events. All 320 Swift tests passed. Per-path dispatch and key-receipt timing is recorded in `build.noindex/validation/build-31/focus-acceptance-final/performance.json`.
+
+Finder Quick Look closed the sample preview from all five tested PDF and text locations on each version. The underlying Finder window stayed open each time. The test windows were removed and the original foreground application was restored. The verified build 31 was installed on November 25, 2026. Its files and modes matched the signed candidate, the rollback slot matched the prior build 30, and the personal configuration checksum was unchanged. Local records are in `build.noindex/validation/build-31/quick-look-v2/run/` and `build.noindex/validation/build-31/installation.json`.
+
+For a new acceptance run, use a fresh output directory. The [controlled receiver](Support/FocusAcceptance/README.md) checks event recipients and timing. The [Finder Quick Look trial](Support/QuickLookAcceptance/README.md) checks that ⌘W closes a sample preview and leaves the Finder window behind it open.
+
+For builds 30 and 31, completed controlled runs keep the original receipts and source snapshots. Their four signed test apps were archived under each build's `closeout/helpers/` after testing. The adjacent `index.json` records the original bundle paths and ZIP checksums.
+
+### Previous build 30
 
 Version **1.1.16 (build 30)** targets the window selected by each gesture. Finder Quick Look can receive ⌘W anywhere in its PDF preview, including page content whose Accessibility element does not expose a containing window.
 
-On macOS 27.3, the build 29 production sender reproduced the PDF body failure in Finder. Build 30 closed the preview from the PDF center, upper page, title bar and edge, and from the center of a text preview. Every trial kept the underlying Finder window open and recorded one AppKit hit and one system focus read. The Finder trials supplied sample coordinates to the production routing code. Local evidence is under `build.noindex/validation/build-30/quick-look/`.
+On macOS 27.3, the build 29 production sender reproduced the PDF body failure in Finder. Build 30 closed the preview from the PDF center, upper page, title bar and edge, and from the center of a text preview. Each build 30 trial kept the underlying Finder window open and recorded one AppKit hit and one system focus read. The Finder trials supplied sample coordinates to the production routing code. Local evidence is under `build.noindex/validation/build-30/quick-look/`.
 
 On November 25, 2026, the verified build 30 was installed and launched from `~/Applications/BetterGestures.app`. The installed bundle matched the signed candidate, the rollback bundle matched the prior build 29 installation, and the configuration checksum was unchanged. All 315 Swift tests passed. The controlled receiver completed 210 trials across both builds. For an ordinary window, median time to first W receipt fell from 9.16 ms to 5.19 ms, and P95 from 12.22 ms to 9.87 ms over 20 warm samples per build. The other measured paths and receiver results are in `build.noindex/validation/build-30/focus-acceptance-v2/performance.json`.
 
@@ -20,14 +32,14 @@ After installation, the user also tested the physical left TipTap with the point
 
 Version **1.1.16 (build 29)** adds a restricted compatibility check for ordinary windows when both the system and the target application explicitly report no focused Accessibility element. It verifies that the application's key window is exactly the original pointer target, requires a frontmost application and a standard, nonmodal, nonminimized window, and rechecks the key window and frontmost state before accepting the proof. All shortcut events remain directed to the original process. This addresses the observed WeChat case without using an application-name exception.
 
-The system-focused-surface path used by Spotlight, sheets and nonactivating panels remains preferred and adds no compatibility reads. Existing target identity, pointer-hit checks, exclusions, modifier ownership and the 500 ms / 35 ms deadlines remain in place. On November 24, 2026, the final verified build 29 was installed and launched from `~/Applications/BetterGestures.app`; all installed file bytes and modes match the signed candidate. The rollback slot now holds the unchanged build 28, build 27 has a separately verified recovery ZIP, and the personal configuration checksum is unchanged. Validation and delivery records are under `build.noindex/validation/build-29/`.
+Build 29 preferred the system-focused surface for Spotlight, sheets and nonactivating panels and retained the original target checks, exclusions, modifier ownership and 500 ms / 35 ms deadlines. On November 24, 2026, the verified build was installed and launched from `~/Applications/BetterGestures.app`. Its bytes and modes matched the signed candidate. At installation the rollback slot held build 28, build 27 had a separate recovery ZIP, and the configuration checksum was unchanged. Validation and delivery records are under `build.noindex/validation/build-29/`.
 
 All 318 Swift tests pass. The controlled Receiver completed 188 declared trials, including reproduced system/app `noValue`, same-process sheet/panel rejection and cross-process event routing. Its candidate noValue dispatch median/P95 were 6.73/12.91 ms over 20 warm samples; ordinary-window and panel paths met the defined build-28 comparison threshold. These are fixture measurements, distinct from real-app timing and the user acceptance below. See `build.noindex/validation/build-29/implementation.md` for the evidence and the corrected initial sheet-fixture setup failure.
 
 
 ### Previous build 28
 
-On November 23, 2026, **1.1.15 (build 28)** was installed from the verified local candidate. The rollback slot holds the unchanged **1.1.15 (build 27)** executable, and the personal configuration checksum is unchanged.
+On November 23, 2026, **1.1.15 (build 28)** was installed from the verified local candidate. At installation the rollback slot held the unchanged **1.1.15 (build 27)** executable, and the personal configuration checksum was unchanged.
 
 - Window-focused shortcuts now use the system's actual focused surface. A nonactivating panel can receive its shortcut while another application remains frontmost; sheets retain their own identity instead of being replaced by their containing window.
 - All 296 Swift tests, the C touch bridge and 18 packaging/input-integrity checks passed. A controlled receiver passed **18/18** trials across ordinary windows, a same-process sibling, an empty window, a custom responder, a sheet and a nonactivating panel. Each received the complete key pair in the intended window. The panel kept the other process frontmost throughout delivery.

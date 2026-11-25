@@ -3,7 +3,7 @@
 require 'json'
 
 module FocusAcceptanceReport
-  MATRIX = %w[ordinary sibling empty custom sheet panel noValue noValue-sibling noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel noValue-host-panel].freeze
+  MATRIX = %w[ordinary sibling empty custom sheet panel noValue noValue-sibling noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel noValue-host-panel noValue-unlisted].freeze
   BENCHMARK = %w[ordinary panel noValue].freeze
   BLOCKS = [['baseline', 1, 3, 'matrix'], ['candidate', 100, 3, 'matrix'],
             ['baseline', 1000, 11, 'benchmark'], ['candidate', 2000, 11, 'benchmark'],
@@ -21,7 +21,7 @@ module FocusAcceptanceReport
 
   def self.build(directory)
     baseline_revision = JSON.parse(File.read(File.join(directory, 'inputs.json'))).fetch('baseline')
-    raise 'Expected the verified build 29 baseline' unless baseline_revision == '59e3c80c3d025530b1fc790988610168363041d5'
+    raise 'Expected the verified build 30 baseline' unless baseline_revision == '3053c5e558426f3c77938ebdbce635ffb74ff8f9'
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
     raise 'Unknown run mode' unless %w[full benchmark].include?(mode)
     blocks = mode == 'full' ? BLOCKS : BLOCKS.drop(2)
@@ -35,7 +35,7 @@ module FocusAcceptanceReport
       data.each_with_index do |row, index|
         raise "Mismatched result identity: #{name}" unless row['version'] == version && row['phase'] == phase &&
           row['firstTrial'] == first && row['trial'] == first + index
-        raise "Failed trial: #{row['trial']}" unless row['passed'] == true && row['deniedPosts'] == 0 &&
+        raise "Failed trial: #{row['trial']}" unless row['passed'] == true && row['rejectedTargets'] == 0 && row['deniedPosts'] == 0 &&
           row.fetch('hostReceipts').empty? && row['modifiersBalanced'] == true
         if row.fetch('scenario').start_with?('noValue')
           ax = row.fetch('axBefore')
@@ -48,12 +48,23 @@ module FocusAcceptanceReport
             ax.fetch('systemElement')['status'] == -25212 && ax.fetch('appElement')['status'] == -25212 && valid_metadata
         end
         should_deliver = !%w[noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel].include?(row.fetch('scenario'))
-        if row['scenario'] == 'noValue-host-panel'
+        if %w[noValue-host-panel noValue-unlisted].include?(row['scenario'])
           ax = row.fetch('axBefore')
-          should_deliver = ax['appWindowNumber'] == row['targetWindow'] &&
+          exact_key_window = ax['appWindowNumber'] == row['targetWindow'] &&
             row.fetch('receiverStateBefore')['keyWindow'] == row['targetWindow'] && ax['frontmostValue'] == true &&
             ax['roleValue'] == 'AXWindow' && ax['subroleValue'] == 'AXStandardWindow' &&
             ax['modalValue'] == false && ax['minimizedValue'] == false && ax['validFocusMetadata'] == true
+          if row['scenario'] == 'noValue-unlisted'
+            list = ax.fetch('appWindows')
+            raise "Missing AXWindows regression premise: #{row['trial']}" unless exact_key_window &&
+              ax.fetch('appWindow')['status'] == 0 && ax.fetch('appWindow')['hasValue'] == true &&
+              ax['appWindowPID'] == row['targetPID'] && [-25212, -25205, -25208].include?(list['status']) && list['hasValue'] == false
+            should_deliver = version == 'candidate'
+            correct_lookup = should_deliver ? row['windowListReads'] == 0 : row.fetch('windowListReads').positive? && row['outcome'] == 'focusFailed'
+            raise "Unexpected AXWindows lookup or baseline failure: #{row['trial']}" unless correct_lookup
+          else
+            should_deliver = exact_key_window
+          end
         end
         raise "Wrong independent case classification: #{row['trial']}" unless row['expectedDelivery'] == should_deliver
         if should_deliver
@@ -71,12 +82,15 @@ module FocusAcceptanceReport
           end
         else
           raise "Unrelated failure in focus rejection case: #{row['trial']}" unless %w[focusFailed targetChanged targetUnavailable timedOut].include?(row['outcome'])
-          raise "Unexpected key delivery: #{row['trial']}" if row.fetch('receipts').any? { |event| [10, 11].include?(event['type']) }
+          raise "Unexpected event in focus rejection case: #{row['trial']}" unless row.fetch('receipts').empty? && row['posts'] == 0
         end
       end
       data
     end
     raise 'Duplicate trial identities' unless rows.map { |row| row.fetch('trial') }.uniq.length == rows.length
+    raise 'Host received input' unless File.zero?(File.join(directory, 'host-receipts.jsonl'))
+    ledger = File.readlines(File.join(directory, 'receipts.jsonl')).map { |line| JSON.parse(line) }
+    raise 'Receiver event ledger differs from trial receipts' unless ledger == rows.flat_map { |row| row.fetch('receipts') }
     summaries = rows.select { |row| row['phase'] == 'benchmark' }.group_by { |row| [row['version'], row['scenario']] }.map do |(version, scenario), samples|
       warm = samples.reject { |row| row['iteration'] == 0 }
       raise 'Benchmark must contain 20 warm samples and two excluded first iterations per path' unless samples.length == 22 && warm.length == 20
@@ -101,7 +115,7 @@ module FocusAcceptanceReport
     { 'baseline' => baseline_revision, 'mode' => mode, 'order' => 'ABBA', 'trials' => rows.length,
       'meetsThreshold' => meets_threshold, 'needsRepeat' => !meets_threshold,
       'timingScope' => 'Production capture through dispatch; first-key receipt uses monotonic receiver time. Setup and artifact writes are excluded.',
-      'interpretation' => 'Twenty warm samples per path, with two first-iteration samples excluded; these do not measure app cold start. Any median or p95 regression above max(2 ms, 20% of baseline) requires a fresh benchmark run; confirmed regression blocks delivery. PASS covers functional checks and sample completeness, not latency approval.',
+      'interpretation' => 'Twenty warm samples per path exclude the first iteration in each block. The comparison threshold applies to dispatch median and p95. A dispatch increase above max(2 ms, 20% of baseline) requires a fresh benchmark run. A confirmed regression blocks delivery. The report also lists time to first key receipt. PASS covers functional checks and sample completeness.',
       'paths' => summaries, 'comparisons' => comparisons }
   end
 end

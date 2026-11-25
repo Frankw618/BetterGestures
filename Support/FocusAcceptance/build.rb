@@ -16,7 +16,7 @@ begin
   # The final directory is the ownership boundary. mkdir_p would let two builders share it.
   Dir.mkdir(output)
   claimed_output = true
-  baseline = '59e3c80c3d025530b1fc790988610168363041d5'
+  baseline = '3053c5e558426f3c77938ebdbce635ffb74ff8f9'
   identity = ENV['SIGN_IDENTITY']
   unless identity
     identities, status = Open3.capture2('/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning')
@@ -32,16 +32,12 @@ begin
   def run(*arguments)
     raise "Command failed: #{arguments.first}" unless system(*arguments)
   end
-  def substitute_once(source, original, replacement)
-    raise "Expected exactly one source seam: #{original}" unless source.scan(original).length == 1
-    source.sub(original, replacement)
-  end
   def bundle(path, executable, identifier, name)
     FileUtils.mkdir_p(File.join(path, 'Contents', 'MacOS'))
     fields = {
       'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
       'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '30',
+      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '31',
       'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
     }
     entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
@@ -58,6 +54,11 @@ begin
     File.binwrite(File.join(fixture, File.basename(file)), bytes)
     manifest['fixture'][File.basename(file)] = Digest::SHA256.hexdigest(bytes)
   end
+  routing_bytes = File.binread(File.join(support, '../Acceptance/routing_source.rb'))
+  routing_copy = File.join(fixture, 'routing_source.rb')
+  File.binwrite(routing_copy, routing_bytes)
+  manifest['fixture']['routing_source.rb'] = Digest::SHA256.hexdigest(routing_bytes)
+  require routing_copy
   builds = %w[baseline candidate].map do |variant|
     destination = File.join(output, variant)
     FileUtils.mkdir_p(destination)
@@ -80,6 +81,7 @@ begin
     end
     core = core_paths.map do |relative|
       contents = read_source.call(relative)
+      RoutingSource.check_endpoints!(relative, contents)
       inputs[relative] = Digest::SHA256.hexdigest(contents)
       FileUtils.mkdir_p(File.join(destination, 'GestureCore'))
       target = File.join(destination, 'GestureCore', File.basename(relative))
@@ -92,19 +94,13 @@ begin
       contents = read_source.call(relative)
       inputs[relative] = Digest::SHA256.hexdigest(contents)
       if name == 'ShortcutSender'
-        contents = substitute_once(contents, 'let point = CGEvent(source: nil)?.location', 'let point = Probe.point')
-        if variant == 'baseline'
-          contents = substitute_once(contents, 'focus: { target -> PointerWindow? in',
-                                     "focus: { target -> PointerWindow? in\n                        guard Probe.permits(target) else { return nil }")
-          contents = substitute_once(contents, '$0.postToPid(window.pid)', 'Probe.post($0, recipient: window.pid)')
-        else
-          contents = substitute_once(contents, 'case .success(let target):',
-                                     "case .success(let target):\n                    guard Probe.permits(target) else { return .targetChanged }")
-          contents = substitute_once(contents, '$0.postToPid(target.pid)', 'Probe.post($0, recipient: target.pid)')
-        end
-        contents = contents.gsub('$0.post(tap: .cghidEventTap)', 'Probe.rejectGlobal($0)')
+        contents = RoutingSource.restrict_sender(contents)
+      elsif name == 'PointerWindow'
+        read = 'attribute(app, kAXWindowsAttribute)'
+        raise 'Uncounted AXWindows access' unless contents.scan('kAXWindowsAttribute').length == 1
+        contents = RoutingSource.replace_once(contents, read, 'Probe.readWindowList({ ' + read + ' })')
       end
-      raise "Unrestricted event-post endpoint in #{relative}" if contents.match?(/\.postToPid\(|\.post\(tap:|CGEventPost(?:ToPid)?\(/)
+      RoutingSource.check_endpoints!(relative, contents)
       target = File.join(destination, name + '.swift')
       File.write(target, contents)
       target
@@ -135,6 +131,10 @@ begin
         File.join(fixture, 'FixtureTypes.swift'), File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)
+  end
+  manifest['executables'] = %w[Receiver.app/Contents/MacOS/receiver Host.app/Contents/MacOS/receiver
+                               BaselineSender.app/Contents/MacOS/sender CandidateSender.app/Contents/MacOS/sender].to_h do |path|
+    [path, Digest::SHA256.file(File.join(output, path)).hexdigest]
   end
   File.write(File.join(output, 'inputs.json'), JSON.pretty_generate(manifest) + "\n")
   puts "Compiled and signed helpers without launching them: #{output}"

@@ -16,13 +16,14 @@ struct NoValueShortcutDeliveryTests {
         func evaluate(until deadline: DispatchTime = .distantFuture) -> WindowFocusResult {
             evaluations += 1
             let current = { DispatchTime.now() < deadline }
-            let reader = WindowNoValueFocus<Window>(
+            let reader = WindowApplicationFocus<Window>(
                 frontmost: { .value(true) },
                 focusedElement: { .unavailable(.noValue) },
                 focusedWindow: { .value(self.keyWindow) },
-                subrole: { .value(kAXStandardWindowSubrole) },
-                modal: { .value(false) },
-                minimized: { .value(false) })
+                role: { _ in .value(kAXWindowRole) },
+                subrole: { _ in .value(kAXStandardWindowSubrole) },
+                modal: { _ in .value(false) },
+                minimized: { _ in .value(false) })
             let resolver = WindowSurfaceResolver<Window>(
                 role: { _ in
                     Issue.record("An absent system focused element has no surface to resolve")
@@ -32,13 +33,10 @@ struct NoValueShortcutDeliveryTests {
                     Issue.record("The no-value proof must not traverse a control hierarchy")
                     return .unavailable(.noValue)
                 }, canContinue: current)
-            return WindowFocus.evaluate(matches: { $0.element == self.target }, isOrdinaryTarget: { true },
-                systemFocus: { .unavailable(.noValue) }, resolver: resolver,
-                legacyFocus: {
-                    Issue.record("Missing controls must use the distinct no-value proof")
-                    return .different
-                }, noValueFocus: {
-                    reader.evaluate(target: self.target, sameElement: ==, canContinue: current)
+            return WindowFocus.evaluate(matches: { $0.element == self.target },
+                systemFocus: { .unavailable(.noValue) }, resolver: resolver, applicationFocus: { absence in
+                    reader.evaluate(absence: absence, matchesTarget: { $0 == self.target },
+                                    sameElement: ==, canContinue: current)
                 })
         }
 

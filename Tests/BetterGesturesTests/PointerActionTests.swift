@@ -8,6 +8,29 @@ import os
 @testable import BetterGestures
 
 struct PointerActionTests {
+    @Test func focusedShortcutsWithoutExclusionsCanRouteWithNoForegroundMetadata() throws {
+        var reads = 0
+        var sentKeys: [CGEventType] = []
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: nil, requiresOriginalForeground: false,
+                                    isCurrent: { true })
+        let outcome = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), heldFlags: { .maskCommand }, focus: { _, _ in true },
+            trusted: { true }, foreground: { reads += 1; return (nil, nil) },
+            post: { sentKeys.append($0.type) })
+        #expect(outcome == .sent)
+        #expect(sentKeys == [.keyDown, .keyUp])
+        #expect(reads == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func foregroundMetadataIsRequiredForExclusionsOrPlainShortcuts(plain: Bool) {
+        var reads = 0
+        let context = ActionContext(excludedBundleIDs: plain ? [] : ["excluded"], frontmostPID: 7,
+                                    requiresOriginalForeground: plain, isCurrent: { true })
+        let denial = context.denial(trusted: { true }, foreground: { reads += 1; return (nil, nil) })
+        #expect(denial == .targetUnavailable && reads == 1)
+    }
+
     @Test(arguments: [false, true])
     func aCoveredButStillKeyPanelReceivesTheCompleteChordWithOneHitAndOneFocusRead(borrowed: Bool) async throws {
         let panel = PendingWindowShortcut.Window(id: 101, pid: 7)
@@ -34,12 +57,13 @@ struct PointerActionTests {
         let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
             until: .now() + .seconds(1), heldFlags: { borrowed ? .maskCommand : [] }, focus: { current, _ in
                 WindowFocus.ensure(isCurrent: current, readFocus: {
-                    WindowFocus.evaluate(matches: { $0.element == target.id }, isOrdinaryTarget: {
-                        Issue.record("A valid focused surface skips the background lookup"); return false
-                    }, systemFocus: {
+                    WindowFocus.evaluate(matches: { $0.element == target.id }, systemFocus: {
                         reads += 1
                         return .value(panel.id)
-                    }, resolver: resolver, legacyFocus: { .different })
+                    }, resolver: resolver, applicationFocus: { _ in
+                        Issue.record("A valid focused surface skips the application lookup")
+                        return .different
+                    })
                 }, activate: { Issue.record("An already-key panel must not be raised"); return false }, wait: {})
             }, trusted: { true }, foreground: { (99, "other.frontmost") },
             keyboard: { _ in .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand,
