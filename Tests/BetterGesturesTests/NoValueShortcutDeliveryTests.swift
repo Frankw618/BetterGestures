@@ -14,15 +14,21 @@ struct NoValueShortcutDeliveryTests {
         var role = kAXWindowRole
         var minimized = false
         var visible = true
+        var hideOnFocusReread = false
         var evaluations = 0
 
         func evaluate(until deadline: DispatchTime = .distantFuture) -> WindowFocusResult {
             evaluations += 1
+            var focusReads = 0
             let current = { DispatchTime.now() < deadline }
             let reader = WindowApplicationFocus<Window>(
                 frontmost: { .value(true) },
                 focusedElement: { .unavailable(.noValue) },
-                focusedWindow: { .value(self.keyWindow) },
+                focusedWindow: {
+                    focusReads += 1
+                    if self.hideOnFocusReread && focusReads == 2 { self.visible = false }
+                    return .value(self.keyWindow)
+                },
                 role: { _ in .value(self.role) },
                 subrole: { _ in .value(kAXSystemDialogSubrole) },
                 modal: { _ in .value(true) },
@@ -35,7 +41,7 @@ struct NoValueShortcutDeliveryTests {
                 elementAttribute: { _, _ in
                     Issue.record("The no-value proof must not traverse a control hierarchy")
                     return .unavailable(.noValue)
-                }, canContinue: current)
+                }, hasDirectChild: { _, _ in .unavailable(.unsupported) }, canContinue: current)
             return WindowFocus.evaluate(matches: { $0.element == self.target },
                 systemFocus: { .unavailable(.noValue) }, resolver: resolver, applicationFocus: { absence in
                     reader.evaluate(absence: absence, targetMatch: { element, _ in element == self.target ? .numbered : nil },
@@ -126,5 +132,19 @@ struct NoValueShortcutDeliveryTests {
             }, trusted: { true }, foreground: { (7, "receiver") },
             post: { _ in Issue.record("An expired gesture cannot claim Command") })
         #expect(result == .timedOut)
+    }
+
+    @Test func aWindowOrderedOffscreenDuringFocusRereadsReceivesNoEvents() throws {
+        let focus = FocusState()
+        focus.hideOnFocusReread = true
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid, requiresOriginalForeground: false,
+                                    isCurrent: { true })
+        let outcome = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), focus: { current, _ in
+                WindowFocus.ensure(isCurrent: current, readFocus: { focus.evaluate() }, activate: {
+                    Issue.record("An offscreen target cannot be raised"); return false
+                }, wait: {})
+            }, trusted: { true }, post: { _ in Issue.record("The disappeared window cannot receive input") })
+        #expect(outcome == .focusFailed && focus.evaluations == 1 && !focus.visible)
     }
 }

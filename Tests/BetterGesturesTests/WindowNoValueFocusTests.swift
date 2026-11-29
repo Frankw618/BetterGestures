@@ -38,7 +38,8 @@ struct WindowNoValueFocusTests {
 
         var resolver: WindowSurfaceResolver<Int> {
             WindowSurfaceResolver(role: { element in .value(element == 2 ? kAXSheetRole : kAXWindowRole) },
-                elementAttribute: { _, _ in .unavailable(.unsupported) }, canContinue: { self.current })
+                elementAttribute: { _, _ in .unavailable(.unsupported) }, hasDirectChild: { _, _ in .unavailable(.unsupported) },
+                canContinue: { self.current })
         }
 
         func evaluate(system: WindowRead<Int> = .unavailable(.noValue),
@@ -210,7 +211,7 @@ struct WindowNoValueFocusTests {
         evidence.subrole = .unavailable(.unsupported)
         #expect(evidence.evaluate() == .matched)
         #expect(evidence.reads == ["frontmost", "focusedElement", "focusedWindow", "role", "minimized",
-                                  "onScreen", "focusedWindow", "frontmost"])
+                                  "onScreen", "focusedWindow", "frontmost", "onScreen"])
     }
 
     @Test(arguments: [WindowReadFailure.unsupported, .noValue], [false, true])
@@ -271,7 +272,7 @@ struct WindowNoValueFocusTests {
         #expect(evidence.reads.last == (foreground ? "frontmost" : "focusedWindow"))
     }
 
-    @Test(arguments: 1...8)
+    @Test(arguments: 1...9)
     func aLateResultCannotAuthorizeANumberedTarget(read: Int) {
         let evidence = Evidence()
         evidence.identity = .numbered
@@ -354,7 +355,8 @@ struct WindowNoValueFocusTests {
     @Test func failedResolutionOfAnExplicitSystemElementCannotUseEitherFallback() {
         let evidence = Evidence()
         let resolver = WindowSurfaceResolver<Int>(role: { _ in .unavailable(.noValue) },
-            elementAttribute: { _, _ in .unavailable(.unsupported) }, canContinue: { true })
+            elementAttribute: { _, _ in .unavailable(.unsupported) }, hasDirectChild: { _, _ in .unavailable(.unsupported) },
+            canContinue: { true })
         let result = WindowFocus.evaluate(matches: { $0.element == 1 }, systemFocus: { .value(1) }, resolver: resolver,
             applicationFocus: { _ in Issue.record("An explicit but unreadable system element cannot use app focus"); return .matched })
         #expect(result == .unavailable(.noValue))

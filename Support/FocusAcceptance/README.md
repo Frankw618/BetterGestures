@@ -1,14 +1,14 @@
 # Controlled window-focus acceptance
 
 This fixture compares pinned build 31 (`81af6f9677eec061e9a7d8a78a90bdef77f52f2c`) with the
-build 32 candidate. It exercises each version's production `ShortcutSender.capture` through
+working-tree candidate. It exercises each version's production `ShortcutSender.capture` through
 window targeting and `postToPid` delivery, starting after recognition. It runs with a supplied
 gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately.
 
 Build and sign without opening windows:
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-32/focus-acceptance
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-33/controlled
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
@@ -29,8 +29,8 @@ extension's event type.
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-32/focus-acceptance/fixture/run.zsh \
-    build.noindex/validation/build-32/focus-acceptance
+zsh build.noindex/validation/build-33/controlled/fixture/run.zsh \
+    build.noindex/validation/build-33/controlled
 ```
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
@@ -53,9 +53,9 @@ Each matrix case runs three times on each version.
 | noValue-blocked | Sibling key; target refuses key/main status | No events |
 | noValue-sheet-parent | Sheet key; pointer on exposed mother-window area; mother refuses key/main | No events |
 | noValue-panel-sibling | Same-process panel key; pointer on normal window; target refuses key/main | No events |
-| noValue-panel / noValue-panel-t | Receiver's nonactivating panel is the key window while Host is foreground | Build 31 produces zero events. Build 32 delivers ⌘W / ⌘T to the panel while Host stays foreground before dispatch, at each receipt and after dispatch |
-| noValue-modal | Receiver is in an application-modal session, the AX window reports modal, and its number matches the hit and actual key window | Build 31 produces zero events. Build 32 delivers ⌘W to the modal window |
-| noValue-sheet | Attached sheet is the pointer and keyboard target and has its own AX window number | Build 31 produces zero events. Build 32 delivers ⌘W to the sheet |
+| noValue-panel / noValue-panel-t | Receiver's nonactivating panel is the key window while Host is foreground | Build 31 produces zero events. The candidate delivers ⌘W / ⌘T to the panel while Host stays foreground before dispatch, at each receipt and after dispatch |
+| noValue-modal | Receiver is in an application-modal session, the AX window reports modal, and its number matches the hit and actual key window | Build 31 produces zero events. The candidate delivers ⌘W to the modal window |
+| noValue-sheet | Attached sheet is the pointer and keyboard target and has its own AX window number | Build 31 produces zero events. The candidate delivers ⌘W to the sheet |
 | noValue-host-panel | Host panel key while Receiver stays foreground | Classified from independent AX/key-window facts before dispatch |
 | noValue-unlisted | Exact ordinary key window exposed by AXFocusedWindow while AXWindows is unavailable | Both builds deliver the complete chord with zero production window-list reads |
 
@@ -103,7 +103,7 @@ PID/path is saved before either helper opens. Setup uses cooperative activation 
 actual foreground/key-window state. Helpers restore the validated original app where possible
 and quit on completion or their 180-second lifetime limit. Cleanup first waits for normal exit,
 then force-terminates only remaining helpers matching this run's exact PID, bundle ID and path.
-Signals use the same cleanup path. PASS markers require report validation and verified cleanup.
+Signals use the same cleanup path. Once both helpers have exited, the report compares the complete event ledger with the individual trial records. A PASS marker requires successful cleanup and a matching ledger.
 
 Retain `inputs.json`, `run-mode.json`, per-block `*-results.json`, `receipts.jsonl`,
 `host-receipts.jsonl`, `performance.json`, any precondition failure and `cleanup.json`. Use the

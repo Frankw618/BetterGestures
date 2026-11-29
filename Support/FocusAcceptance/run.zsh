@@ -22,14 +22,20 @@ cleanup() {
     trap '' INT TERM
     if (( run_started )); then
         # Exact bundle identity/path cleanup also handles an AppKit sheet delaying normal exit.
-        if touch "$output/done" &&
-           "$output/CandidateSender.app/Contents/MacOS/sender" --cleanup "$output" > "$output/cleanup.json"; then
-            rmdir "$output/active" || cleanup_ok=0
-        else
+        if ! "$output/CandidateSender.app/Contents/MacOS/sender" --cleanup "$output" > "$output/cleanup.json"; then
+            # The verifier may have failed to launch. Still ask existing helpers to quit.
+            touch "$output/done" || true
             cleanup_ok=0
         fi
-    else
-        # A failed preflight or preparation opened no windows and may be retried in place.
+    fi
+    if (( cleanup_ok && completed && exit_code == 0 )); then
+        # Both ledger writers have exited. Keep ownership until the final reads finish.
+        trap 'exit_code=130' INT
+        trap 'exit_code=143' TERM
+        ruby "$output/fixture/report.rb" "$output" || exit_code=$?
+        trap '' INT TERM
+    fi
+    if (( cleanup_ok )); then
         rmdir "$output/active" || cleanup_ok=0
     fi
     if (( ! cleanup_ok )); then
@@ -75,5 +81,4 @@ fi
 "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 2000 11 benchmark > "$output/benchmark-b1.jsonl"
 "$output/CandidateSender.app/Contents/MacOS/sender" "$output" candidate 3000 11 benchmark > "$output/benchmark-b2.jsonl"
 "$output/BaselineSender.app/Contents/MacOS/sender" "$output" baseline 4000 11 benchmark > "$output/benchmark-a2.jsonl"
-ruby "$output/fixture/report.rb" "$output"
 completed=1

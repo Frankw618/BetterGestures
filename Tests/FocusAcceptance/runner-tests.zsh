@@ -51,6 +51,10 @@ case ${1:-} in
         ;;
     --cleanup)
         print cleanup >> "$FOCUS_TEST_LOG"
+        : > "$FOCUS_TEST_STATE/done"
+        if [[ ${FOCUS_TEST_LATE_RECEIPT:-0} == 1 ]]; then
+            print '{"trial":4000}' >> "$FOCUS_TEST_STATE/host-receipts.jsonl"
+        fi
         exit ${FOCUS_TEST_CLEANUP_EXIT:-0}
         ;;
     *)
@@ -77,6 +81,7 @@ new_case() {
     mkdir "$output"
     print '{}' > "$output/inputs.json"
     : > "$output/events"
+    : > "$output/host-receipts.jsonl"
     for app in Host Receiver BaselineSender CandidateSender; do
         mkdir -p "$output/$app.app/Contents/MacOS"
     done
@@ -85,6 +90,10 @@ new_case() {
     mkdir "$output/fixture"
     cat > "$output/fixture/report.rb" <<'STUB'
 File.open(ENV.fetch('FOCUS_TEST_LOG'), 'a') { |file| file.puts('report') }
+directory = ARGV.fetch(0)
+abort 'Ledger is not final' unless File.file?(File.join(directory, 'done')) && File.directory?(File.join(directory, 'active'))
+abort 'Late Host receipt' unless File.zero?(File.join(directory, 'host-receipts.jsonl'))
+Process.kill('TERM', Process.ppid) if ENV['FOCUS_TEST_REPORT_SIGNAL'] == 'TERM'
 exit ENV.fetch('FOCUS_TEST_REPORT_EXIT', '0').to_i
 STUB
 }
@@ -108,6 +117,7 @@ check test "$(count cleanup)" -eq 1
 check test "$(count run:baseline)" -eq 3
 check test "$(count run:candidate)" -eq 3
 check test "$(count report)" -eq 1
+check test "$(tail -n 2 "$output/events")" = $'cleanup\nreport'
 expected_blocks=$'block:baseline:1:3:matrix\nblock:candidate:100:3:matrix\nblock:baseline:1000:11:benchmark\nblock:candidate:2000:11:benchmark\nblock:candidate:3000:11:benchmark\nblock:baseline:4000:11:benchmark'
 check test "$(rg '^block:' "$output/events")" = "$expected_blocks"
 capture
@@ -132,6 +142,21 @@ check test ! -e "$output/PASS"
 check test ! -e "$output/active"
 check test "$(count cleanup)" -eq 1
 
+new_case late_receipt
+capture FOCUS_TEST_LATE_RECEIPT=1
+check test "$result" -ne 0
+check test ! -e "$output/PASS"
+check test ! -e "$output/active"
+check test "$(count report)" -eq 1
+check rg -q 'Late Host receipt' "$output/stderr"
+
+new_case report_signal
+capture FOCUS_TEST_REPORT_SIGNAL=TERM
+check test "$result" -eq 143
+check test ! -e "$output/PASS"
+check test ! -e "$output/active"
+check test "$(count cleanup)" -eq 1
+
 new_case benchmark_repeat
 run_mode=benchmark
 capture
@@ -149,6 +174,7 @@ check test "$result" -ne 0
 check test ! -e "$output/PASS"
 check test -e "$output/active"
 check test "$(count cleanup)" -eq 1
+check test "$(count report)" -eq 0
 
 new_case original_failure_and_cleanup_failure
 capture FOCUS_TEST_BASELINE_EXIT=37 FOCUS_TEST_CLEANUP_EXIT=9

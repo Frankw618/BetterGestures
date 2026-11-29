@@ -12,7 +12,7 @@ This trial compares the build 31 routing code at commit `81af6f9677eec061e9a7d8a
 From the repository root, run the following command with a fresh evidence directory.
 
 ```sh
-ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-32/quick-look
+ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-33/quick-look
 ```
 
 The builder snapshots the production sources, fixture, shared sender restrictions, original digests, compiler input digests and executable SHA-256 for each version. The candidate manifest identifies the checkout commit and the digest of the actual working-tree inputs. Each copy of the two samples comes from the system Bash and Vim documentation. The manifest records their source paths and SHA-256 digests. Compilation requires Xcode with Swift 6, Ruby and Git. The builder exclusively creates its output directory and preserves a partial build on failure.
@@ -31,7 +31,9 @@ The runner checks the signed app's identity by verifying its code signature and 
 
 ## Results and replay
 
-The default evidence directory is `$prepared/run`. A pass requires one production AppKit hit, one production system-focus read, four ordered events posted to Finder, disappearance of the exact preview and preservation of its underlying browser window. The helper also checks the original Finder window IDs and final foreground application. Results, cleanup records and the signed-candidate digests are saved for both variants.
+The default evidence directory is `$prepared/run`. A pass requires one production AppKit hit, one production system-focus read and four ordered events posted to Finder. To confirm closure, the helper checks two consecutive complete Finder window inventories with the same window IDs and Quick Look classifications. The preview's number must have disappeared while its underlying browser and every original Finder window remain. An unreadable inventory restarts the check. A deadline bounds each wait.
+
+After each variant starts using Finder, its helper attempts to close the verified sample panel and browser, restore the original foreground app, and write a cleanup record. An unverified panel or browser stays open. If a trial and its cleanup both fail, the record preserves the trial error and the cleanup errors. A failed baseline stops the run before the candidate starts.
 
 The trial calls the production `ShortcutSender.capture` entry point. It substitutes a measured coordinate for the mouse location, restricts the target and event sinks to the verified Finder sample, and counts calls at two production entry points. The snapshots retain the original and transformed source digests for review. The Quick Look region's AX role, top-level relationship and window relationship are observed independently. Finder's actual panel closure is the user-visible delivery check. Dispatch times include the fixture's extra identity checks. Use the controlled receiver for timing comparisons. A physical TipTap is a separate acceptance step.
 

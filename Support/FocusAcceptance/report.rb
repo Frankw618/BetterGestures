@@ -60,6 +60,10 @@ module FocusAcceptanceReport
       raise "Unexpected AXWindows lookup: #{trial}" unless row['windowListReads'] == 0
     when 'noValue-blocked', 'noValue-sheet-parent', 'noValue-panel-sibling'
       raise "Wrong-window refusal setup missing: #{trial}" unless key != window && receiver['blocksTargetFocus'] == true
+      if scenario == 'noValue-panel-sibling'
+        raise "Competing Receiver panel was not key: #{trial}" unless receiver['panelIsKey'] == true &&
+          receiver['panelWindow'] == key && ax['roleValue'] == 'AXWindow' && ax['subroleValue'] == 'AXSystemDialog'
+      end
       return false
     when 'noValue-sibling'
       raise "Sibling was not initially key: #{trial}" if key == window
@@ -81,7 +85,26 @@ module FocusAcceptanceReport
     true
   end
 
+  def self.verify_cleanup(directory)
+    read = ->(name) { JSON.parse(File.read(File.join(directory, name))) }
+    cleanup = read.call('cleanup.json')
+    raise 'A ledger writer is still running' unless cleanup.fetch('remainingPIDs') == []
+    original_app = read.call('original-foreground.json')
+    raise 'Missing original foreground bundle path' unless original_app.fetch('bundleURL').start_with?('/')
+    original = original_app.fetch('pid')
+    helpers = %w[host.json receiver.json].map { |name| read.call(name).fetch('pid') }
+    before = cleanup.fetch('foregroundBefore')
+    after = cleanup.fetch('foregroundAfter')
+    available = cleanup.fetch('originalForegroundAvailable')
+    raise 'Incomplete cleanup foreground observation' unless [original, before, after, *helpers].all? { |pid| pid.is_a?(Integer) && pid.positive? } &&
+      helpers.uniq.length == 2 && !helpers.include?(original) && !helpers.include?(after) && [true, false].include?(available)
+    if helpers.include?(before) && available && after != original
+      raise 'Original foreground was available but was not restored after fixture use'
+    end
+  end
+
   def self.build(directory)
+    verify_cleanup(directory)
     baseline_revision = JSON.parse(File.read(File.join(directory, 'inputs.json'))).fetch('baseline')
     raise 'Expected the verified build 31 baseline' unless baseline_revision == '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
@@ -119,6 +142,7 @@ module FocusAcceptanceReport
           expected_flags = [0x100000, 0x100000, 0x100000, 0]
           key_code = scenario == 'noValue-panel-t' ? 17 : 13
           events.each_with_index do |event, index|
+            raise "Receipt belongs to a different trial: #{row['trial']}" unless event['trial'] == row['trial']
             raise "Wrong event owner or modifier flags: #{row['trial']}" unless event['receiverPID'] == row['targetPID'] &&
               event['sourcePID'] == row['senderPID'] && event['flags'].is_a?(Integer) &&
               event['flags'] & 0xffff0000 == expected_flags[index] && event['keyCode'] == ([0, 3].include?(index) ? 55 : key_code)
@@ -127,7 +151,9 @@ module FocusAcceptanceReport
             end
           end
         else
-          raise "Unrelated failure in focus rejection case: #{row['trial']}" unless %w[focusFailed targetChanged targetUnavailable timedOut].include?(row['outcome'])
+          # A timeout before target capture says nothing about rejection at the focus gate.
+          focus_refused = row['outcome'] == 'focusFailed' || (row['outcome'] == 'timedOut' && row.fetch('windowListReads').positive?)
+          raise "Unrelated failure in focus rejection case: #{row['trial']}" unless focus_refused
           raise "Unexpected event in focus rejection case: #{row['trial']}" unless row.fetch('receipts').empty? && row['posts'] == 0
         end
       end

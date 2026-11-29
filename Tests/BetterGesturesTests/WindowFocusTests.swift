@@ -7,15 +7,29 @@ struct WindowFocusTests {
         var roles: [Int: WindowRead<String>] = [1: .value(kAXWindowRole), 2: .value(kAXSheetRole),
                                                3: .value(kAXTextFieldRole), 4: .value(kAXWindowRole)]
         var elements: [Int: [String: WindowRead<Int>]] = [:]
+        var children: [Int: WindowRead<[Int]>] = [:]
         var reads: [String] = []
+        var expireOnRead: String?
         var current = true
 
         var resolver: WindowSurfaceResolver<Int> {
             WindowSurfaceResolver(role: { self.roles[$0] ?? .unavailable(.unsupported) },
                 elementAttribute: { element, name in
                     self.reads.append("\(element):\(name)")
+                    if self.reads.last == self.expireOnRead { self.current = false }
                     return self.elements[element]?[name] ?? .unavailable(.unsupported)
+                }, hasDirectChild: { window, child in
+                    self.reads.append("\(window):\(kAXChildrenAttribute)")
+                    switch self.children[window] ?? .unavailable(.unsupported) {
+                    case .value(let children): return .value(children.contains(child))
+                    case .unavailable(let reason): return .unavailable(reason)
+                    }
                 }, canContinue: { self.current })
+        }
+
+        func focusMatches(_ target: Int) -> WindowFocusResult {
+            WindowFocus.evaluate(matches: { $0.element == target }, systemFocus: { .value(3) }, resolver: resolver,
+                                 applicationFocus: { _ in Issue.record("Explicit focus cannot use app fallback"); return .matched })
         }
     }
 
@@ -44,13 +58,76 @@ struct WindowFocusTests {
     }
 
     @Test(arguments: [WindowReadFailure.unsupported, .noValue])
-    func aMissingTopLevelCanUseAnExactWindowAttribute(failure: WindowReadFailure) {
+    func aMissingTopLevelCanUseAWindowThatConfirmsTheMissingParentEdge(failure: WindowReadFailure) {
         let tree = Tree()
         tree.elements[3] = [kAXTopLevelUIElementAttribute: .unavailable(failure), kAXWindowAttribute: .value(1)]
+        tree.children[1] = .value([3])
         guard case .value(let surface) = tree.resolver.surface(containing: 3) else {
             Issue.record("Missing top-level metadata must not hide a window"); return
         }
         #expect(surface.element == 1)
+    }
+
+    @Test(arguments: [kAXWindowRole, kAXSheetRole, kAXDrawerRole])
+    func missingTopLevelUsesTheNearestSurfaceInTheParentChain(role: String) {
+        let tree = Tree()
+        tree.roles[5] = .value(kAXGroupRole)
+        tree.roles[2] = .value(role)
+        tree.elements[3] = [kAXParentAttribute: .value(5), kAXWindowAttribute: .value(1)]
+        tree.elements[5] = [kAXParentAttribute: .value(2)]
+        tree.elements[2] = [kAXParentAttribute: .value(1)]
+        #expect(tree.focusMatches(2) == .matched)
+        #expect(tree.focusMatches(1) == .different)
+        #expect(!tree.reads.contains("3:\(kAXWindowAttribute)"))
+    }
+
+    @Test func aContainingWindowCanConfirmAPartialParentChain() {
+        let tree = Tree()
+        tree.roles[5] = .value(kAXGroupRole)
+        tree.elements[3] = [kAXParentAttribute: .value(5), kAXWindowAttribute: .value(1)]
+        tree.children[1] = .value([5])
+        #expect(tree.focusMatches(1) == .matched)
+    }
+
+    @Test(arguments: [kAXSheetRole, kAXDrawerRole])
+    func anUnresolvedChildCannotAuthorizeTheMotherOfAnAttachedSurface(role: String) {
+        let tree = Tree()
+        tree.roles[2] = .value(role)
+        tree.elements[3] = [kAXWindowAttribute: .value(1)]
+        tree.children[1] = .value([2])
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        tree.children[1] = .unavailable(.unsupported)
+        #expect(tree.focusMatches(1) == .unavailable(.unsupported))
+    }
+
+    @Test(arguments: [WindowReadFailure.invalidValue, .axError(AXError.cannotComplete.rawValue)])
+    func aFailedParentReadCannotFallBackToAWindow(failure: WindowReadFailure) {
+        let tree = Tree()
+        tree.elements[3] = [kAXParentAttribute: .unavailable(failure), kAXWindowAttribute: .value(1)]
+        tree.children[1] = .value([3])
+        #expect(tree.focusMatches(1) == .unavailable(failure))
+        #expect(!tree.reads.contains("3:\(kAXWindowAttribute)"))
+    }
+
+    @Test func cyclesAndExcessiveParentDepthAreRejected() {
+        let tree = Tree()
+        tree.elements[3] = [kAXParentAttribute: .value(3), kAXWindowAttribute: .value(1)]
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        for id in 3...50 {
+            tree.roles[id] = .value(kAXGroupRole)
+            tree.elements[id] = [kAXParentAttribute: .value(id + 1), kAXWindowAttribute: .value(1)]
+        }
+        tree.reads.removeAll()
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        #expect(tree.reads.count == 33 && !tree.reads.contains("3:\(kAXWindowAttribute)"))
+    }
+
+    @Test func expiryDuringParentReadCannotAuthorizeAnyContainingWindow() {
+        let tree = Tree()
+        tree.elements[3] = [kAXParentAttribute: .value(2), kAXWindowAttribute: .value(1)]
+        tree.expireOnRead = "3:\(kAXParentAttribute)"
+        #expect(tree.focusMatches(2) == .unavailable(.timedOut))
+        #expect(tree.reads.last == tree.expireOnRead)
     }
 
     @Test(arguments: [WindowReadFailure.timedOut, .invalidValue, .axError(AXError.cannotComplete.rawValue)])

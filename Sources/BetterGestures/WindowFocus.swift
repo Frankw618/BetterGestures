@@ -66,41 +66,70 @@ struct WindowSurface<Element> {
 
 /// Resolve keyboard focus to its own surface. In particular, a
 /// sheet's AXWindow is its mother window, so it must never override a resolved sheet.
-struct WindowSurfaceResolver<Element> {
+struct WindowSurfaceResolver<Element: Equatable> {
     let role: (Element) -> WindowRead<String>
     let elementAttribute: (Element, String) -> WindowRead<Element>
+    let hasDirectChild: (Element, Element) -> WindowRead<Bool>
     let canContinue: () -> Bool
 
-    func surface(containing element: Element) -> WindowRead<WindowSurface<Element>> {
+    private func read<Value>(_ operation: () -> WindowRead<Value>) -> WindowRead<Value> {
         guard canContinue() else { return .unavailable(.timedOut) }
-        switch role(element) {
+        let result = operation()
+        return canContinue() ? result : .unavailable(.timedOut)
+    }
+
+    func surface(containing element: Element) -> WindowRead<WindowSurface<Element>> {
+        switch read({ role(element) }) {
         case .value(let role):
             if let kind = WindowSurfaceKind(role: role) {
-                return canContinue() ? .value(.init(element: element, kind: kind)) : .unavailable(.timedOut)
+                return .value(.init(element: element, kind: kind))
             }
         case .unavailable(let reason): return .unavailable(reason)
         }
-        guard canContinue() else { return .unavailable(.timedOut) }
-        switch elementAttribute(element, kAXTopLevelUIElementAttribute) {
+        switch read({ elementAttribute(element, kAXTopLevelUIElementAttribute) }) {
         case .value(let top): return checkedSurface(top)
         case .unavailable(.unsupported), .unavailable(.noValue): break
         case .unavailable(let reason): return .unavailable(reason)
         }
-        guard canContinue() else { return .unavailable(.timedOut) }
-        switch elementAttribute(element, kAXWindowAttribute) {
-        case .value(let window): return checkedSurface(window, mustBeWindow: true)
-        case .unavailable(let reason): return .unavailable(reason)
+        // AXWindow skips past sheets and drawers. Follow AXParent to the nearest surface.
+        var node = element
+        var visited = [element]
+        for _ in 0..<32 {
+            switch read({ elementAttribute(node, kAXParentAttribute) }) {
+            case .value(let parent):
+                guard !visited.contains(parent) else { return .unavailable(.invalidValue) }
+                switch read({ role(parent) }) {
+                case .value(let role):
+                    if let kind = WindowSurfaceKind(role: role) {
+                        return .value(.init(element: parent, kind: kind))
+                    }
+                case .unavailable(let reason): return .unavailable(reason)
+                }
+                visited.append(parent)
+                node = parent
+            case .unavailable(.unsupported), .unavailable(.noValue):
+                // Some apps expose only the reverse edge of this relationship.
+                switch read({ elementAttribute(element, kAXWindowAttribute) }) {
+                case .value(let window): return checkedSurface(window, directChild: node)
+                case .unavailable(let reason): return .unavailable(reason)
+                }
+            case .unavailable(let reason): return .unavailable(reason)
+            }
         }
+        return .unavailable(.invalidValue)
     }
 
-    private func checkedSurface(_ element: Element, mustBeWindow: Bool = false) -> WindowRead<WindowSurface<Element>> {
-        guard canContinue() else { return .unavailable(.timedOut) }
-        let read = role(element)
-        guard canContinue() else { return .unavailable(.timedOut) }
-        switch read {
+    private func checkedSurface(_ element: Element, directChild: Element? = nil) -> WindowRead<WindowSurface<Element>> {
+        switch read({ role(element) }) {
         case .value(let role):
-            guard let kind = WindowSurfaceKind(role: role), !mustBeWindow || kind == .window else {
-                return .unavailable(.invalidValue)
+            guard let kind = WindowSurfaceKind(role: role) else { return .unavailable(.invalidValue) }
+            if let directChild {
+                guard kind == .window else { return .unavailable(.invalidValue) }
+                switch read({ hasDirectChild(element, directChild) }) {
+                case .value(true): break
+                case .value(false): return .unavailable(.invalidValue)
+                case .unavailable(let reason): return .unavailable(reason)
+                }
             }
             return .value(.init(element: element, kind: kind))
         case .unavailable(let reason): return .unavailable(reason)
@@ -145,6 +174,13 @@ struct WindowApplicationFocus<Element> {
             case .unavailable(let reason): return .unavailable(reason)
             }
         }
+        func visibilityFailure() -> WindowFocusResult? {
+            switch checked({ .value(isOnScreen()) }) {
+            case .value(true): return nil
+            case .value(false): return .targetUnavailable
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+        }
 
         guard absence == .unsupported || absence == .noValue else { return .unavailable(absence) }
         if let failure = require(frontmost, matches: { $0 }) { return failure }
@@ -174,9 +210,7 @@ struct WindowApplicationFocus<Element> {
             case .value(false), .unavailable(.unsupported), .unavailable(.noValue): break
             case .unavailable(let reason): return .unavailable(reason)
             }
-            let visible = isOnScreen()
-            guard canContinue() else { return .unavailable(.timedOut) }
-            guard visible else { return .targetUnavailable }
+            if let failure = visibilityFailure() { return failure }
         } else {
             if let failure = require({ subrole(keyWindow) }, matches: { $0 == kAXStandardWindowSubrole }) { return failure }
             if let failure = require({ modal(keyWindow) }, matches: { !$0 }) { return failure }
@@ -186,6 +220,8 @@ struct WindowApplicationFocus<Element> {
             sameElement($0, keyWindow) && (!numberedNoValue || targetMatch($0, true) == .numbered)
         }) { return failure }
         if let failure = require(frontmost, matches: { $0 }) { return failure }
+        // AX may keep returning the same window after it was ordered offscreen during the rereads.
+        if numberedNoValue, let failure = visibilityFailure() { return failure }
         return canContinue() ? .matched : .unavailable(.timedOut)
     }
 }

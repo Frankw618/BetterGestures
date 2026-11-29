@@ -47,7 +47,8 @@ struct PointerActionTests {
         }, elementAttribute: { _, _ in
             Issue.record("An already-focused panel does not need attributes of the document under the cursor")
             return .unavailable(.noValue)
-        }, canContinue: { true })
+        }, hasDirectChild: { _, _ in Issue.record("Panel focus does not need child inspection"); return .unavailable(.unsupported) },
+        canContinue: { true })
         // The original window remains key even though something now covers the original point.
         stack = [sibling, panel]
         var reads = 0

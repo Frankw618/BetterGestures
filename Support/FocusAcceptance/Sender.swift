@@ -123,6 +123,18 @@ enum Probe {
                 _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
             }
         }
+        struct OriginalForeground: Decodable {
+            let pid: pid_t
+            let bundleURL: String
+        }
+        let saved = try? Data(contentsOf: directory.appendingPathComponent("original-foreground.json"))
+        let original = saved.flatMap { try? JSONDecoder().decode(OriginalForeground.self, from: $0) }
+        let originalApp = original.flatMap { item in
+            NSRunningApplication(processIdentifier: item.pid).flatMap { app in
+                app.bundleURL?.standardizedFileURL.path == item.bundleURL ? app : nil
+            }
+        }
+        let foregroundBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         try Data().write(to: directory.appendingPathComponent("done"), options: .atomic)
         // Let the receiver's 150 ms foreground-restoration callback finish before requesting exit.
         waitForExit(seconds: 0.25)
@@ -130,9 +142,12 @@ enum Probe {
         waitForExit()
         let forced = remaining().map { ["pid": $0.processIdentifier, "accepted": $0.forceTerminate()] as [String: Any] }
         waitForExit()
-        let left = remaining().map(\.processIdentifier)
+        let left = NSWorkspace.shared.runningApplications.filter(matches).map(\.processIdentifier)
         let report: [String: Any] = ["directory": directory.path, "terminate": requested,
-                                      "forceTerminate": forced, "remainingPIDs": left]
+                                      "forceTerminate": forced, "remainingPIDs": left,
+                                      "originalForegroundAvailable": originalApp?.isTerminated == false,
+                                      "foregroundBefore": foregroundBefore,
+                                      "foregroundAfter": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0]
         let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
         FileHandle.standardOutput.write(data + Data([10]))
         return left.isEmpty ? 0 : 1
@@ -175,11 +190,12 @@ enum Probe {
         var noValue: Bool { error == .noValue }
         var element: AXUIElement? {
             guard error == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-            return value as! AXUIElement
+            return (value as! AXUIElement)
         }
         var boolean: Bool? {
             guard error == .success, let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
-            return CFBooleanGetValue(value as! CFBoolean)
+            let boolean = value as! CFBoolean
+            return CFBooleanGetValue(boolean)
         }
         var string: String? {
             guard error == .success, let value, CFGetTypeID(value) == CFStringGetTypeID() else { return nil }
@@ -351,6 +367,14 @@ enum Probe {
                    observed.receiver["blocksTargetFocus"] as? Bool != true {
                     throw Failure.failed("Negative sibling fixture did not prevent target activation")
                 }
+                if scenario == "noValue-panel-sibling" {
+                    guard observed.receiver["panelIsKey"] as? Bool == true,
+                          observed.receiver["panelWindow"] as? UInt32 == observed.receiver["keyWindow"] as? UInt32,
+                          ax["roleValue"] as? String == kAXWindowRole,
+                          ax["subroleValue"] as? String == kAXSystemDialogSubrole else {
+                        throw Failure.failed("The competing key window was not the Receiver panel")
+                    }
+                }
                 if scenario == "noValue-host-panel" {
                     guard observed.host["panelIsKey"] as? Bool == true, frontBefore == pid,
                           observed.host["keyWindow"] as? UInt32 == observed.host["panelWindow"] as? UInt32 else {
@@ -434,7 +458,8 @@ enum Probe {
                 let frontAfter = foregroundPID()
                 let mustPreserveHost = scenario == "panel" || (noValuePanel && version == "candidate")
                 let preserved = frontAfter == frontBefore && events.allSatisfy { $0["foregroundPID"] as? Int32 == frontBefore }
-                let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : outcome != .sent && events.isEmpty
+                let focusRefused = outcome == .focusFailed || (outcome == .timedOut && state.windowListReads > 0)
+                let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : focusRefused && events.isEmpty
                 let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
                     $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
                 let expectedLookup = !unlisted || state.windowListReads == 0

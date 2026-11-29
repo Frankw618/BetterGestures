@@ -10,6 +10,12 @@ end
 def artifacts(directory, delta: 0.0, mode: 'full')
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => mode))
   File.write(File.join(directory, 'inputs.json'), JSON.generate('baseline' => '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'))
+  File.write(File.join(directory, 'original-foreground.json'), JSON.generate('pid' => 5, 'bundleURL' => '/Original.app'))
+  { 'host' => 9, 'receiver' => 7 }.each do |name, pid|
+    File.write(File.join(directory, name + '.json'), JSON.generate('pid' => pid))
+  end
+  File.write(File.join(directory, 'cleanup.json'), JSON.generate('remainingPIDs' => [],
+    'foregroundBefore' => 7, 'foregroundAfter' => 5, 'originalForegroundAvailable' => true))
   ledger = []
   FocusAcceptanceReport::BLOCKS.each do |version, first, repeats, phase|
     next if mode == 'benchmark' && phase == 'matrix'
@@ -20,24 +26,26 @@ def artifacts(directory, delta: 0.0, mode: 'full')
         new_case = %w[noValue-panel noValue-panel-t noValue-modal noValue-sheet].include?(scenario)
         delivered = !blocked && (!new_case || version == 'candidate')
         panel = %w[panel noValue-panel noValue-panel-t].include?(scenario)
+        key_panel = panel || scenario == 'noValue-panel-sibling'
         sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
         modal = scenario == 'noValue-modal'
         key_window = blocked || scenario == 'noValue-sibling' ? 124 : 123
         active_pid = panel ? 9 : 7
         key_code = scenario == 'noValue-panel-t' ? 17 : 13
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
+        trial = first + iteration * scenarios.length + scenarios.index(scenario)
         { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
-          'trial' => first + iteration * scenarios.length + scenarios.index(scenario), 'passed' => true, 'deniedPosts' => 0, 'rejectedTargets' => 0,
-          'posts' => delivered ? 4 : 0, 'windowListReads' => 0,
+          'trial' => trial, 'passed' => true, 'deniedPosts' => 0, 'rejectedTargets' => 0,
+          'posts' => delivered ? 4 : 0, 'windowListReads' => delivered ? 0 : 1,
           'hostReceipts' => [], 'modifiersBalanced' => true,
-          'expectedDelivery' => delivered, 'outcome' => delivered ? 'sent' : 'focusFailed', 'correctKeyPair' => delivered,
+          'expectedDelivery' => delivered, 'outcome' => delivered ? 'sent' : 'timedOut', 'correctKeyPair' => delivered,
           'completeChord' => delivered, 'receipts' => delivered ? [12, 10, 11, 12].each_with_index.map { |type, index|
-            { 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : key_code,
+            { 'trial' => trial, 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : key_code,
               'sourcePID' => 99, 'receiverPID' => 7, 'window' => 123, 'keyWindow' => 123, 'foregroundPID' => active_pid }
           } : [],
           'elapsedMS' => elapsed, 'firstKeyReceiptMS' => elapsed + 0.1, 'targetWindow' => 123, 'targetPID' => 7, 'senderPID' => 99,
           'receiverStateBefore' => { 'pid' => 7, 'keyWindow' => key_window, 'blocksTargetFocus' => blocked,
-            'panelIsKey' => panel, 'panelWindow' => panel ? key_window : 0, 'modalWindow' => modal ? key_window : 0 },
+            'panelIsKey' => key_panel, 'panelWindow' => key_panel ? key_window : 0, 'modalWindow' => modal ? key_window : 0 },
           'receiverStateAfter' => { 'modalWindow' => modal ? key_window : 0 },
           'hostStateBefore' => { 'pid' => 9, 'keyWindow' => 321, 'panelWindow' => 321, 'panelIsKey' => scenario == 'noValue-host-panel' },
           'foregroundBefore' => active_pid, 'foregroundAfter' => active_pid,
@@ -47,7 +55,7 @@ def artifacts(directory, delta: 0.0, mode: 'full')
             'appWindow' => { 'status' => 0, 'hasValue' => true }, 'appWindowPID' => 7,
             'appWindows' => { 'status' => -25212, 'hasValue' => false },
             'appWindowNumber' => key_window, 'frontmostValue' => true, 'roleValue' => sheet ? 'AXSheet' : 'AXWindow',
-            'subroleValue' => panel ? 'AXSystemDialog' : 'AXStandardWindow', 'modalValue' => modal, 'minimizedValue' => false } }
+            'subroleValue' => key_panel ? 'AXSystemDialog' : 'AXStandardWindow', 'modalValue' => modal, 'minimizedValue' => false } }
       end
     end
     File.write(File.join(directory, "#{version}-#{phase}-#{first}-results.json"), JSON.generate('results' => rows))
@@ -88,6 +96,18 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     assert(path['dispatch']['n'] == 20 && path['dispatch']['medianMS'] == 10.0, 'Cold samples polluted the 20 warm samples')
     assert(path['firstIterationSamples'].length == 2, 'First iterations not retained separately')
   end
+  cleanup_path = File.join(directory, 'cleanup.json')
+  valid_cleanup = JSON.parse(File.read(cleanup_path))
+  [
+    [{ 'remainingPIDs' => [7] }, false],
+    [{ 'foregroundAfter' => 23 }, false],
+    [{ 'foregroundBefore' => 23, 'foregroundAfter' => 23 }, true], # User took over before retirement.
+    [{ 'originalForegroundAvailable' => false, 'foregroundAfter' => 23 }, true]
+  ].each do |changes, should_pass|
+    File.write(cleanup_path, JSON.generate(valid_cleanup.merge(changes)))
+    accepted = !rejects { FocusAcceptanceReport.verify_cleanup(directory) }
+    assert(accepted == should_pass, "Unexpected cleanup result: #{changes}")
+  end
 
   artifacts(directory, delta: 3.0)
   report = FocusAcceptanceReport.build(directory)
@@ -103,6 +123,7 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     ['extra Shift cannot masquerade as Command-W', ->(row) { row['receipts'][1]['flags'] |= 0x20000 }],
     ['main key-up must use the same exact modifier chord', ->(row) { row['receipts'][2]['flags'] = 0 }],
     ['modifiers sent to another process must fail', ->(row) { row['receipts'][0]['receiverPID'] = 8 }],
+    ['a receipt cannot carry another trial tag', ->(row) { row['receipts'][0]['trial'] += 1 }],
     ['candidate output cannot choose its own expected delivery', ->(row) { row['expectedDelivery'] = false }],
     ['duplicate or mismatched trial must fail', ->(row) { row['trial'] = 1 }]
   ].each do |name, mutation|
@@ -124,6 +145,14 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     ['baseline', 'panel', 'existing focused panel must preserve Host foreground too', ->(row) { row['receipts'][1]['foregroundPID'] = row['targetPID'] }],
     ['candidate', 'noValue-panel-t', 'Command-W cannot pass as Command-T', ->(row) { row['receipts'][1]['keyCode'] = 13 }],
     ['candidate', 'noValue-panel-t', 'a transient foreground change must be detected', ->(row) { row['receipts'][3]['foregroundPID'] = row['targetPID'] }],
+    ['candidate', 'noValue-panel-sibling', 'a normal sibling cannot stand in for the key panel', ->(row) {
+      row['receiverStateBefore']['panelIsKey'] = false
+      row['receiverStateBefore']['panelWindow'] = 0
+      row['axBefore']['subroleValue'] = 'AXStandardWindow'
+    }],
+    ['candidate', 'noValue-blocked', 'a changed capture cannot prove a focus refusal', ->(row) { row['outcome'] = 'targetChanged' }],
+    ['baseline', 'noValue-panel', 'an unavailable capture cannot reproduce the old focus refusal', ->(row) { row['outcome'] = 'targetUnavailable' }],
+    ['baseline', 'noValue-modal', 'a pre-focus timeout cannot reproduce the old focus refusal', ->(row) { row['windowListReads'] = 0 }],
     ['candidate', 'noValue-panel-sibling', 'sibling refusal cannot use an already-key target', ->(row) {
       row['receiverStateBefore']['keyWindow'] = row['axBefore']['appWindowNumber'] = row['targetWindow']
     }]

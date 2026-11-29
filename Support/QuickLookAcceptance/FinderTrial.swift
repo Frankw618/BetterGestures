@@ -18,7 +18,7 @@ enum FinderAX {
     static func attribute(_ e: AXUIElement, _ name: String) -> (CFTypeRef?, AXError) {
         var value: CFTypeRef?
         let s = AXUIElementCopyAttributeValue(e, name as CFString, &value)
-        return (value, s)
+        return (s == .success ? value : nil, s)
     }
     static func element(_ e: AXUIElement, _ name: String) -> AXUIElement? {
         let (v, s) = attribute(e, name)
@@ -31,16 +31,29 @@ enum FinderAX {
     static func children(_ e: AXUIElement) -> [AXUIElement] {
         attribute(e, kAXChildrenAttribute).0 as? [AXUIElement] ?? []
     }
-    static func windowSnapshot(_ e: AXUIElement) -> [AXUIElement]? {
-        let (value, status) = attribute(e, kAXWindowsAttribute)
-        guard status == .success, let entries = value as? [AXUIElement] else { return nil }
-        // Finder also lists its desktop here. It is an AXScrollArea / AXDesktop without a window ID.
-        let windows = entries.filter {
-            !(string($0, kAXRoleAttribute) == kAXScrollAreaRole && string($0, kAXSubroleAttribute) == "AXDesktop")
-        }
-        return windows.allSatisfy { id($0) != nil } ? windows : nil
+    struct Window {
+        let element: AXUIElement
+        let isQuickLook: Bool
     }
-    static func windows(_ e: AXUIElement) -> [AXUIElement] { windowSnapshot(e) ?? [] }
+    typealias Windows = [CGWindowID: Window]
+
+    static func windowSnapshot(_ e: AXUIElement, until deadline: TimeInterval = .infinity) -> Windows? {
+        let (value, status) = attribute(e, kAXWindowsAttribute)
+        guard status == .success, let entries = value as? [AXUIElement], let pid = owner(e) else { return nil }
+        var windows = Windows()
+        for entry in entries {
+            guard ProcessInfo.processInfo.systemUptime < deadline, let role = string(entry, kAXRoleAttribute),
+                owner(entry) == pid else { return nil }
+            let subrole = string(entry, kAXSubroleAttribute)
+            // Finder's desktop is the only unnumbered entry we can identify and discard.
+            let number = id(entry)
+            if number == nil && role == kAXScrollAreaRole && subrole == "AXDesktop" { continue }
+            guard let number, windows[number] == nil, role != kAXWindowRole || subrole != nil
+            else { return nil }
+            windows[number] = Window(element: entry, isQuickLook: role == kAXWindowRole && subrole == "Quick Look")
+        }
+        return ProcessInfo.processInfo.systemUptime < deadline ? windows : nil
+    }
     static func id(_ e: AXUIElement?) -> CGWindowID? {
         guard let e, let fn = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
         else { return nil }
@@ -123,7 +136,7 @@ enum Probe {
             FinderAX.id(panel) == t.panel, FinderAX.owner(panel) == t.pid,
             let fg = FinderAX.attribute(app, kAXFrontmostAttribute).0 as? Bool, fg
         else { return false }
-        return FinderAX.windows(app).contains { FinderAX.id($0) == t.browser }
+        return FinderAX.windowSnapshot(app)?[t.browser] != nil
             && (!verifySample || FinderAX.verifiedToolbar(panel, name: t.filename, app: t.viewer))
     }
     static func post(_ e: CGEvent, recipient: pid_t) {
@@ -174,12 +187,35 @@ enum Zone: String {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
     @MainActor static func wait(_ test: () -> Bool, seconds: Double = 3) -> Bool {
-        let until = Date().addingTimeInterval(seconds)
-        while Date() < until {
-            if test() { return true }
-            pause(0.015)
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        while ProcessInfo.processInfo.systemUptime < until {
+            let matched = test()
+            let remaining = until - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return false }
+            if matched { return true }
+            pause(min(0.015, remaining))
         }
-        return test()
+        return false
+    }
+
+    /// An incomplete AX read breaks the streak. Keep IDs from the enumeration itself so
+    /// a later attribute failure cannot make a still-existing window look closed.
+    @MainActor static func stableSnapshot(_ app: AXUIElement, matching: (FinderAX.Windows) -> Bool = { _ in true })
+        -> FinderAX.Windows? {
+        var previous: [CGWindowID: Bool]?
+        var result: FinderAX.Windows?
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        let confirmed = wait {
+            guard let windows = FinderAX.windowSnapshot(app, until: deadline), matching(windows) else {
+                previous = nil
+                return false
+            }
+            let identity = windows.mapValues(\.isQuickLook)
+            if previous == identity { result = windows }
+            previous = identity
+            return result != nil
+        }
+        return confirmed ? result : nil
     }
     static let out = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
         .deletingLastPathComponent().deletingLastPathComponent()
@@ -239,6 +275,9 @@ enum Zone: String {
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
             throw TrialError.failed("Missing AX/PostEvent preflight; no prompt requested")
         }
+        guard AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), WindowSystemQuery.messageLimit) == .success else {
+            throw TrialError.failed("Could not bound Finder Accessibility reads")
+        }
         guard
             let finder = NSRunningApplication.runningApplications(
                 withBundleIdentifier: "com.apple.finder"
@@ -247,21 +286,31 @@ enum Zone: String {
         else { throw TrialError.failed("Finder identity") }
         let pid = finder.processIdentifier
         let ax = AXUIElementCreateApplication(pid)
-        let previous = NSWorkspace.shared.frontmostApplication
+        guard let previous = NSWorkspace.shared.frontmostApplication, previous.processIdentifier > 0 else {
+            throw TrialError.failed("Could not identify the original foreground application")
+        }
         let folder = out.appendingPathComponent(sampleFolder)
-        guard let initial = FinderAX.windowSnapshot(ax) else {
+        guard let initial = stableSnapshot(ax) else {
             throw TrialError.failed("Could not establish the original Finder window identities")
         }
-        guard !initial.contains(where: FinderAX.quickLook),
-            !initial.contains(where: {
-                FinderAX.string($0, kAXTitleAttribute) == folder.lastPathComponent
+        guard !initial.values.contains(where: \.isQuickLook),
+            !initial.values.contains(where: {
+                FinderAX.string($0.element, kAXTitleAttribute) == folder.lastPathComponent
             })
         else {
             throw TrialError.failed("A preexisting Quick Look or sample-folder window is open")
         }
-        let original = Set(initial.compactMap(FinderAX.id))
+        let original = Set(initial.keys)
         var browserID: CGWindowID?
         var ourPanel: (id: CGWindowID, name: String, viewer: String)?
+        var observedPanels = Set<CGWindowID>()
+        var requestedBrowser = false
+        func sampleBrowsers(_ windows: FinderAX.Windows) -> FinderAX.Windows {
+            windows.filter { id, entry in
+                !original.contains(id) && !entry.isQuickLook &&
+                    FinderAX.string(entry.element, kAXTitleAttribute) == folder.lastPathComponent
+            }
+        }
         func dismiss(_ w: AXUIElement) throws {
             guard let button = FinderAX.element(w, kAXCloseButtonAttribute),
                 AXUIElementPerformAction(button, kAXPressAction as CFString) == .success
@@ -279,23 +328,16 @@ enum Zone: String {
             for (filename, zone) in cases {
                 let url = folder.appendingPathComponent(filename)
                 let viewer = filename.hasSuffix(".pdf") ? "Preview" : "TextEdit"
-                guard let windows = FinderAX.windowSnapshot(ax), !windows.contains(where: FinderAX.quickLook),
+                guard stableSnapshot(ax, matching: { !$0.values.contains(where: \.isQuickLook) }) != nil,
                     FileManager.default.fileExists(atPath: url.path)
                 else {
                     throw TrialError.failed("Another panel appeared or the controlled sample is absent")
                 }
+                requestedBrowser = true
                 NSWorkspace.shared.activateFileViewerSelecting([url])
-                guard
-                    wait({
-                        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
-                            && FinderAX.windows(ax).contains(where: {
-                                FinderAX.string($0, kAXTitleAttribute) == folder.lastPathComponent
-                            })
-                    }),
-                    let browser = FinderAX.windows(ax).first(where: {
-                        FinderAX.string($0, kAXTitleAttribute) == folder.lastPathComponent
-                    }),
-                    let b = FinderAX.id(browser), !original.contains(b), browserID == nil || browserID == b
+                guard let selected = stableSnapshot(ax, matching: {
+                    NSWorkspace.shared.frontmostApplication?.processIdentifier == pid && sampleBrowsers($0).count == 1
+                }), let b = sampleBrowsers(selected).keys.first, browserID == nil || browserID == b
                 else { throw TrialError.failed("No distinct controlled Finder window") }
                 browserID = b
                 guard let menubar = FinderAX.element(ax, kAXMenuBarAttribute),
@@ -316,12 +358,13 @@ enum Zone: String {
                     throw TrialError.failed("Finder Quick Look command unavailable")
                 }
                 guard AXUIElementPerformAction(quick, kAXPressAction as CFString) == .success,
-                    wait({ FinderAX.windows(ax).contains(where: FinderAX.quickLook) }),
-                    let panel = FinderAX.windows(ax).first(where: FinderAX.quickLook),
-                    let id = FinderAX.id(panel), id != b, !original.contains(id), FinderAX.owner(panel) == pid
+                    let opened = stableSnapshot(ax, matching: { $0.values.filter(\.isQuickLook).count == 1 }),
+                    let (id, entry) = opened.first(where: { $0.value.isQuickLook }), id != b, !original.contains(id)
                 else {
                     throw TrialError.failed("Finder sample panel was not established")
                 }
+                observedPanels.insert(id)
+                let panel = entry.element
                 guard wait({ FinderAX.verifiedToolbar(panel, name: filename, app: viewer) }) else {
                     throw TrialError.failed(
                         "Could not verify the sample filename and file type; preserved the unverified panel")
@@ -382,14 +425,12 @@ enum Zone: String {
                 guard wait({ done.withLock { $0 != nil } }, seconds: 2),
                     let (outcome, ms) = done.withLock({ $0 })
                 else { throw TrialError.failed("Production dispatch did not finish") }
-                let closed = wait({
-                    guard let windows = FinderAX.windowSnapshot(ax) else { return false }
-                    return !windows.contains { FinderAX.id($0) == id && FinderAX.quickLook($0) }
-                })
+                let afterDispatch = stableSnapshot(ax, matching: { $0[id] == nil })
+                let closed = afterDispatch != nil
                 let snapshot = Probe.state.withLock { $0 }
                 let preserved =
-                    FinderAX.windowSnapshot(ax).map {
-                        Set($0.compactMap(FinderAX.id)).isSuperset(of: original.union([b]))
+                    afterDispatch.map {
+                        Set($0.keys).isSuperset(of: original.union([b]))
                     } ?? false
                 let correct =
                     outcome == "sent" && closed && snapshot.posted == ["cmdDown", "wDown", "wUp", "cmdUp"]
@@ -420,57 +461,68 @@ enum Zone: String {
                 ourPanel = nil
             }
         } catch { pending = error }
-        if let own = ourPanel,
-            let panel = FinderAX.windows(ax).first(where: {
-                FinderAX.id($0) == own.id && FinderAX.quickLook($0)
-            }),
-            FinderAX.verifiedToolbar(panel, name: own.name, app: own.viewer)
-        {
-            try dismiss(panel)
-            guard wait({ !FinderAX.windows(ax).contains(where: FinderAX.quickLook) }) else {
-                throw TrialError.failed("Sample panel cleanup failed")
+        var cleanupErrors: [String] = []
+        func attempt(_ operation: () throws -> Void) {
+            do { try operation() } catch { cleanupErrors.append(String(describing: error)) }
+        }
+        if let own = ourPanel {
+            attempt {
+                guard let windows = stableSnapshot(ax) else { throw TrialError.failed("Panel cleanup inventory unavailable") }
+                guard let panel = windows[own.id] else { return }
+                guard !original.contains(own.id), panel.isQuickLook, FinderAX.finder(pid),
+                    FinderAX.verifiedToolbar(panel.element, name: own.name, app: own.viewer)
+                else { throw TrialError.failed("Preserved panel whose sample identity could not be confirmed") }
+                try dismiss(panel.element)
+                guard stableSnapshot(ax, matching: { $0[own.id] == nil }) != nil else {
+                    throw TrialError.failed("Could not confirm that the sample panel closed")
+                }
             }
         }
-        if let id = browserID, !original.contains(id),
-            !FinderAX.windows(ax).contains(where: FinderAX.quickLook),
-            let browser = FinderAX.windows(ax).first(where: {
-                FinderAX.id($0) == id && FinderAX.string($0, kAXTitleAttribute) == folder.lastPathComponent
-            })
-        {
-            try dismiss(browser)
-            guard wait({ !FinderAX.windows(ax).contains(where: { FinderAX.id($0) == id }) }) else {
-                throw TrialError.failed("Sample browser cleanup failed")
+        if let id = browserID {
+            attempt {
+                guard let windows = stableSnapshot(ax) else { throw TrialError.failed("Browser cleanup inventory unavailable") }
+                guard let browser = windows[id] else { return }
+                guard !original.contains(id), FinderAX.finder(pid),
+                    !windows.values.contains(where: \.isQuickLook), observedPanels.isDisjoint(with: windows.keys),
+                    FinderAX.string(browser.element, kAXTitleAttribute) == folder.lastPathComponent
+                else { throw TrialError.failed("Preserved sample browser because its identity or panel state could not be confirmed") }
+                try dismiss(browser.element)
+                guard stableSnapshot(ax, matching: { $0[id] == nil }) != nil else {
+                    throw TrialError.failed("Could not confirm that the sample browser closed")
+                }
             }
         }
-        if let previous, previous.processIdentifier != pid,
+        if previous.processIdentifier != pid,
             NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         {
             _ = previous.activate(options: [])
         }
-        guard let finalWindows = FinderAX.windowSnapshot(ax) else {
-            throw TrialError.failed("Final Finder window inventory unavailable")
+        let restored = wait({ NSWorkspace.shared.frontmostApplication?.processIdentifier == previous.processIdentifier }, seconds: 1)
+        if !restored { cleanupErrors.append("Original foreground application was not restored") }
+        var cleanup: [String: Any] = ["originalFinderWindowCount": original.count, "originalForegroundRestored": restored]
+        if let finalWindows = stableSnapshot(ax) {
+            let finalIDs = Set(finalWindows.keys)
+            let preserved = finalIDs.isSuperset(of: original)
+            // If setup failed before the sample browser was identified, a new window may still
+            // belong to this run. Do not close an unidentified window or claim it is gone.
+            let browserGone = browserID.map { !finalIDs.contains($0) } ?? (!requestedBrowser || finalIDs.isSubset(of: original))
+            let panelGone = observedPanels.isDisjoint(with: finalIDs) && !finalWindows.values.contains(where: \.isQuickLook)
+            cleanup["finalFinderWindowCount"] = finalIDs.count
+            cleanup["allOriginalFinderWindowsPreserved"] = preserved
+            cleanup["sampleBrowserGone"] = browserGone
+            cleanup["noQuickLookPanel"] = panelGone
+            if !preserved { cleanupErrors.append("An original Finder window disappeared") }
+            if !browserGone { cleanupErrors.append("Could not confirm the sample browser was gone") }
+            if !panelGone { cleanupErrors.append("A Quick Look panel or its window number remains") }
+        } else {
+            cleanupErrors.append("Final Finder window inventory unavailable")
         }
-        let finalIDs = Set(finalWindows.compactMap(FinderAX.id))
-        let preserved = finalIDs.isSuperset(of: original)
-        let originalForeground = previous?.processIdentifier ?? 0
-        let restored =
-            originalForeground > 0
-            && wait(
-                { NSWorkspace.shared.frontmostApplication?.processIdentifier == originalForeground },
-                seconds: 1)
-        let browserGone = browserID.map { !finalIDs.contains($0) } ?? true
-        let panelGone = !finalWindows.contains(where: FinderAX.quickLook)
-        try write(
-            [
-                "originalFinderWindowCount": original.count, "finalFinderWindowCount": finalIDs.count,
-                "allOriginalFinderWindowsPreserved": preserved, "sampleBrowserGone": browserGone,
-                "noQuickLookPanel": panelGone,
-                "originalForegroundRestored": restored,
-            ], "\(version)-cleanup.json")
-        guard preserved else { throw TrialError.failed("An original Finder window disappeared") }
-        if let pending { throw pending }
-        guard browserGone && panelGone && restored else {
-            throw TrialError.failed("The trial did not restore its original desktop state")
-        }
+        cleanup["finalInventoryAvailable"] = cleanup["finalFinderWindowCount"] != nil
+        if let pending { cleanup["trialError"] = String(describing: pending) }
+        cleanup["cleanupErrors"] = cleanupErrors
+        attempt { try write(cleanup, "\(version)-cleanup.json") }
+        var errors = cleanupErrors
+        if let pending { errors.insert(String(describing: pending), at: 0) }
+        if !errors.isEmpty { throw TrialError.failed(errors.joined(separator: "\n")) }
     }
 }

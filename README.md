@@ -6,11 +6,21 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Candidate build 32
+### Candidate build 33
+
+Version **1.1.16 (build 33)** resolves a focused control to its nearest window, sheet or drawer when the Accessibility provider omits its top-level element. It follows the parent chain within the gesture deadline. If a parent link is missing, an ordinary window can still identify itself by listing the last known element as its direct child. This prevents a sheet's text field from authorizing a shortcut to its mother window.
+
+For a numbered target with two explicit `noValue` responses, build 33 checks on-screen ownership both before and after the final Accessibility reads. A target that disappears during those reads cancels the shortcut before any modifier is pressed.
+
+On November 29, 2026, the signed candidate passed 336 Swift tests and 234 controlled trials against build 31 on macOS 27.3. The independent report checked 816 Receiver events after both helpers exited. Host received zero events. Both versions closed all five Finder sample previews while preserving the underlying window. The Finder check requires the original preview number to disappear in two consecutive complete window inventories. Local case results, timing and cleanup records are summarized in `build.noindex/validation/build-33/acceptance.md`. The sheet control with a missing top-level attribute was reproduced using an injected Accessibility hierarchy in the production resolver.
+
+### Previous candidate build 32
 
 Version **1.1.16 (build 32)** can send a focused shortcut to a numbered panel, modal window or attached sheet when both the system and the application report no focused Accessibility element. The app checks the captured window's owner, number and on-screen state, then rereads the application's focused window and active state. An already focused nonactivating panel can receive its shortcut while another app stays in the foreground.
 
-On macOS 27.3 the signed candidate passed 329 Swift tests and 234 controlled trials against build 31. Build 31 posted zero events for the double-`noValue` panel (⌘W and ⌘T), modal window and sheet. Build 32 delivered the complete chord to the intended window in all 12 attempts. The panel preserved the original foreground app at every receipt. Both versions closed the Finder Quick Look preview from all five PDF and text locations while preserving its underlying window. The three benchmark paths met the dispatch thresholds. On the ordinary double-`noValue` path, median dispatch rose from 3.02 to 4.02 ms and median first-key receipt from 5.48 to 9.58 ms. The local acceptance report records all scenarios, timings and verification inputs.
+On November 29, 2026, the build 32 verification run on macOS 27.3 passed 329 Swift tests. The controlled receiver completed 234 trials across builds 31 and 32. Build 31 posted zero events for the double-`noValue` panel (⌘W and ⌘T), modal window and sheet. Build 32 delivered the complete chord to the intended window in all 12 attempts. The panel preserved the original foreground app at every receipt. Both versions closed the Finder Quick Look preview from all five PDF and text locations while preserving its underlying window. Both fixtures supplied coordinates to the routing code after gesture recognition.
+
+The three benchmark paths met the dispatch thresholds. On the ordinary double-`noValue` path, median dispatch rose from 3.02 to 4.02 ms and median first-key receipt from 5.48 to 9.58 ms. The development checkout keeps the full acceptance report at `build.noindex/validation/build-32/acceptance.md`. Git excludes the generated `build.noindex/` and `rollbacks.noindex/` directories.
 
 ### Installed build 31
 
@@ -20,9 +30,9 @@ On macOS 27.3 the controlled receiver exposed its key window and returned `AXErr
 
 Finder Quick Look closed the sample preview from all five tested PDF and text locations on each version. The underlying Finder window stayed open each time. The test windows were removed and the original foreground application was restored. The verified build 31 was installed on November 25, 2026. Its files and modes matched the signed candidate, the rollback slot matched the prior build 30, and the personal configuration checksum was unchanged. Local records are in `build.noindex/validation/build-31/quick-look-v2/run/` and `build.noindex/validation/build-31/installation.json`.
 
-For a new acceptance run, use a fresh output directory. The [controlled receiver](Support/FocusAcceptance/README.md) checks event recipients and timing. The [Finder Quick Look trial](Support/QuickLookAcceptance/README.md) checks that ⌘W closes a sample preview and leaves the Finder window behind it open.
+For a new acceptance run, use a checkout containing the build 31 Git commit `81af6f9` and a fresh output directory. After moving the checkout to another Mac, run `make verify` there so the Finder trial can verify the signed executable at the absolute path recorded by the build. The [controlled receiver](Support/FocusAcceptance/README.md) checks event recipients and timing. The [Finder Quick Look trial](Support/QuickLookAcceptance/README.md) checks that ⌘W closes a sample preview and leaves the Finder window behind it open.
 
-For builds 30 and 31, completed controlled runs keep the original receipts and source snapshots. Their four signed test apps were archived under each build's `closeout/helpers/` after testing. The adjacent `index.json` records the original bundle paths and ZIP checksums.
+Completed controlled runs keep their original receipts and source snapshots. When a test run is retired, its four signed helper apps are archived under that build's `closeout/helpers/`. The adjacent `index.json` records their original paths and ZIP checksums.
 
 ### Previous build 30
 
@@ -40,7 +50,7 @@ Version **1.1.16 (build 29)** adds a restricted compatibility check for ordinary
 
 Build 29 preferred the system-focused surface for Spotlight, sheets and nonactivating panels and retained the original target checks, exclusions, modifier ownership and 500 ms / 35 ms deadlines. On November 24, 2026, the verified build was installed and launched from `~/Applications/BetterGestures.app`. Its bytes and modes matched the signed candidate. At installation the rollback slot held build 28, build 27 had a separate recovery ZIP, and the configuration checksum was unchanged. Validation and delivery records are under `build.noindex/validation/build-29/`.
 
-All 318 Swift tests pass. The controlled Receiver completed 188 declared trials, including reproduced system/app `noValue`, same-process sheet/panel rejection and cross-process event routing. Its candidate noValue dispatch median/P95 were 6.73/12.91 ms over 20 warm samples; ordinary-window and panel paths met the defined build-28 comparison threshold. These are fixture measurements, distinct from real-app timing and the user acceptance below. See `build.noindex/validation/build-29/implementation.md` for the evidence and the corrected initial sheet-fixture setup failure.
+All 318 Swift tests passed for build 29. The controlled Receiver completed 188 declared trials, including reproduced system/app `noValue`, same-process sheet/panel rejection and cross-process event routing. Its candidate noValue dispatch median/P95 were 6.73/12.91 ms over 20 warm samples; ordinary-window and panel paths met the defined build-28 comparison threshold. These are fixture measurements, distinct from real-app timing and the user acceptance below. See `build.noindex/validation/build-29/implementation.md` for the evidence and the corrected initial sheet-fixture setup failure.
 
 
 ### Previous build 28
@@ -84,7 +94,7 @@ For each window-focused shortcut, BetterGestures records the pointer position an
 
 If that window already has keyboard focus, BetterGestures sends the shortcut directly to its process. This also works with sheets and nonactivating panels. When the target is in the background, BetterGestures finds its Accessibility window, requests focus once and waits for the keyboard focus to reach it. If window numbers are unavailable, position and size can identify a unique window among the owner's windows, including offscreen siblings. The 500 ms deadline starts at recognition and includes queue time. A disappeared target or an unsuccessful focus change cancels delivery.
 
-If the system explicitly reports that its focus API is unsupported, BetterGestures uses the existing application-level window check. When both the system and the application explicitly return `AXError.noValue` for the focused element, BetterGestures reads the application's `AXFocusedWindow` and `AXFrontmost`. A numbered window or sheet must match the captured PID and window number and still be on screen. A sheet must match its own number. An explicitly minimized target cancels the action. A missing or unsupported minimized attribute can be covered by the WindowServer visibility check. BetterGestures rereads the focused window and active state before sending to that process.
+If the system explicitly reports that its focus API is unsupported, BetterGestures uses its application-level window check. When both the system and the application explicitly return `AXError.noValue` for the focused element, BetterGestures reads the application's `AXFocusedWindow` and `AXFrontmost`. A numbered window or sheet must match the captured PID and window number. A sheet must match its own number. An explicitly minimized target cancels the action. A missing or unsupported minimized attribute can be covered by the WindowServer visibility check. BetterGestures confirms the target is on screen, rereads the focused window and active state, and confirms the target is still on screen before sending.
 
 When the focused window has no readable window number, the double-`noValue` path still requires a unique geometry match, a standard nonmodal window and a valid nonminimized state. Invalid attribute values, conflicting focused elements and expired queries cannot authorize the shortcut. The receiving application decides how to handle each key combination.
 
@@ -101,7 +111,7 @@ The config's `excludedBundleIDs` list contains the individual Chrome web app exc
 Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+, Icon Composer asset compilation, and the string catalog compiler. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
 
 1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
-2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to copy the verified bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
+2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to install that signed bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
 3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The menu bar icon is visible by default.
 
 The personal branch descends from upstream v1.1 (`4889439`). Both editions use the same configuration path. Keep a copy of your personal config before switching editions. [Upstream releases](https://github.com/ozberkdicle/BetterGestures/releases)
@@ -152,7 +162,7 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 | `make rollback` | Restore the previous signed copy from the rollback slot beside the installed app |
 | `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
 | `make run` / `make settings` | Install and launch the app, optionally opening Settings |
-| `make debug` / `make logs` | Start the installed app with raw touch logging, or follow the running app's unified logs |
+| `make debug` / `make logs` | Build, install and launch with raw touch logging, or follow the running app's unified logs |
 | `make clean` | Clear SwiftPM build products from its recognized `.build/` cache. Preserve staged apps, releases, ZIP links, validation records, rollbacks and other files under `build/` and `build.noindex/`. |
 | `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
@@ -237,7 +247,7 @@ macOS ties the Accessibility permission to the code signature's *designated requ
 
 To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without a certificate use `SIGN_IDENTITY=- make install` (ad-hoc) and grant the permission again after each build.
 
-`make debug` starts the installed application through LaunchServices with raw touch logging enabled and streams its output to Terminal. Accessibility permission belongs to the signed application. Quit from the menu bar to end the debug session. To inspect a copy already running, enable raw touch logging in General and use `make logs`.
+`make debug` builds the current checkout, installs it, then launches that copy through LaunchServices with raw touch logging enabled and streams its output to Terminal. Accessibility permission belongs to the signed application. Quit from the menu bar to end the debug session. To inspect a copy already running, enable raw touch logging in General and use `make logs`.
 
 ## Project layout
 

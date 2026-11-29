@@ -181,7 +181,7 @@ private final class WindowLookup {
 
     func match(_ window: AXUIElement, to target: PendingWindowShortcut.Window, requiringNumber: Bool = false,
                geometryMatches: () -> Bool) -> WindowIdentityMatch? {
-        guard let owner = owner(of: window) else { return nil }
+        guard let owner = owner(of: window), owner == target.pid else { return nil }
         let number = windowNumber(of: window)
         guard isCurrent else { return nil }
         return WindowGeometry.match(target, ownerPID: owner, windowNumber: number, requiringNumber: requiringNumber,
@@ -265,7 +265,17 @@ private final class WindowLookup {
     }
 
     var surfaceResolver: WindowSurfaceResolver<AXUIElement> {
-        .init(role: readRole, elementAttribute: readElement, canContinue: { self.isCurrent })
+        .init(role: readRole, elementAttribute: readElement, hasDirectChild: { window, child in
+            switch self.readAttribute(window, kAXChildrenAttribute) {
+            case .value(let value):
+                guard CFGetTypeID(value) == CFArrayGetTypeID(), let children = value as? [AnyObject],
+                      children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else {
+                    return .unavailable(.invalidValue)
+                }
+                return .value(children.contains { CFEqual($0, child) })
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+        }, canContinue: { self.isCurrent })
     }
 
     func owner(of element: AXUIElement) -> pid_t? {
