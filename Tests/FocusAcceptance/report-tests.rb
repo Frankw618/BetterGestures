@@ -9,35 +9,45 @@ end
 
 def artifacts(directory, delta: 0.0, mode: 'full')
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => mode))
-  File.write(File.join(directory, 'inputs.json'), JSON.generate('baseline' => '3053c5e558426f3c77938ebdbce635ffb74ff8f9'))
+  File.write(File.join(directory, 'inputs.json'), JSON.generate('baseline' => '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'))
   ledger = []
   FocusAcceptanceReport::BLOCKS.each do |version, first, repeats, phase|
     next if mode == 'benchmark' && phase == 'matrix'
     scenarios = phase == 'matrix' ? FocusAcceptanceReport::MATRIX : FocusAcceptanceReport::BENCHMARK
     rows = repeats.times.flat_map do |iteration|
       scenarios.map do |scenario|
-        should_deliver = !%w[noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel].include?(scenario)
-        unlisted_baseline = scenario == 'noValue-unlisted' && version == 'baseline'
-        delivered = should_deliver && !unlisted_baseline
+        blocked = %w[noValue-blocked noValue-sheet-parent noValue-panel-sibling].include?(scenario)
+        new_case = %w[noValue-panel noValue-panel-t noValue-modal noValue-sheet].include?(scenario)
+        delivered = !blocked && (!new_case || version == 'candidate')
+        panel = %w[panel noValue-panel noValue-panel-t].include?(scenario)
+        sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
+        modal = scenario == 'noValue-modal'
+        key_window = blocked || scenario == 'noValue-sibling' ? 124 : 123
+        active_pid = panel ? 9 : 7
+        key_code = scenario == 'noValue-panel-t' ? 17 : 13
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
         { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
           'trial' => first + iteration * scenarios.length + scenarios.index(scenario), 'passed' => true, 'deniedPosts' => 0, 'rejectedTargets' => 0,
-          'posts' => delivered ? 4 : 0, 'windowListReads' => unlisted_baseline ? 1 : 0,
+          'posts' => delivered ? 4 : 0, 'windowListReads' => 0,
           'hostReceipts' => [], 'modifiersBalanced' => true,
           'expectedDelivery' => delivered, 'outcome' => delivered ? 'sent' : 'focusFailed', 'correctKeyPair' => delivered,
           'completeChord' => delivered, 'receipts' => delivered ? [12, 10, 11, 12].each_with_index.map { |type, index|
-            { 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : 13,
-              'sourcePID' => 99, 'receiverPID' => 7, 'window' => 123, 'keyWindow' => 123 }
+            { 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : key_code,
+              'sourcePID' => 99, 'receiverPID' => 7, 'window' => 123, 'keyWindow' => 123, 'foregroundPID' => active_pid }
           } : [],
           'elapsedMS' => elapsed, 'firstKeyReceiptMS' => elapsed + 0.1, 'targetWindow' => 123, 'targetPID' => 7, 'senderPID' => 99,
-          'receiverStateBefore' => { 'keyWindow' => 123 },
-          'axBefore' => { 'reproducedNoValue' => true, 'validFocusMetadata' => scenario != 'noValue-sheet-parent',
+          'receiverStateBefore' => { 'pid' => 7, 'keyWindow' => key_window, 'blocksTargetFocus' => blocked,
+            'panelIsKey' => panel, 'panelWindow' => panel ? key_window : 0, 'modalWindow' => modal ? key_window : 0 },
+          'receiverStateAfter' => { 'modalWindow' => modal ? key_window : 0 },
+          'hostStateBefore' => { 'pid' => 9, 'keyWindow' => 321, 'panelWindow' => 321, 'panelIsKey' => scenario == 'noValue-host-panel' },
+          'foregroundBefore' => active_pid, 'foregroundAfter' => active_pid,
+          'axBefore' => { 'reproducedNoValue' => true, 'validFocusMetadata' => !sheet,
             'validWindowIdentity' => true,
-            'systemElement' => { 'status' => -25212 }, 'appElement' => { 'status' => -25212 },
+            'systemElement' => { 'status' => -25212, 'hasValue' => false }, 'appElement' => { 'status' => -25212, 'hasValue' => false },
             'appWindow' => { 'status' => 0, 'hasValue' => true }, 'appWindowPID' => 7,
             'appWindows' => { 'status' => -25212, 'hasValue' => false },
-            'appWindowNumber' => 123, 'frontmostValue' => true, 'roleValue' => scenario == 'noValue-sheet-parent' ? 'AXSheet' : 'AXWindow',
-            'subroleValue' => 'AXStandardWindow', 'modalValue' => false, 'minimizedValue' => false } }
+            'appWindowNumber' => key_window, 'frontmostValue' => true, 'roleValue' => sheet ? 'AXSheet' : 'AXWindow',
+            'subroleValue' => panel ? 'AXSystemDialog' : 'AXStandardWindow', 'modalValue' => modal, 'minimizedValue' => false } }
       end
     end
     File.write(File.join(directory, "#{version}-#{phase}-#{first}-results.json"), JSON.generate('results' => rows))
@@ -47,11 +57,18 @@ def artifacts(directory, delta: 0.0, mode: 'full')
   File.write(File.join(directory, 'receipts.jsonl'), ledger.map { |event| JSON.generate(event) + "\n" }.join)
 end
 
-def change_row(directory, scenario: 'noValue')
-  path = File.join(directory, 'candidate-matrix-100-results.json')
+def change_row(directory, scenario: 'noValue', version: 'candidate')
+  path = File.join(directory, version == 'candidate' ? 'candidate-matrix-100-results.json' : 'baseline-matrix-1-results.json')
   data = JSON.parse(File.read(path))
   yield data.fetch('results').find { |row| row['scenario'] == scenario }
   File.write(path, JSON.generate(data))
+  # Keep the independent ledger in sync so a malformed receipt must fail its actual recipient/chord check.
+  File.open(File.join(directory, 'receipts.jsonl'), 'w') do |file|
+    FocusAcceptanceReport::BLOCKS.each do |variant, first, _, phase|
+      rows = JSON.parse(File.read(File.join(directory, "#{variant}-#{phase}-#{first}-results.json"))).fetch('results')
+      rows.each { |row| row.fetch('receipts').each { |event| file.puts(JSON.generate(event)) } }
+    end
+  end
 end
 
 def rejects
@@ -64,7 +81,7 @@ end
 Dir.mktmpdir('focus-report-tests-') do |directory|
   artifacts(directory)
   report = FocusAcceptanceReport.build(directory)
-  assert(report['trials'] == 216, 'Full matrix/benchmark trial count differs')
+  assert(report['trials'] == 234, 'Full matrix/benchmark trial count differs')
   assert(report['comparisons'].map { |row| row['scenario'] } == %w[ordinary panel noValue], 'Both builds need all three paired performance comparisons')
   assert(report['meetsThreshold'] && !report['needsRepeat'], 'Unchanged warm timings failed thresholds')
   report['paths'].each do |path|
@@ -91,6 +108,28 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
   ].each do |name, mutation|
     artifacts(directory)
     change_row(directory, &mutation)
+    assert(rejects { FocusAcceptanceReport.build(directory) }, name)
+  end
+  [
+    ['baseline', 'noValue-unlisted', 'both versions must bypass AXWindows', ->(row) { row['windowListReads'] = 1 }],
+    ['baseline', 'noValue-panel-t', 'the baseline must decline the new chord', ->(row) { row['expectedDelivery'] = true }],
+    ['candidate', 'noValue-sheet', 'a sheet must have its own surface identity', ->(row) { row['axBefore']['roleValue'] = 'AXWindow' }],
+    ['candidate', 'noValue-sheet', 'noValue must be reported by both APIs', ->(row) { row['axBefore']['appElement']['status'] = -25205 }],
+    ['candidate', 'noValue-sheet', 'an unrelated sheet cannot satisfy the same target', ->(row) { row['axBefore']['appWindowNumber'] += 1 }],
+    ['candidate', 'noValue-modal', 'a modal-looking window needs an active modal session', ->(row) { row['receiverStateBefore']['modalWindow'] = 0 }],
+    ['candidate', 'noValue-modal', 'the modal session window must report AXModal', ->(row) { row['axBefore']['modalValue'] = false }],
+    ['candidate', 'noValue-modal', 'the modal session must persist through shortcut delivery', ->(row) { row['receiverStateAfter']['modalWindow'] = 0 }],
+    ['baseline', 'noValue-modal', 'a baseline refusal must also preserve the modal session', ->(row) { row['receiverStateAfter']['modalWindow'] = 0 }],
+    ['candidate', 'noValue-panel', 'the key panel must retain Host foreground', ->(row) { row['foregroundAfter'] = row['targetPID'] }],
+    ['baseline', 'panel', 'existing focused panel must preserve Host foreground too', ->(row) { row['receipts'][1]['foregroundPID'] = row['targetPID'] }],
+    ['candidate', 'noValue-panel-t', 'Command-W cannot pass as Command-T', ->(row) { row['receipts'][1]['keyCode'] = 13 }],
+    ['candidate', 'noValue-panel-t', 'a transient foreground change must be detected', ->(row) { row['receipts'][3]['foregroundPID'] = row['targetPID'] }],
+    ['candidate', 'noValue-panel-sibling', 'sibling refusal cannot use an already-key target', ->(row) {
+      row['receiverStateBefore']['keyWindow'] = row['axBefore']['appWindowNumber'] = row['targetWindow']
+    }]
+  ].each do |version, scenario, name, mutation|
+    artifacts(directory)
+    change_row(directory, scenario: scenario, version: version, &mutation)
     assert(rejects { FocusAcceptanceReport.build(directory) }, name)
   end
 
@@ -126,7 +165,7 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
   data = JSON.parse(File.read(path))
   data['results'].find { |row| row['scenario'] == 'noValue' }['outcome'] = 'permissionDenied'
   File.write(path, JSON.generate(data))
-  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Build 30 must deliver ordinary noValue, like the candidate')
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Build 31 must deliver ordinary noValue, like the candidate')
   artifacts(directory)
   change_row(directory, scenario: 'noValue-blocked') { |row| row['outcome'] = 'permissionDenied' }
   assert(rejects { FocusAcceptanceReport.build(directory) }, 'Permission denial cannot masquerade as a rejected wrong target')

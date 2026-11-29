@@ -10,6 +10,7 @@ static NSDictionary *request;
 static BOOL isHost;
 static NSWindow *normalWindow, *siblingWindow, *sheetWindow;
 static NSPanel *panel;
+static NSModalSession modalSession;
 static NSRunningApplication *previous;
 static BOOL terminating;
 
@@ -19,7 +20,7 @@ static BOOL blocksTargetFocus(void) {
     return scenario && [@[@"noValue-blocked", @"noValue-sheet-parent", @"noValue-panel-sibling"] containsObject:scenario];
 }
 static BOOL panelScenario(NSString *scenario) {
-    return [scenario isEqualToString:@"panel"] || [scenario isEqualToString:@"noValue-panel"];
+    return [@[@"panel", @"noValue-panel", @"noValue-panel-t"] containsObject:scenario];
 }
 static BOOL siblingScenario(NSString *scenario) {
     return [scenario isEqualToString:@"sibling"] || [scenario isEqualToString:@"noValue-sibling"] ||
@@ -86,7 +87,14 @@ static NSWindow *newWindow(NSRect rect, NSString *title) {
     window.animationBehavior = NSWindowAnimationBehaviorNone;
     return window;
 }
+static void endModalSession(void) {
+    if (modalSession) {
+        [NSApp endModalSession:modalSession];
+        modalSession = NULL;
+    }
+}
 static void clearWindows(void) {
+    endModalSession();
     if (normalWindow.attachedSheet) [normalWindow endSheet:normalWindow.attachedSheet];
     for (NSWindow *window in @[normalWindow, siblingWindow, sheetWindow, panel]) [window orderOut:nil];
 }
@@ -110,6 +118,7 @@ static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointVie
     NSPoint screenPoint = NSMakePoint(NSMidX(screen), NSMidY(screen));
     NSInteger hitWindow = [NSWindow windowNumberAtPoint:screenPoint belowWindowWithWindowNumber:0];
     BOOL settled = NSApp.keyWindow == expected &&
+        (![scenario isEqualToString:@"noValue-modal"] || NSApp.modalWindow == target) &&
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == desiredForeground &&
         hitWindow == target.windowNumber;
     if (!settled && deadline.timeIntervalSinceNow > 0) {
@@ -131,6 +140,7 @@ static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointVie
     writeJSON(@"ready.json", @{@"trial": value[@"trial"], @"scenario": scenario,
         @"pid": @(getpid()), @"window": @(target.windowNumber), @"setupReady": @(settled),
         @"keyWindow": @(NSApp.keyWindow.windowNumber), @"expectedKeyWindow": @(expected.windowNumber),
+        @"modalWindow": @(NSApp.modalWindow.windowNumber),
         @"expectedIsKeyWindow": @(expected.isKeyWindow),
         @"hitWindow": @(hitWindow),
         @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
@@ -154,7 +164,7 @@ static void setup(NSDictionary *value) {
         [panel makeFirstResponder:pointView];
     } else {
         [normalWindow makeKeyAndOrderFront:nil];
-        if ([scenario isEqualToString:@"sheet"] || [scenario isEqualToString:@"noValue-sheet-parent"]) {
+        if ([@[@"sheet", @"noValue-sheet-parent", @"noValue-sheet"] containsObject:scenario]) {
             sheetWindow.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 120)];
             pointView = field(sheetWindow);
             [NSAnimationContext beginGrouping];
@@ -169,6 +179,12 @@ static void setup(NSDictionary *value) {
                 pointView = [[NSView alloc] initWithFrame:NSMakeRect(10, 2, 20, 12)];
                 [normalWindow.contentView addSubview:pointView];
             }
+        } else if ([scenario isEqualToString:@"noValue-modal"]) {
+            target = siblingWindow;
+            pointView = target.contentView.subviews.firstObject;
+            [target makeKeyAndOrderFront:nil];
+            [target makeFirstResponder:pointView];
+            modalSession = [NSApp beginModalSessionForWindow:target];
         } else if ([scenario isEqualToString:@"noValue-panel-sibling"]) {
             pointView = field(normalWindow);
             [panel setFrameOrigin:NSMakePoint(normalWindow.frame.origin.x, normalWindow.frame.origin.y + 220)];
@@ -251,6 +267,7 @@ int main(int argc, char **argv) {
             if ([[NSFileManager defaultManager] fileExistsAtPath:path(@"done")] || limit.timeIntervalSinceNow <= 0) {
                 if (terminating) return;
                 terminating = YES;
+                endModalSession();
                 if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid() && previous && !previous.terminated) {
                     [app yieldActivationToApplication:previous];
                     BOOL allowed = [previous activateFromApplication:NSRunningApplication.currentApplication options:0];
@@ -264,8 +281,13 @@ int main(int argc, char **argv) {
                 }
                 return;
             }
+            // Service AppKit's actual modal session without blocking trial requests or cleanup.
+            if (modalSession && [app runModalSession:modalSession] != NSModalResponseContinue) {
+                endModalSession();
+            }
             NSDictionary *activation = readJSON(@"activation.json");
             NSInteger activationTrial = [activation[@"trial"] integerValue];
+            if (modalSession && activation && activationTrial != [request[@"trial"] integerValue]) endModalSession();
             pid_t desiredPID = [activation[@"pid"] intValue];
             NSRunningApplication *desired = fixtureApplication(desiredPID);
             if (activation && desired && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == getpid() && desiredPID != getpid() && activationTrial != lastYield) {
@@ -316,6 +338,7 @@ int main(int argc, char **argv) {
                 lastAudit = auditSerial;
                 writeJSON(isHost ? @"host-state.json" : @"receiver-state.json", @{@"serial": @(auditSerial),
                     @"pid": @(getpid()), @"keyWindow": @(NSApp.keyWindow.windowNumber),
+                    @"modalWindow": @(NSApp.modalWindow.windowNumber),
                     @"normalWindow": @(normalWindow.windowNumber), @"panelWindow": @(panel.windowNumber),
                     @"panelIsKey": @(panel.isKeyWindow), @"blocksTargetFocus": @(blocksTargetFocus()),
                     @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)});

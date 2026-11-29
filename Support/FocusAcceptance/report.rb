@@ -3,7 +3,8 @@
 require 'json'
 
 module FocusAcceptanceReport
-  MATRIX = %w[ordinary sibling empty custom sheet panel noValue noValue-sibling noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel noValue-host-panel noValue-unlisted].freeze
+  MATRIX = %w[ordinary sibling empty custom sheet panel noValue noValue-sibling noValue-blocked noValue-sheet-parent
+              noValue-panel-sibling noValue-panel noValue-host-panel noValue-unlisted noValue-panel-t noValue-modal noValue-sheet].freeze
   BENCHMARK = %w[ordinary panel noValue].freeze
   BLOCKS = [['baseline', 1, 3, 'matrix'], ['candidate', 100, 3, 'matrix'],
             ['baseline', 1000, 11, 'benchmark'], ['candidate', 2000, 11, 'benchmark'],
@@ -19,9 +20,70 @@ module FocusAcceptanceReport
       'minMS' => ordered.first, 'maxMS' => ordered.last }
   end
 
+  def self.expected_delivery(row)
+    scenario = row.fetch('scenario')
+    return true unless scenario.start_with?('noValue')
+
+    ax = row.fetch('axBefore')
+    receiver = row.fetch('receiverStateBefore')
+    trial = row.fetch('trial')
+    window = row.fetch('targetWindow')
+    pid = row.fetch('targetPID')
+    no_values = %w[systemElement appElement].all? do |field|
+      read = ax.fetch(field)
+      read['status'] == -25212 && read['hasValue'] == false
+    end
+    raise "noValue precondition not established: #{trial}" unless no_values && ax['reproducedNoValue'] == true
+    sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
+    metadata = sheet ? ax['roleValue'] == 'AXSheet' : ax['validFocusMetadata'] == true
+    identity = ax.fetch('appWindow')
+    raise "Missing focused-window identity: #{trial}" unless ax['validWindowIdentity'] == true && metadata &&
+      identity['status'] == 0 && identity['hasValue'] == true && receiver['pid'] == pid && pid.positive? &&
+      ax['appWindowPID'] == pid && ax.fetch('appWindowNumber').positive? && window.positive?
+
+    key = receiver.fetch('keyWindow')
+    exact = key == window && ax['appWindowNumber'] == window && ax['frontmostValue'] == true
+    ordinary = exact && ax['roleValue'] == 'AXWindow' && ax['subroleValue'] == 'AXStandardWindow' &&
+      ax['modalValue'] == false && ax['minimizedValue'] == false
+    if scenario == 'noValue-host-panel'
+      host = row.fetch('hostStateBefore')
+      raise "Competing Host panel not established: #{trial}" unless host['panelIsKey'] == true &&
+        host.fetch('keyWindow').positive? && host['keyWindow'] == host['panelWindow'] && row['foregroundBefore'] == pid
+      return ordinary
+    end
+    raise "AX focused window differs from receiver key window: #{trial}" unless ax['appWindowNumber'] == key
+
+    case scenario
+    when 'noValue-unlisted'
+      list = ax.fetch('appWindows')
+      raise "Missing AXWindows regression premise: #{trial}" unless ordinary && [-25212, -25205, -25208].include?(list['status']) && list['hasValue'] == false
+      raise "Unexpected AXWindows lookup: #{trial}" unless row['windowListReads'] == 0
+    when 'noValue-blocked', 'noValue-sheet-parent', 'noValue-panel-sibling'
+      raise "Wrong-window refusal setup missing: #{trial}" unless key != window && receiver['blocksTargetFocus'] == true
+      return false
+    when 'noValue-sibling'
+      raise "Sibling was not initially key: #{trial}" if key == window
+    when 'noValue-panel', 'noValue-panel-t', 'noValue-modal', 'noValue-sheet'
+      raise "Expected exact focused target: #{trial}" unless exact
+      case scenario
+      when 'noValue-panel', 'noValue-panel-t'
+        raise "Expected nonactivating system-dialog panel: #{trial}" unless ax['roleValue'] == 'AXWindow' &&
+          ax['subroleValue'] == 'AXSystemDialog' && receiver['panelIsKey'] == true && receiver['panelWindow'] == window
+      when 'noValue-modal'
+        raise "AppKit modal session and AX modal target disagree: #{trial}" unless receiver['modalWindow'] == window &&
+          ax['roleValue'] == 'AXWindow' && ax['modalValue'] == true
+        raise "Modal session ended during trial: #{trial}" unless row.fetch('receiverStateAfter')['modalWindow'] == window
+      end
+      return row.fetch('version') == 'candidate'
+    else
+      raise "Ordinary key window was not established: #{trial}" unless ordinary
+    end
+    true
+  end
+
   def self.build(directory)
     baseline_revision = JSON.parse(File.read(File.join(directory, 'inputs.json'))).fetch('baseline')
-    raise 'Expected the verified build 30 baseline' unless baseline_revision == '3053c5e558426f3c77938ebdbce635ffb74ff8f9'
+    raise 'Expected the verified build 31 baseline' unless baseline_revision == '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
     raise 'Unknown run mode' unless %w[full benchmark].include?(mode)
     blocks = mode == 'full' ? BLOCKS : BLOCKS.drop(2)
@@ -37,45 +99,29 @@ module FocusAcceptanceReport
           row['firstTrial'] == first && row['trial'] == first + index
         raise "Failed trial: #{row['trial']}" unless row['passed'] == true && row['rejectedTargets'] == 0 && row['deniedPosts'] == 0 &&
           row.fetch('hostReceipts').empty? && row['modifiersBalanced'] == true
-        if row.fetch('scenario').start_with?('noValue')
-          ax = row.fetch('axBefore')
-          valid_metadata = if row['scenario'] == 'noValue-sheet-parent'
-            ax['validWindowIdentity'] == true && ax['roleValue'] == 'AXSheet'
-          else
-            ax['validFocusMetadata'] == true
-          end
-          raise "noValue precondition not established: #{row['trial']}" unless ax['reproducedNoValue'] == true &&
-            ax.fetch('systemElement')['status'] == -25212 && ax.fetch('appElement')['status'] == -25212 && valid_metadata
-        end
-        should_deliver = !%w[noValue-blocked noValue-sheet-parent noValue-panel-sibling noValue-panel].include?(row.fetch('scenario'))
-        if %w[noValue-host-panel noValue-unlisted].include?(row['scenario'])
-          ax = row.fetch('axBefore')
-          exact_key_window = ax['appWindowNumber'] == row['targetWindow'] &&
-            row.fetch('receiverStateBefore')['keyWindow'] == row['targetWindow'] && ax['frontmostValue'] == true &&
-            ax['roleValue'] == 'AXWindow' && ax['subroleValue'] == 'AXStandardWindow' &&
-            ax['modalValue'] == false && ax['minimizedValue'] == false && ax['validFocusMetadata'] == true
-          if row['scenario'] == 'noValue-unlisted'
-            list = ax.fetch('appWindows')
-            raise "Missing AXWindows regression premise: #{row['trial']}" unless exact_key_window &&
-              ax.fetch('appWindow')['status'] == 0 && ax.fetch('appWindow')['hasValue'] == true &&
-              ax['appWindowPID'] == row['targetPID'] && [-25212, -25205, -25208].include?(list['status']) && list['hasValue'] == false
-            should_deliver = version == 'candidate'
-            correct_lookup = should_deliver ? row['windowListReads'] == 0 : row.fetch('windowListReads').positive? && row['outcome'] == 'focusFailed'
-            raise "Unexpected AXWindows lookup or baseline failure: #{row['trial']}" unless correct_lookup
-          else
-            should_deliver = exact_key_window
+        scenario = row.fetch('scenario')
+        should_deliver = expected_delivery(row)
+        events = row.fetch('receipts')
+        raise "Event-post count differs from receipts: #{row['trial']}" unless row['posts'] == events.length
+        if %w[panel noValue-panel noValue-panel-t].include?(scenario)
+          host_pid = row.fetch('hostStateBefore').fetch('pid')
+          raise "Nonactivating panel lacks a foreground Host: #{row['trial']}" unless host_pid.positive? &&
+            row['targetPID'] != host_pid && row['foregroundBefore'] == host_pid
+          if should_deliver
+            raise "Nonactivating panel changed foreground: #{row['trial']}" unless row['foregroundAfter'] == host_pid &&
+              events.all? { |event| event['foregroundPID'] == host_pid }
           end
         end
         raise "Wrong independent case classification: #{row['trial']}" unless row['expectedDelivery'] == should_deliver
         if should_deliver
           raise "Missing intended key pair: #{row['trial']}" unless row['outcome'] == 'sent' && row['correctKeyPair'] && row['completeChord']
-          events = row.fetch('receipts')
           raise "Wrong shortcut sequence: #{row['trial']}" unless events.map { |event| event['type'] } == [12, 10, 11, 12]
           expected_flags = [0x100000, 0x100000, 0x100000, 0]
+          key_code = scenario == 'noValue-panel-t' ? 17 : 13
           events.each_with_index do |event, index|
             raise "Wrong event owner or modifier flags: #{row['trial']}" unless event['receiverPID'] == row['targetPID'] &&
               event['sourcePID'] == row['senderPID'] && event['flags'].is_a?(Integer) &&
-              event['flags'] & 0xffff0000 == expected_flags[index] && event['keyCode'] == ([0, 3].include?(index) ? 55 : 13)
+              event['flags'] & 0xffff0000 == expected_flags[index] && event['keyCode'] == ([0, 3].include?(index) ? 55 : key_code)
             if [1, 2].include?(index)
               raise "Wrong key recipient: #{row['trial']}" unless event['window'] == row['targetWindow'] && event['keyWindow'] == row['targetWindow']
             end

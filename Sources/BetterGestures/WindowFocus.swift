@@ -109,12 +109,16 @@ struct WindowSurfaceResolver<Element> {
 }
 
 enum WindowFocusResult: Equatable {
-    case matched, different
+    case matched, different, targetUnavailable
     case unavailable(WindowReadFailure)
 }
 
-/// The application's key window can identify the frozen target even when the server does
-/// not enumerate its windows. Explicit noValue requires the additional ordinary-window proof.
+enum WindowIdentityMatch {
+    case numbered, uniqueGeometry
+}
+
+/// A window number can prove the identity of a panel or a sheet even if the application
+/// does not enumerate it. Geometry alone retains the ordinary-window compatibility checks.
 struct WindowApplicationFocus<Element> {
     let frontmost: () -> WindowRead<Bool>
     let focusedElement: () -> WindowRead<Element>
@@ -124,7 +128,8 @@ struct WindowApplicationFocus<Element> {
     let modal: (Element) -> WindowRead<Bool>
     let minimized: (Element) -> WindowRead<Bool>
 
-    func evaluate(absence: WindowReadFailure, matchesTarget: (Element) -> Bool,
+    func evaluate(absence: WindowReadFailure, targetMatch: (Element, _ requiringNumber: Bool) -> WindowIdentityMatch?,
+                  isOnScreen: () -> Bool,
                   sameElement: (Element, Element) -> Bool, canContinue: () -> Bool) -> WindowFocusResult {
         func checked<Value>(_ operation: () -> WindowRead<Value>) -> WindowRead<Value> {
             guard canContinue() else { return .unavailable(.timedOut) }
@@ -133,7 +138,10 @@ struct WindowApplicationFocus<Element> {
         }
         func require<Value>(_ operation: () -> WindowRead<Value>, matches: (Value) -> Bool) -> WindowFocusResult? {
             switch checked(operation) {
-            case .value(let value): return matches(value) ? nil : .different
+            case .value(let value):
+                let matched = matches(value)
+                guard canContinue() else { return .unavailable(.timedOut) }
+                return matched ? nil : .different
             case .unavailable(let reason): return .unavailable(reason)
             }
         }
@@ -152,15 +160,31 @@ struct WindowApplicationFocus<Element> {
         case .value(let window): keyWindow = window
         case .unavailable(let reason): return .unavailable(reason)
         }
-        let matches = matchesTarget(keyWindow)
+        let identity = targetMatch(keyWindow, false)
         guard canContinue() else { return .unavailable(.timedOut) }
-        guard matches else { return .different }
-        if let failure = require({ role(keyWindow) }, matches: { $0 == kAXWindowRole }) { return failure }
+        guard let identity else { return .different }
+        let numberedNoValue = absence == .noValue && identity == .numbered
+        if let failure = require({ role(keyWindow) }, matches: {
+            $0 == kAXWindowRole || (numberedNoValue && $0 == kAXSheetRole)
+        }) { return failure }
         if absence == .unsupported { return .matched }
-        if let failure = require({ subrole(keyWindow) }, matches: { $0 == kAXStandardWindowSubrole }) { return failure }
-        if let failure = require({ modal(keyWindow) }, matches: { !$0 }) { return failure }
-        if let failure = require({ minimized(keyWindow) }, matches: { !$0 }) { return failure }
-        if let failure = require(focusedWindow, matches: { sameElement($0, keyWindow) }) { return failure }
+        if numberedNoValue {
+            switch checked({ minimized(keyWindow) }) {
+            case .value(true): return .targetUnavailable
+            case .value(false), .unavailable(.unsupported), .unavailable(.noValue): break
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+            let visible = isOnScreen()
+            guard canContinue() else { return .unavailable(.timedOut) }
+            guard visible else { return .targetUnavailable }
+        } else {
+            if let failure = require({ subrole(keyWindow) }, matches: { $0 == kAXStandardWindowSubrole }) { return failure }
+            if let failure = require({ modal(keyWindow) }, matches: { !$0 }) { return failure }
+            if let failure = require({ minimized(keyWindow) }, matches: { !$0 }) { return failure }
+        }
+        if let failure = require(focusedWindow, matches: {
+            sameElement($0, keyWindow) && (!numberedNoValue || targetMatch($0, true) == .numbered)
+        }) { return failure }
         if let failure = require(frontmost, matches: { $0 }) { return failure }
         return canContinue() ? .matched : .unavailable(.timedOut)
     }
@@ -191,13 +215,20 @@ enum WindowFocus {
     /// only an attempt; its success never replaces a fresh proof of the exact target surface.
     static func ensure(isCurrent: () -> Bool, readFocus: () -> WindowFocusResult,
                        activate: () -> Bool, wait: () -> Void) -> Bool {
-        guard isCurrent() else { return false }
-        if readFocus() == .matched { return isCurrent() }
-        guard isCurrent(), activate() else { return false }
+        var attemptedActivation = false
         while isCurrent() {
-            if readFocus() == .matched { return isCurrent() }
+            switch readFocus() {
+            case .matched: return isCurrent()
+            case .targetUnavailable: return false
+            case .different, .unavailable: break
+            }
             guard isCurrent() else { return false }
-            wait()
+            if attemptedActivation {
+                wait()
+            } else {
+                guard activate() else { return false }
+                attemptedActivation = true
+            }
         }
         return false
     }

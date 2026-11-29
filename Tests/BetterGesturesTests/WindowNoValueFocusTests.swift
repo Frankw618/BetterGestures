@@ -1,4 +1,5 @@
 import ApplicationServices
+import GestureCore
 import Testing
 @testable import BetterGestures
 
@@ -11,6 +12,8 @@ struct WindowNoValueFocusTests {
         var subrole: WindowRead<String> = .value(kAXStandardWindowSubrole)
         var modal: WindowRead<Bool> = .value(false)
         var minimized: WindowRead<Bool> = .value(false)
+        var identity = WindowIdentityMatch.uniqueGeometry
+        var onScreen = true
         var current = true
         var reads: [String] = []
         var failedRead: Int?
@@ -39,10 +42,15 @@ struct WindowNoValueFocusTests {
         }
 
         func evaluate(system: WindowRead<Int> = .unavailable(.noValue),
-                      matches: (Int) -> Bool = { $0 == 1 }) -> WindowFocusResult {
-            WindowFocus.evaluate(matches: { matches($0.element) }, systemFocus: { system }, resolver: resolver,
+                      match: ((Int, Bool) -> WindowIdentityMatch?)? = nil) -> WindowFocusResult {
+            let targetMatch = match ?? { element, _ in element == 1 ? self.identity : nil }
+            return WindowFocus.evaluate(matches: { targetMatch($0.element, false) != nil }, systemFocus: { system }, resolver: resolver,
                 applicationFocus: { absence in
-                    reader.evaluate(absence: absence, matchesTarget: matches, sameElement: ==, canContinue: { current })
+                    reader.evaluate(absence: absence, targetMatch: targetMatch, isOnScreen: {
+                        reads.append("onScreen")
+                        if reads.count == expiresAfterRead { current = false }
+                        return onScreen
+                    }, sameElement: ==, canContinue: { current })
                 })
         }
     }
@@ -52,8 +60,9 @@ struct WindowNoValueFocusTests {
         let evidence = Evidence()
         let target = PendingWindowShortcut.Window(id: 501, pid: 41)
         var enumerations = 0
-        let result = evidence.evaluate(system: .unavailable(absence), matches: { element in
-            WindowGeometry.identifies(target, ownerPID: target.pid, windowNumber: element == 1 ? target.id : 502) {
+        let result = evidence.evaluate(system: .unavailable(absence), match: { element, requiringNumber in
+            WindowGeometry.match(target, ownerPID: target.pid, windowNumber: element == 1 ? target.id : 502,
+                                 requiringNumber: requiringNumber) {
                 enumerations += 1
                 return false // This AX server does not implement AXWindows.
             }
@@ -67,8 +76,8 @@ struct WindowNoValueFocusTests {
         let evidence = Evidence()
         let target = PendingWindowShortcut.Window(id: 501, pid: 41)
         var geometryReads = 0
-        let result = evidence.evaluate(system: .unavailable(absence), matches: { _ in
-            WindowGeometry.identifies(target, ownerPID: target.pid, windowNumber: nil) {
+        let result = evidence.evaluate(system: .unavailable(absence), match: { _, requiringNumber in
+            WindowGeometry.match(target, ownerPID: target.pid, windowNumber: nil, requiringNumber: requiringNumber) {
                 geometryReads += 1
                 return unique
             }
@@ -81,8 +90,9 @@ struct WindowNoValueFocusTests {
     func aMissingWindowListCannotRouteToASiblingOrAnotherOwner(absence: WindowReadFailure, otherOwner: Bool) {
         let target = PendingWindowShortcut.Window(id: 501, pid: 41)
         let evidence = Evidence()
-        let result = evidence.evaluate(system: .unavailable(absence), matches: { _ in
-            WindowGeometry.identifies(target, ownerPID: otherOwner ? 42 : 41, windowNumber: otherOwner ? 501 : 502) {
+        let result = evidence.evaluate(system: .unavailable(absence), match: { _, requiringNumber in
+            WindowGeometry.match(target, ownerPID: otherOwner ? 42 : 41, windowNumber: otherOwner ? 501 : 502,
+                                 requiringNumber: requiringNumber) {
                 Issue.record("A reported conflicting identity cannot use geometry")
                 return true
             }
@@ -106,7 +116,7 @@ struct WindowNoValueFocusTests {
         #expect(completed && activations == 1)
     }
 
-    @Test func compatibilityEvidenceHasABoundedReadBudget() {
+    @Test func geometryCompatibilityEvidenceHasABoundedReadBudget() {
         let evidence = Evidence()
         #expect(evidence.evaluate() == .matched)
         #expect(evidence.reads == ["frontmost", "focusedElement", "focusedWindow", "role", "subrole", "modal",
@@ -138,7 +148,7 @@ struct WindowNoValueFocusTests {
     }
 
     @Test(arguments: [kAXDialogSubrole, kAXSystemDialogSubrole, "AXUnknown"])
-    func onlyStandardWindowsUseAbsentFocusCompatibility(subrole: String) {
+    func unnumberedWindowsRequireAStandardSubrole(subrole: String) {
         let evidence = Evidence()
         evidence.subrole = .value(subrole)
         #expect(evidence.evaluate() == .different)
@@ -146,7 +156,7 @@ struct WindowNoValueFocusTests {
     }
 
     @Test(arguments: [false, true])
-    func modalOrMinimizedWindowsCannotUseAbsentFocusCompatibility(minimized: Bool) {
+    func modalOrMinimizedWindowsCannotUseGeometryCompatibility(minimized: Bool) {
         let evidence = Evidence()
         if minimized { evidence.minimized = .value(true) } else { evidence.modal = .value(true) }
         #expect(evidence.evaluate() == .different)
@@ -184,11 +194,154 @@ struct WindowNoValueFocusTests {
     }
 
     @Test(arguments: [kAXSheetRole, kAXDrawerRole], [WindowReadFailure.unsupported, .noValue])
-    func missingSystemFocusCannotAuthorizeSheetsOrDrawers(role: String, absence: WindowReadFailure) {
+    func geometryFallbackCannotAuthorizeSheetsOrDrawers(role: String, absence: WindowReadFailure) {
         let evidence = Evidence()
         evidence.keyRole = .value(role)
         #expect(evidence.evaluate(system: .unavailable(absence)) == .different)
         #expect(evidence.reads.last == "role")
+    }
+
+    @Test(arguments: [kAXWindowRole, kAXSheetRole])
+    func aNumberedVisibleSurfaceDoesNotRequireSubroleOrModalMetadata(role: String) {
+        let evidence = Evidence()
+        evidence.identity = .numbered
+        evidence.keyRole = .value(role)
+        evidence.modal = .value(true)
+        evidence.subrole = .unavailable(.unsupported)
+        #expect(evidence.evaluate() == .matched)
+        #expect(evidence.reads == ["frontmost", "focusedElement", "focusedWindow", "role", "minimized",
+                                  "onScreen", "focusedWindow", "frontmost"])
+    }
+
+    @Test(arguments: [WindowReadFailure.unsupported, .noValue], [false, true])
+    func missingMinimizedMetadataRequiresPositiveVisibility(reason: WindowReadFailure, visible: Bool) {
+        let evidence = Evidence()
+        evidence.identity = .numbered
+        evidence.minimized = .unavailable(reason)
+        evidence.onScreen = visible
+        #expect(evidence.evaluate() == (visible ? .matched : .targetUnavailable))
+        #expect(evidence.reads.contains("onScreen"))
+    }
+
+    @Test(arguments: [WindowReadFailure.invalidValue, .timedOut, .axError(AXError.cannotComplete.rawValue)])
+    func failedMinimizedReadsCannotUseVisibility(reason: WindowReadFailure) {
+        let evidence = Evidence()
+        evidence.identity = .numbered
+        evidence.minimized = .unavailable(reason)
+        #expect(evidence.evaluate() == .unavailable(reason))
+        #expect(evidence.reads.last == "minimized")
+    }
+
+    @Test(arguments: [WindowReadFailure.unsupported, .noValue], [kAXWindowRole, kAXSheetRole, kAXDrawerRole, kAXTextFieldRole])
+    func onlyNumberedNoValueCanAddSheetFocus(absence: WindowReadFailure, role: String) {
+        let evidence = Evidence()
+        evidence.identity = .numbered
+        evidence.keyRole = .value(role)
+        let accepted = role == kAXWindowRole || (absence == .noValue && role == kAXSheetRole)
+        #expect(evidence.evaluate(system: .unavailable(absence)) == (accepted ? .matched : .different))
+    }
+
+    @Test(arguments: [nil, CGWindowID(502)])
+    func aLostOrChangedNumberOnTheSecondReadDoesNotEnumerateWindows(second: CGWindowID?) {
+        let evidence = Evidence()
+        let target = PendingWindowShortcut.Window(id: 501, pid: 41)
+        var observations = 0
+        var geometryReads = 0
+        let result = evidence.evaluate(match: { _, requiringNumber in
+            observations += 1
+            return WindowGeometry.match(target, ownerPID: target.pid, windowNumber: observations == 1 ? target.id : second,
+                                        requiringNumber: requiringNumber) {
+                geometryReads += 1
+                return true
+            }
+        })
+        #expect(result == .different)
+        #expect(observations == 2 && evidence.reads.last == "focusedWindow")
+        #expect(geometryReads == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func aFocusOrForegroundChangeAfterVisibilityInvalidatesTheNumberedProof(foreground: Bool) {
+        let evidence = Evidence()
+        evidence.identity = .numbered
+        if foreground { evidence.frontmost = [.value(true), .value(false)] }
+        else { evidence.focusedWindows = [.value(1), .value(4)] }
+        #expect(evidence.evaluate() == .different)
+        #expect(evidence.reads.contains("onScreen"))
+        #expect(evidence.reads.last == (foreground ? "frontmost" : "focusedWindow"))
+    }
+
+    @Test(arguments: 1...8)
+    func aLateResultCannotAuthorizeANumberedTarget(read: Int) {
+        let evidence = Evidence()
+        evidence.identity = .numbered
+        evidence.expiresAfterRead = read
+        #expect(evidence.evaluate() == .unavailable(.timedOut))
+        #expect(evidence.reads.count == read)
+    }
+
+    enum Rejection: CaseIterable {
+        case sibling, otherOwner, changedNumber, parentOfFocusedSheet, unsupportedSheet, drawer
+        case geometryPanel, geometryModal, geometrySheet, ambiguousGeometry
+        case changedWindow, changedFrontmost, conflictingAppElement, expired
+        case minimized, hidden, failedMinimizedRead, invalidMinimizedValue
+
+        func observe() -> WindowFocusResult {
+            let evidence = Evidence()
+            evidence.identity = .numbered
+            switch self {
+            case .sibling, .otherOwner, .changedNumber, .ambiguousGeometry:
+                let target = PendingWindowShortcut.Window(id: 501, pid: 41)
+                return evidence.evaluate(match: { _, requiringNumber in
+                    let owner = self == .otherOwner ? 42 : target.pid
+                    var number: CGWindowID? = target.id
+                    if self == .sibling || (self == .changedNumber && requiringNumber) { number = 502 }
+                    if self == .ambiguousGeometry { number = nil }
+                    return WindowGeometry.match(target, ownerPID: owner, windowNumber: number,
+                                                requiringNumber: requiringNumber) { false }
+                })
+            case .parentOfFocusedSheet:
+                evidence.keyRole = .value(kAXSheetRole)
+                evidence.focusedWindows = [.value(2)]
+            case .unsupportedSheet:
+                evidence.keyRole = .value(kAXSheetRole)
+                return evidence.evaluate(system: .unavailable(.unsupported))
+            case .drawer: evidence.keyRole = .value(kAXDrawerRole)
+            case .geometryPanel:
+                evidence.identity = .uniqueGeometry
+                evidence.subrole = .value(kAXSystemDialogSubrole)
+            case .geometryModal:
+                evidence.identity = .uniqueGeometry
+                evidence.modal = .value(true)
+            case .geometrySheet:
+                evidence.identity = .uniqueGeometry
+                evidence.keyRole = .value(kAXSheetRole)
+            case .changedWindow: evidence.focusedWindows = [.value(1), .value(2)]
+            case .changedFrontmost: evidence.frontmost = [.value(true), .value(false)]
+            case .conflictingAppElement: evidence.focusedElement = .value(2)
+            case .expired: evidence.expiresAfterRead = 6
+            case .minimized: evidence.minimized = .value(true)
+            case .hidden: evidence.onScreen = false
+            case .failedMinimizedRead: evidence.minimized = .unavailable(.axError(AXError.cannotComplete.rawValue))
+            case .invalidMinimizedValue: evidence.minimized = .unavailable(.invalidValue)
+            }
+            return evidence.evaluate()
+        }
+    }
+
+    @Test(arguments: Rejection.allCases)
+    func rejectedFocusProducesNoKeyboardEvents(reason: Rejection) throws {
+        var posted = 0
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 41, requiresOriginalForeground: false,
+                                    isCurrent: { true })
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), heldFlags: { [] }, focus: { current, _ in
+                // Exercise both the original check and the fresh one after a request to raise.
+                var polling = true
+                return WindowFocus.ensure(isCurrent: { current() && polling }, readFocus: reason.observe,
+                                          activate: { true }, wait: { polling = false })
+            }, trusted: { true }, foreground: { (41, "receiver") }, post: { _ in posted += 1 })
+        #expect(result == .focusFailed && posted == 0)
     }
 
     @Test(arguments: [1, 2, 4])

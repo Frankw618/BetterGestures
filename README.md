@@ -6,6 +6,12 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
+### Candidate build 32
+
+Version **1.1.16 (build 32)** can send a focused shortcut to a numbered panel, modal window or attached sheet when both the system and the application report no focused Accessibility element. The app checks the captured window's owner, number and on-screen state, then rereads the application's focused window and active state. An already focused nonactivating panel can receive its shortcut while another app stays in the foreground.
+
+On macOS 27.3 the signed candidate passed 329 Swift tests and 234 controlled trials against build 31. Build 31 posted zero events for the double-`noValue` panel (⌘W and ⌘T), modal window and sheet. Build 32 delivered the complete chord to the intended window in all 12 attempts. The panel preserved the original foreground app at every receipt. Both versions closed the Finder Quick Look preview from all five PDF and text locations while preserving its underlying window. The three benchmark paths met the dispatch thresholds. On the ordinary double-`noValue` path, median dispatch rose from 3.02 to 4.02 ms and median first-key receipt from 5.48 to 9.58 ms. The local acceptance report records all scenarios, timings and verification inputs.
+
 ### Installed build 31
 
 Version **1.1.16 (build 31)** keeps the focused-window shortcut working when an application can identify its key window but does not expose a list of all its windows. A background target still requires a successful focus change. Finder Quick Look continues to use the captured window directly.
@@ -78,7 +84,9 @@ For each window-focused shortcut, BetterGestures records the pointer position an
 
 If that window already has keyboard focus, BetterGestures sends the shortcut directly to its process. This also works with sheets and nonactivating panels. When the target is in the background, BetterGestures finds its Accessibility window, requests focus once and waits for the keyboard focus to reach it. If window numbers are unavailable, position and size can identify a unique window among the owner's windows, including offscreen siblings. The 500 ms deadline starts at recognition and includes queue time. A disappeared target or an unsuccessful focus change cancels delivery.
 
-An explicitly unsupported system focus API retains the application-level compatibility check for an ordinary window. A separate check handles an explicit `noValue` from both the system and the target application: the application must be frontmost, its focused window must equal the original target, and that target must be a standard, nonmodal, nonminimized window. The focused window and frontmost state are read again before accepting this process-local key-window proof. A missing or invalid value returned with a successful API status is not an explicit `noValue`. Other errors, conflicting focused elements, failed surface resolution and expired queries do not enable this check. User exclusions and the original-window checks still apply.
+If the system explicitly reports that its focus API is unsupported, BetterGestures uses the existing application-level window check. When both the system and the application explicitly return `AXError.noValue` for the focused element, BetterGestures reads the application's `AXFocusedWindow` and `AXFrontmost`. A numbered window or sheet must match the captured PID and window number and still be on screen. A sheet must match its own number. An explicitly minimized target cancels the action. A missing or unsupported minimized attribute can be covered by the WindowServer visibility check. BetterGestures rereads the focused window and active state before sending to that process.
+
+When the focused window has no readable window number, the double-`noValue` path still requires a unique geometry match, a standard nonmodal window and a valid nonminimized state. Invalid attribute values, conflicting focused elements and expired queries cannot authorize the shortcut. The receiving application decides how to handle each key combination.
 
 Window routing finishes before BetterGestures presses Command or another shortcut modifier. The main key gets a paired press and release, and BetterGestures releases only the modifiers it owns. Ordinary foreground shortcuts retain their own recipient checks.
 

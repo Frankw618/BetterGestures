@@ -11,6 +11,9 @@ struct NoValueShortcutDeliveryTests {
 
         let target = Window(id: 101, pid: 7)
         var keyWindow = Window(id: 101, pid: 7)
+        var role = kAXWindowRole
+        var minimized = false
+        var visible = true
         var evaluations = 0
 
         func evaluate(until deadline: DispatchTime = .distantFuture) -> WindowFocusResult {
@@ -20,10 +23,10 @@ struct NoValueShortcutDeliveryTests {
                 frontmost: { .value(true) },
                 focusedElement: { .unavailable(.noValue) },
                 focusedWindow: { .value(self.keyWindow) },
-                role: { _ in .value(kAXWindowRole) },
-                subrole: { _ in .value(kAXStandardWindowSubrole) },
-                modal: { _ in .value(false) },
-                minimized: { _ in .value(false) })
+                role: { _ in .value(self.role) },
+                subrole: { _ in .value(kAXSystemDialogSubrole) },
+                modal: { _ in .value(true) },
+                minimized: { _ in .value(self.minimized) })
             let resolver = WindowSurfaceResolver<Window>(
                 role: { _ in
                     Issue.record("An absent system focused element has no surface to resolve")
@@ -35,7 +38,8 @@ struct NoValueShortcutDeliveryTests {
                 }, canContinue: current)
             return WindowFocus.evaluate(matches: { $0.element == self.target },
                 systemFocus: { .unavailable(.noValue) }, resolver: resolver, applicationFocus: { absence in
-                    reader.evaluate(absence: absence, matchesTarget: { $0 == self.target },
+                    reader.evaluate(absence: absence, targetMatch: { element, _ in element == self.target ? .numbered : nil },
+                                    isOnScreen: { self.visible },
                                     sameElement: ==, canContinue: current)
                 })
         }
@@ -50,9 +54,10 @@ struct NoValueShortcutDeliveryTests {
               hardwareFlags: borrowed ? .maskCommand : [])
     }
 
-    @Test(arguments: [false, true])
-    func anOrdinaryNoValueWindowReceivesTheChordAfterOneProof(borrowed: Bool) throws {
+    @Test(arguments: [false, true], [kAXWindowRole, kAXSheetRole])
+    func aNumberedNoValueSurfaceReceivesTheChordAfterOneProof(borrowed: Bool, role: String) throws {
         let focus = FocusState()
+        focus.role = role
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
                                     requiresOriginalForeground: false, isCurrent: { true })
         var events: [CGEvent] = []
@@ -87,6 +92,28 @@ struct NoValueShortcutDeliveryTests {
             post: { _ in Issue.record("A sibling cannot inherit the target's chord") })
         #expect(result == .focusFailed)
         #expect(focus.evaluations == 1)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func anUnavailableNumberedTargetStopsWithoutRaisingOrSending(minimized: Bool, beginsInSibling: Bool) throws {
+        let focus = FocusState()
+        if minimized { focus.minimized = true } else { focus.visible = false }
+        if beginsInSibling { focus.selectSibling() }
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
+                                    requiresOriginalForeground: false, isCurrent: { true })
+        var activations = 0
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
+            until: .now() + .seconds(1), focus: { current, _ in
+                WindowFocus.ensure(isCurrent: current, readFocus: { focus.evaluate() }, activate: {
+                    activations += 1
+                    focus.keyWindow = focus.target
+                    return true
+                }, wait: { Issue.record("A minimized or disappeared target must end the attempt") })
+            }, trusted: { true }, foreground: { (focus.target.pid, "receiver") },
+            post: { _ in Issue.record("An unavailable target cannot receive even a modifier event") })
+        #expect(result == .focusFailed)
+        #expect(activations == (beginsInSibling ? 1 : 0))
+        #expect(focus.evaluations == activations + 1)
     }
 
     @Test func anExpiredGestureDoesNotReadFocusOrClaimCommand() throws {

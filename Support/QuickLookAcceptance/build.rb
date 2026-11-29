@@ -10,7 +10,7 @@ require_relative '../Acceptance/routing_source'
 abort 'usage: ruby Support/QuickLookAcceptance/build.rb NEW_OUTPUT_DIRECTORY' unless ARGV.length == 1
 repo = File.realpath(File.join(__dir__, '../..'))
 output = File.expand_path(ARGV.first)
-baseline = '3053c5e558426f3c77938ebdbce635ffb74ff8f9'
+baseline = '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'
 FileUtils.mkdir_p(File.dirname(output))
 Dir.mkdir(output) # This builder owns a fresh directory; retries preserve failed evidence.
 

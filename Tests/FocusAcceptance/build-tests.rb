@@ -121,7 +121,7 @@ failures = 0
       assert(fixture_inputs.all? { |_, bytes| bytes.start_with?('// original ') }, 'A compiler consumed a live fixture edit')
       assert(File.binread(File.join(output, 'candidate/GestureCore/Example.swift')) == "// original core\n", 'Candidate sources were captured after compilation started')
       manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
-      assert(manifest['baseline'] == '3053c5e558426f3c77938ebdbce635ffb74ff8f9', 'Fixture no longer pins the build 30 baseline')
+      assert(manifest['baseline'] == '81af6f9677eec061e9a7d8a78a90bdef77f52f2c', 'Fixture no longer pins the build 31 baseline')
       assert(manifest.fetch('executables').size == 4, 'Missing helper hashes')
       manifest.fetch('executables').each { |path, sha| assert(sha == Digest::SHA256.file(File.join(output, path)).hexdigest, "Wrong helper hash: #{path}") }
       %w[baseline candidate].each do |variant|

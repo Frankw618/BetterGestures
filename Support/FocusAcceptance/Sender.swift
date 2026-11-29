@@ -277,7 +277,8 @@ enum Probe {
         let firstTrial = trial
         let scenarios = phase == "matrix"
             ? ["ordinary", "sibling", "empty", "custom", "sheet", "panel", "noValue", "noValue-sibling",
-               "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel", "noValue-unlisted"]
+               "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel", "noValue-unlisted",
+               "noValue-panel-t", "noValue-modal", "noValue-sheet"]
             : ["ordinary", "panel", "noValue"]
         var results: [[String: Any]] = []
         for iteration in 0..<repeats {
@@ -287,7 +288,10 @@ enum Probe {
                 guard held.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn, .maskAlphaShift]).isEmpty else {
                     throw Failure.failed("A physical modifier or Caps Lock is active; stopped before generating input")
                 }
-                let isPanel = ["panel", "noValue-panel"].contains(scenario)
+                let noValuePanel = scenario == "noValue-panel" || scenario == "noValue-panel-t"
+                let isPanel = scenario == "panel" || noValuePanel
+                let newTargetCase = noValuePanel || scenario == "noValue-modal" || scenario == "noValue-sheet"
+                let shortcut = try KeyShortcut(parsing: scenario == "noValue-panel-t" ? "cmd+t" : "cmd+w")
                 let startsInSibling = ["sibling", "noValue-sibling", "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling"].contains(scenario)
                 try hostCommand(trial: trial, panel: false)
                 let desiredForeground = isPanel ? hostPID : pid
@@ -330,9 +334,8 @@ enum Probe {
                         "receiverState": observed.receiver, "hostState": observed.host])
                     throw Failure.failed("The OS did not expose both system and application noValue in \(scenario); not a reproduced test")
                 }
-                // A focused sheet has its own AX identity but need not expose ordinary-window
-                // subrole/modal/minimized attributes. That is the negative case, not bad setup.
-                let validCaseMetadata = scenario == "noValue-sheet-parent"
+                // A sheet may omit ordinary-window subrole/modal/minimized metadata.
+                let validCaseMetadata = ["noValue-sheet-parent", "noValue-sheet"].contains(scenario)
                     ? ax["validWindowIdentity"] as? Bool == true && ax["roleValue"] as? String == kAXSheetRole
                     : ax["validFocusMetadata"] as? Bool == true
                 if scenario.hasPrefix("noValue"), !validCaseMetadata {
@@ -354,10 +357,22 @@ enum Probe {
                         throw Failure.failed("Host did not establish a nonactivating panel over the active Receiver")
                     }
                 }
-                // Classify the competing-panel case from independent OS/receiver facts,
-                // never from the candidate's outcome. Any unsupported metadata fails closed.
-                let exactOrdinaryWindow = ax["appWindowNumber"] as? UInt32 == window &&
-                    observed.receiver["keyWindow"] as? UInt32 == window && ax["frontmostValue"] as? Bool == true &&
+                let exactKeyWindow = ax["appWindowPID"] as? Int32 == pid && ax["appWindowNumber"] as? UInt32 == window &&
+                    observed.receiver["keyWindow"] as? UInt32 == window && ax["frontmostValue"] as? Bool == true
+                if newTargetCase {
+                    let validPanel = !noValuePanel || (ax["roleValue"] as? String == kAXWindowRole &&
+                        ax["subroleValue"] as? String == kAXSystemDialogSubrole && observed.receiver["panelWindow"] as? UInt32 == window &&
+                        observed.receiver["panelIsKey"] as? Bool == true)
+                    let validModal = scenario != "noValue-modal" || (observed.receiver["modalWindow"] as? UInt32 == window &&
+                        ax["roleValue"] as? String == kAXWindowRole && ax["modalValue"] as? Bool == true)
+                    guard exactKeyWindow, validPanel, validModal else {
+                        try write("ax-precondition-failure.json", ["trial": trial, "scenario": scenario, "targetWindow": window,
+                            "ax": ax, "receiverState": observed.receiver, "hostState": observed.host])
+                        throw Failure.failed("AX and AppKit did not establish the intended focused target in \(scenario)")
+                    }
+                }
+                // Classify the competing-panel case using independently observed OS/receiver facts.
+                let exactOrdinaryWindow = exactKeyWindow &&
                     ax["roleValue"] as? String == kAXWindowRole && ax["subroleValue"] as? String == kAXStandardWindowSubrole &&
                     ax["modalValue"] as? Bool == false && ax["minimizedValue"] as? Bool == false &&
                     ax["validFocusMetadata"] as? Bool == true
@@ -371,8 +386,8 @@ enum Probe {
                         throw Failure.failed("The exact key window and unavailable AXWindows were not established")
                     }
                 }
-                let shouldDeliver = !["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel"].contains(scenario) &&
-                    (scenario != "noValue-host-panel" || exactOrdinaryWindow) && !(unlisted && version == "baseline")
+                let shouldDeliver = !["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling"].contains(scenario) &&
+                    (scenario != "noValue-host-panel" || exactOrdinaryWindow) && (!newTargetCase || version == "candidate")
                 let point = CGPoint(x: x, y: y)
                 let hit = PendingWindowShortcut.captureOnMain(until: .now() + .milliseconds(500)) {
                     PendingWindowShortcut.interactiveWindow(at: point)
@@ -389,8 +404,7 @@ enum Probe {
                 let startedUptime = ProcessInfo.processInfo.systemUptime
                 let started = DispatchTime.now().uptimeNanoseconds
                 let deadline = DispatchTime.now() + .milliseconds(500)
-                let prepared = ShortcutSender.capture(.focusedShortcut(try KeyShortcut(parsing: "cmd+w")),
-                                                       context: context, until: deadline)
+                let prepared = ShortcutSender.capture(.focusedShortcut(shortcut), context: context, until: deadline)
                 let outcome = prepared()
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
                 if outcome == .sent {
@@ -409,7 +423,7 @@ enum Probe {
                 let correctPair = keyTypes == [Int(CGEventType.keyDown.rawValue), Int(CGEventType.keyUp.rawValue)] &&
                     keys.allSatisfy { $0["window"] as? UInt32 == window && $0["keyWindow"] as? UInt32 == window &&
                         $0["receiverPID"] as? Int32 == pid && $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier &&
-                        $0["keyCode"] as? Int == 13 && modifierFlags($0) == CGEventFlags.maskCommand.rawValue }
+                        $0["keyCode"] as? Int == Int(shortcut.keyCode) && modifierFlags($0) == CGEventFlags.maskCommand.rawValue }
                 let edges = events.compactMap { $0["type"] as? Int }
                 let modifierEvents = events.filter { $0["type"] as? Int == Int(CGEventType.flagsChanged.rawValue) }
                 let balanced = modifierEvents.isEmpty || (modifierEvents.count == 2 &&
@@ -418,13 +432,13 @@ enum Probe {
                 let completeChord = edges == [CGEventType.flagsChanged, .keyDown, .keyUp, .flagsChanged].map { Int($0.rawValue) } && balanced
                 let state = Probe.state.withLock { $0 }
                 let frontAfter = foregroundPID()
-                let preserved = scenario != "panel" || (frontAfter == hostPID && events.allSatisfy { $0["foregroundPID"] as? Int32 == hostPID })
+                let mustPreserveHost = scenario == "panel" || (noValuePanel && version == "candidate")
+                let preserved = frontAfter == frontBefore && events.allSatisfy { $0["foregroundPID"] as? Int32 == frontBefore }
                 let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : outcome != .sent && events.isEmpty
                 let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
                     $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
-                let expectedLookup = !unlisted || (version == "baseline"
-                    ? state.windowListReads > 0 && outcome == .focusFailed : state.windowListReads == 0)
-                let passed = correctDelivery && expectedLookup && balanced && exactProcess && preserved &&
+                let expectedLookup = !unlisted || state.windowListReads == 0
+                let passed = correctDelivery && expectedLookup && balanced && exactProcess && (!mustPreserveHost || preserved) &&
                     state.rejectedTargets == 0 && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
                 let after = try observedState(trial: trial, phase: 4)
                 var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,

@@ -1,6 +1,6 @@
 # Finder Quick Look acceptance
 
-This trial compares the build 30 routing code at commit `3053c5e558426f3c77938ebdbce635ffb74ff8f9` with the routing code used to build a signed candidate. Each version opens the same two system samples in Finder Quick Look and sends ⌘W from five supplied coordinates.
+This trial compares the build 31 routing code at commit `81af6f9677eec061e9a7d8a78a90bdef77f52f2c` with the routing code used to build a signed candidate. Each version opens the same two system samples in Finder Quick Look and sends ⌘W from five supplied coordinates.
 
 | File | Positions |
 | --- | --- |
@@ -12,7 +12,7 @@ This trial compares the build 30 routing code at commit `3053c5e558426f3c77938eb
 From the repository root, run the following command with a fresh evidence directory.
 
 ```sh
-ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-31/quick-look
+ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-32/quick-look
 ```
 
 The builder snapshots the production sources, fixture, shared sender restrictions, original digests, compiler input digests and executable SHA-256 for each version. The candidate manifest identifies the checkout commit and the digest of the actual working-tree inputs. Each copy of the two samples comes from the system Bash and Vim documentation. The manifest records their source paths and SHA-256 digests. Compilation requires Xcode with Swift 6, Ruby and Git. The builder exclusively creates its output directory and preserves a partial build on failure.

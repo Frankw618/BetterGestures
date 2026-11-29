@@ -27,7 +27,7 @@ struct PendingWindowShortcut: Sendable {
         let pid: pid_t
 
         // A closed panel can keep its AX element after it has been ordered off screen.
-        // Query only the captured window by ID, just before a background activation.
+        // Query only the captured window by ID.
         func isOnScreen(info: (CGWindowID) -> [NSDictionary]? = {
             CGWindowListCopyWindowInfo(.optionIncludingWindow, $0) as? [NSDictionary]
         }) -> Bool {
@@ -125,11 +125,11 @@ struct WindowGeometry {
     let frame: CGRect
 
     /// A reported CG window number is authoritative, including a conflicting number for a sibling.
-    static func identifies(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: CGWindowID?,
-                           geometryMatches: () -> Bool) -> Bool {
-        guard ownerPID == target.pid else { return false }
-        if let windowNumber { return windowNumber == target.id }
-        return geometryMatches()
+    static func match(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: CGWindowID?, requiringNumber: Bool = false,
+                      geometryMatches: () -> Bool) -> WindowIdentityMatch? {
+        guard ownerPID == target.pid else { return nil }
+        if let windowNumber { return windowNumber == target.id ? .numbered : nil }
+        return !requiringNumber && geometryMatches() ? .uniqueGeometry : nil
     }
 
     static func uniqueAXWindow<T>(for target: PendingWindowShortcut.Window, in windows: [Self],
@@ -179,11 +179,13 @@ private final class WindowLookup {
         return unsafeBitCast(symbol, to: GetWindowNumber.self)
     }()
 
-    func identifies(_ window: AXUIElement, as target: PendingWindowShortcut.Window, geometryMatches: () -> Bool) -> Bool {
-        guard let owner = owner(of: window) else { return false }
+    func match(_ window: AXUIElement, to target: PendingWindowShortcut.Window, requiringNumber: Bool = false,
+               geometryMatches: () -> Bool) -> WindowIdentityMatch? {
+        guard let owner = owner(of: window) else { return nil }
         let number = windowNumber(of: window)
-        return isCurrent && WindowGeometry.identifies(target, ownerPID: owner, windowNumber: number,
-                                                      geometryMatches: geometryMatches)
+        guard isCurrent else { return nil }
+        return WindowGeometry.match(target, ownerPID: owner, windowNumber: number, requiringNumber: requiringNumber,
+                                    geometryMatches: geometryMatches)
     }
 
     private func windowNumber(of element: AXUIElement) -> CGWindowID? {
@@ -324,7 +326,7 @@ private final class WindowLookup {
             }
         }
         guard let match = uniqueWindow(matching: target, candidates: { candidates }),
-              identifies(match, as: target, geometryMatches: { true }),
+              self.match(match, to: target, geometryMatches: { true }) != nil,
               case .value(let role) = readRole(match), let kind = WindowSurfaceKind(role: role) else { return nil }
         return .init(element: match, kind: kind)
     }
@@ -385,15 +387,15 @@ final class PointerWindow {
         }, wait: lookup.waitForFocusPoll)
     }
 
-    private func matchesTarget(_ element: AXUIElement) -> Bool {
-        lookup.identifies(element, as: target) {
+    private func targetMatch(_ element: AXUIElement, requiringNumber: Bool = false) -> WindowIdentityMatch? {
+        lookup.match(element, to: target, requiringNumber: requiringNumber) {
             guard let match = geometrySurface else { return false }
             return CFEqual(match.element, element)
         }
     }
 
     private func focusResult() -> WindowFocusResult {
-        WindowFocus.evaluate(matches: { matchesTarget($0.element) }, systemFocus: lookup.systemFocusedElement,
+        WindowFocus.evaluate(matches: { targetMatch($0.element) != nil }, systemFocus: lookup.systemFocusedElement,
                              resolver: lookup.surfaceResolver, applicationFocus: { [app, lookup] absence in
             let focus = WindowApplicationFocus(frontmost: { lookup.readBoolean(app, kAXFrontmostAttribute) },
                 focusedElement: { lookup.readElement(app, kAXFocusedUIElementAttribute) },
@@ -402,7 +404,7 @@ final class PointerWindow {
                 subrole: { lookup.readString($0, kAXSubroleAttribute) },
                 modal: { lookup.readBoolean($0, kAXModalAttribute) },
                 minimized: { lookup.readBoolean($0, kAXMinimizedAttribute) })
-            return focus.evaluate(absence: absence, matchesTarget: matchesTarget,
+            return focus.evaluate(absence: absence, targetMatch: targetMatch, isOnScreen: { self.target.isOnScreen() },
                                   sameElement: { CFEqual($0, $1) }, canContinue: { lookup.isCurrent })
         })
     }

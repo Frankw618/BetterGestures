@@ -1,14 +1,14 @@
 # Controlled window-focus acceptance
 
-This fixture compares pinned build 30 (`3053c5e558426f3c77938ebdbce635ffb74ff8f9`) with the
-build 31 candidate. It exercises each version's production `ShortcutSender.capture` through
+This fixture compares pinned build 31 (`81af6f9677eec061e9a7d8a78a90bdef77f52f2c`) with the
+build 32 candidate. It exercises each version's production `ShortcutSender.capture` through
 window targeting and `postToPid` delivery, starting after recognition. It runs with a supplied
 gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately.
 
 Build and sign without opening windows:
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-31/focus-acceptance-new
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-32/focus-acceptance
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
@@ -29,14 +29,14 @@ extension's event type.
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-31/focus-acceptance-new/fixture/run.zsh \
-    build.noindex/validation/build-31/focus-acceptance-new
+zsh build.noindex/validation/build-32/focus-acceptance/fixture/run.zsh \
+    build.noindex/validation/build-32/focus-acceptance
 ```
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
 Leave keyboard/trackpad input idle. A held modifier or Caps Lock stops input generation. Both
 apps record and swallow tagged events before any shortcut can close a window; any Host receipt
-fails acceptance. Successful delivery requires Command-down, W-down, W-up, Command-up, exact
+fails acceptance. Successful delivery requires Command-down, main-key down and up, Command-up, exact
 device-independent modifier flags, the expected source/recipient PID, and both main-key events
 in the precise target window.
 
@@ -53,16 +53,18 @@ Each matrix case runs three times on each version.
 | noValue-blocked | Sibling key; target refuses key/main status | No events |
 | noValue-sheet-parent | Sheet key; pointer on exposed mother-window area; mother refuses key/main | No events |
 | noValue-panel-sibling | Same-process panel key; pointer on normal window; target refuses key/main | No events |
-| noValue-panel | Nonactivating Receiver panel target; another app initially foreground | No events |
+| noValue-panel / noValue-panel-t | Receiver's nonactivating panel is the key window while Host is foreground | Build 31 produces zero events. Build 32 delivers ⌘W / ⌘T to the panel while Host stays foreground before dispatch, at each receipt and after dispatch |
+| noValue-modal | Receiver is in an application-modal session, the AX window reports modal, and its number matches the hit and actual key window | Build 31 produces zero events. Build 32 delivers ⌘W to the modal window |
+| noValue-sheet | Attached sheet is the pointer and keyboard target and has its own AX window number | Build 31 produces zero events. Build 32 delivers ⌘W to the sheet |
 | noValue-host-panel | Host panel key while Receiver stays foreground | Classified from independent AX/key-window facts before dispatch |
-| noValue-unlisted | Exact ordinary key window exposed by AXFocusedWindow while AXWindows is unavailable | Build 30 reads the window list and fails focus without posting; build 31 delivers the complete chord with zero window-list reads |
+| noValue-unlisted | Exact ordinary key window exposed by AXFocusedWindow while AXWindows is unavailable | Both builds deliver the complete chord with zero production window-list reads |
 
 For noValue cases, a fixture `NSApplication` subclass returns nil from
 `accessibilityApplicationFocusedUIElement`. This alone is **not** a successful reproduction:
 Sender reads system-wide and app AX across processes and requires raw `AXError.noValue` for both.
 Success plus nil or malformed output never qualifies. It verifies window owner/number and
-strictly typed frontmost, role, subrole, modal and minimized metadata. The sheet-parent negative
-case instead requires a valid focused `AXSheet` identity; sheets need not provide ordinary-window
+strictly typed frontmost, role, subrole, modal and minimized metadata where available. Both sheet cases
+require a valid focused `AXSheet` identity. Sheets need not provide ordinary-window
 subrole/modal/minimized attributes. The ordinary/sibling
 cases must agree with Receiver's independently reported actual key window. Unestablished
 premises abort with evidence instead of PASS. System focused-application PID is recorded for
@@ -110,7 +112,7 @@ The helper bundle IDs stay at `local.bettergestures.focus29.{host,receiver,basel
 to reuse their existing signing and Accessibility identities. They are never
 installed in Applications. Retirement targets only these exact fixture bundles/registrations.
 
-`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-30
+`make test-tools` uses inert compiler/signer/app substitutes. It covers immutable inputs, build-31
 source inclusion, ownership, ABBA warm-up counts, benchmark-only scope, report failure, signals
 and cleanup. The report checks the complete event ledger, negative cases, OS attribute premises,
 lookup counts, exact shortcut receipts and dispatch timing thresholds. The tool tests open no
