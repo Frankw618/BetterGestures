@@ -18,6 +18,20 @@ loader = <<~'RUBY'
   original_capture = Open3.method(:capture2)
   $test_calls = []
   $test_mutated = false
+  if ENV['BG_TEST_CHANGE_PROTOCOL'] == '1'
+    class << Dir
+      alias_method :test_original_mkdir, :mkdir
+      def mkdir(path, *args)
+        result = test_original_mkdir(path, *args)
+        if File.identical?(path, ENV.fetch('BG_TEST_OUTPUT'))
+          protocol = File.join(ENV.fetch('BG_TEST_REPO'), 'Support/FocusAcceptance/protocol.rb')
+          # Both revisions have modern bindings, so either one is usable if selected and saved together.
+          File.write(protocol, "module FocusAcceptanceProtocol\n  BASELINES = {'35' => '666ec25f16d6b4a400124ef8f01208ec52e573b3'}.freeze\nend\n")
+        end
+        result
+      end
+    end
+  end
   if ENV['BG_TEST_RACE'] == '1'
     class << File
       alias_method :test_original_exist?, :exist?
@@ -176,6 +190,31 @@ failures = 0
                  compiled.keys.none? { |p| File.basename(p) == 'ShortcutRoutingPlatform.swift' }, 'Modern baselines need the original source with restricted bindings')
         end
       end
+    end
+  end,
+  'a protocol edit during setup cannot separate the selected baseline from its saved protocol' => lambda do
+    Dir.mktmpdir('focus-build-protocol-') do |root|
+      repo = fixture(root, builder)
+      output = File.join(root, 'output')
+      _, err, status = invoke(loader, repo, output, File.join(root, 'trace.json'),
+                             'BG_TEST_BASELINE' => '35', 'BG_TEST_CHANGE_PROTOCOL' => '1')
+      assert(status.success?, "Builder failed: #{err}")
+      saved = File.join(output, 'fixture/protocol.rb')
+      selected, read_status = Open3.capture2(RbConfig.ruby, '-r', saved, '-e', 'print FocusAcceptanceProtocol::BASELINES.fetch("35")')
+      manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
+      assert(read_status.success? && manifest.fetch('baseline') == selected &&
+             manifest.fetch('fixture').fetch('protocol.rb') == Digest::SHA256.file(saved).hexdigest,
+             'The archived protocol selects a different baseline from the compiled sender')
+    end
+  end,
+  'an unsupported baseline does not claim the requested output directory' => lambda do
+    Dir.mktmpdir('focus-build-arguments-') do |root|
+      repo = fixture(root, builder)
+      output = File.join(root, 'output')
+      trace = File.join(root, 'trace.json')
+      _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => '999')
+      assert(!status.success? && err.include?('usage:') && !File.exist?(output) && !File.exist?(trace),
+             'Invalid arguments created build output or invoked a compiler')
     end
   end,
   'an unbound posting endpoint is rejected before compilation' => lambda do

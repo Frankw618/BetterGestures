@@ -5,13 +5,20 @@ require 'digest'
 require 'open3'
 require 'json'
 require 'cgi'
-require_relative 'protocol'
 
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
 baseline_build = ARGV.fetch(1, '31')
-abort 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35]' unless
-  (1..2).cover?(ARGV.length) && FocusAcceptanceProtocol::BASELINES.key?(baseline_build)
+usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35]'
+abort usage unless (1..2).cover?(ARGV.length)
+# Use the same fixture bytes to validate the CLI before creating any output and to build the replay package.
+fixtures = Dir[File.join(support, '*')].select { |file| File.file?(file) }.sort.to_h do |file|
+  [File.basename(file), File.binread(file)]
+end
+protocol = Module.new
+protocol.module_eval(fixtures.fetch('protocol.rb'), File.join(support, 'protocol.rb'), 1)
+baseline = protocol::FocusAcceptanceProtocol::BASELINES[baseline_build]
+abort usage unless baseline
 output = File.expand_path(ARGV.fetch(0))
 claimed_output = false
 begin
@@ -19,7 +26,6 @@ begin
   # The final directory is the ownership boundary. mkdir_p would let two builders share it.
   Dir.mkdir(output)
   claimed_output = true
-  baseline = FocusAcceptanceProtocol::BASELINES.fetch(baseline_build)
   identity = ENV['SIGN_IDENTITY']
   unless identity
     identities, status = Open3.capture2('/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning')
@@ -52,10 +58,9 @@ begin
   Dir.mkdir(fixture)
   # Capture every fixture and production input before invoking a compiler. The replay runner
   # is kept with its matching sender protocol instead of borrowing a future checkout's script.
-  Dir[File.join(support, '*')].select { |file| File.file?(file) }.sort.each do |file|
-    bytes = File.binread(file)
-    File.binwrite(File.join(fixture, File.basename(file)), bytes)
-    manifest['fixture'][File.basename(file)] = Digest::SHA256.hexdigest(bytes)
+  fixtures.each do |name, bytes|
+    File.binwrite(File.join(fixture, name), bytes)
+    manifest['fixture'][name] = Digest::SHA256.hexdigest(bytes)
   end
   %w[routing_source.rb FixtureRoutingPlatform.swift].each do |name|
     bytes = File.binread(File.join(support, '../Acceptance', name))
@@ -151,8 +156,7 @@ begin
         '-o', File.join(app, 'Contents/MacOS/sender'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)
   end
-  manifest['executables'] = %w[Receiver.app/Contents/MacOS/receiver Host.app/Contents/MacOS/receiver
-                               BaselineSender.app/Contents/MacOS/sender CandidateSender.app/Contents/MacOS/sender].to_h do |path|
+  manifest['executables'] = protocol::FocusAcceptanceProtocol::EXECUTABLES.to_h do |path|
     [path, Digest::SHA256.file(File.join(output, path)).hexdigest]
   end
   File.write(File.join(output, 'inputs.json'), JSON.pretty_generate(manifest) + "\n")

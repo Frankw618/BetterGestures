@@ -1,6 +1,9 @@
 require 'json'
 
 module FocusAcceptanceProtocol
+  EXECUTABLES = %w[Receiver.app/Contents/MacOS/receiver Host.app/Contents/MacOS/receiver
+                   BaselineSender.app/Contents/MacOS/sender CandidateSender.app/Contents/MacOS/sender].freeze
+
   BASELINES = {
     '31' => '81af6f9677eec061e9a7d8a78a90bdef77f52f2c',
     '33' => 'b0a1bcf82573f899cc0319b45b9bb42e48d6e734',

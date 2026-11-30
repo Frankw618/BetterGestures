@@ -5,7 +5,6 @@ if (( $# < 1 || $# > 2 )); then print -u2 'usage: zsh run.zsh OUTPUT_DIRECTORY [
 output=${1:A}
 mode=${2:-full}
 [[ -f "$output/inputs.json" ]]
-plan=$(ruby "$output/fixture/protocol.rb" "$output/inputs.json" "$mode")
 # Own the directory before preflight or --prepare can write shared run state. An existing
 # file, directory or symlink all mean another run owns it or requires investigation.
 if ! mkdir "$output/active" 2>/dev/null; then
@@ -57,6 +56,28 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 # Recheck completion under the lock, including a run that finished during our acquisition.
 [[ ! -e "$output/done" && ! -L "$output/done" ]]
+# Check the saved protocol before loading it. Signatures alone cannot distinguish two valid senders.
+plan=$(ruby -rjson -rdigest - "$output" "${0:A}" "$mode" <<'RUBY'
+directory, runner, mode = ARGV
+inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
+fixture = inputs.fetch('fixture')
+verify = lambda do |path, expected|
+  abort "Replay input differs from inputs.json: #{path}" unless Digest::SHA256.file(path).hexdigest == expected
+end
+%w[run.zsh protocol.rb report.rb].each do |name|
+  verify.call(File.join(directory, 'fixture', name), fixture.fetch(name))
+end
+unless File.identical?(runner, File.join(directory, 'fixture/run.zsh'))
+  verify.call(runner, fixture.fetch('run.zsh'))
+end
+require File.join(directory, 'fixture/protocol.rb')
+executables = inputs.fetch('executables')
+FocusAcceptanceProtocol::EXECUTABLES.each do |path|
+  verify.call(File.join(directory, path), executables.fetch(path))
+end
+FocusAcceptanceProtocol.blocks(inputs.fetch('baseline'), mode).each { |block| puts block.join(' ') }
+RUBY
+)
 for app in Receiver Host BaselineSender CandidateSender; do
     codesign --verify --strict --deep "$output/$app.app"
 done

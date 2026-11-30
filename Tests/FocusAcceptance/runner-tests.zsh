@@ -74,12 +74,21 @@ check() {
         failures=$((failures + 1))
     fi
 }
+write_manifest() {
+    ruby -rjson -rdigest -e '
+        Dir.chdir(ARGV.fetch(0))
+        executable_paths = %w[Receiver.app/Contents/MacOS/receiver Host.app/Contents/MacOS/receiver
+                              BaselineSender.app/Contents/MacOS/sender CandidateSender.app/Contents/MacOS/sender]
+        executables = executable_paths.to_h { |name| [name, Digest::SHA256.file(name).hexdigest] }
+        fixtures = %w[run.zsh protocol.rb report.rb].to_h { |name| [name, Digest::SHA256.file("fixture/" + name).hexdigest] }
+        File.write("inputs.json", JSON.generate(baseline: ARGV.fetch(1), executables: executables, fixture: fixtures))
+    ' "$output" "${1:-81af6f9677eec061e9a7d8a78a90bdef77f52f2c}"
+}
 new_case() {
     case_name=$1
     run_mode=full
     output="$fixture/$case_name"
     mkdir "$output"
-    print '{"baseline":"81af6f9677eec061e9a7d8a78a90bdef77f52f2c"}' > "$output/inputs.json"
     : > "$output/events"
     : > "$output/host-receipts.jsonl"
     for app in Host Receiver BaselineSender CandidateSender; do
@@ -87,8 +96,12 @@ new_case() {
     done
     cp "$fixture/sender" "$output/BaselineSender.app/Contents/MacOS/sender"
     cp "$fixture/sender" "$output/CandidateSender.app/Contents/MacOS/sender"
+    print '# candidate binary' >> "$output/CandidateSender.app/Contents/MacOS/sender"
+    for app in Host Receiver; do
+        print -r -- "# inert $app receiver" > "$output/$app.app/Contents/MacOS/receiver"
+    done
     mkdir "$output/fixture"
-    cp "${runner:h}/protocol.rb" "$output/fixture"
+    cp "$runner" "${runner:h}/protocol.rb" "$output/fixture"
     cat > "$output/fixture/report.rb" <<'STUB'
 File.open(ENV.fetch('FOCUS_TEST_LOG'), 'a') { |file| file.puts('report') }
 directory = ARGV.fetch(0)
@@ -97,16 +110,50 @@ abort 'Late Host receipt' unless File.zero?(File.join(directory, 'host-receipts.
 Process.kill('TERM', Process.ppid) if ENV['FOCUS_TEST_REPORT_SIGNAL'] == 'TERM'
 exit ENV.fetch('FOCUS_TEST_REPORT_EXIT', '0').to_i
 STUB
+    write_manifest
+    run_script="$output/fixture/run.zsh"
 }
 invoke() {
     env PATH="$fixture/bin:$PATH" FOCUS_TEST_LOG="$output/events" FOCUS_TEST_STATE="$output" \
-        "$@" zsh "$runner" "$output" "$run_mode"
+        "$@" zsh "$run_script" "$output" "$run_mode"
 }
 capture() {
     result=0
     invoke "$@" > "$output/stdout" 2> "$output/stderr" || result=$?
 }
 count() { awk -v event="$1" '$0 == event { count++ } END { print count + 0 }' "$output/events"; }
+
+# The codesign stub always accepts both senders. Their recorded digests must still bind each
+# executable to its role, including the first --preflight and failure/cleanup entry points.
+expect_no_start() {
+    capture
+    check test "$result" -ne 0
+    check test ! -s "$output/events"
+    check test ! -e "$output/active"
+    check test ! -e "$output/PASS"
+}
+new_case swapped_sender
+cp "$output/BaselineSender.app/Contents/MacOS/sender" "$output/CandidateSender.app/Contents/MacOS/sender"
+expect_no_start
+
+new_case missing_receiver_digest
+ruby -rjson -e 'f = ARGV.fetch(0); m = JSON.parse(File.read(f)); m.fetch("executables").delete("Receiver.app/Contents/MacOS/receiver"); File.write(f, JSON.generate(m))' "$output/inputs.json"
+expect_no_start
+
+for name in run.zsh protocol.rb report.rb; do
+    new_case "changed_$name"
+    print '# changed replay input' >> "$output/fixture/$name"
+    if [[ $name == protocol.rb ]]; then
+        print -r -- 'File.open(ENV.fetch("FOCUS_TEST_LOG"), "a") { |f| f.puts("protocol-loaded") }' >> "$output/fixture/$name"
+    fi
+    expect_no_start
+done
+
+new_case wrong_runner
+run_script="$output/different-runner.zsh"
+cp "$runner" "$run_script"
+print '# runner from a different build' >> "$run_script"
+expect_no_start
 
 new_case normal
 capture
@@ -170,7 +217,7 @@ check test "$(count report)" -eq 1
 check test "$(count cleanup)" -eq 1
 
 new_case benchmark_reverse
-print '{"baseline":"b0a1bcf82573f899cc0319b45b9bb42e48d6e734"}' > "$output/inputs.json"
+write_manifest b0a1bcf82573f899cc0319b45b9bb42e48d6e734
 run_mode=benchmark-reverse
 capture
 check test "$result" -eq 0
@@ -179,7 +226,7 @@ check test -f "$output/BENCHMARK-PASS"
 check test "$(rg '^block:' "$output/events")" = $'block:candidate:1000:11:benchmark\nblock:baseline:2000:11:benchmark\nblock:baseline:3000:11:benchmark\nblock:candidate:4000:11:benchmark'
 
 new_case modern_full_rejected
-print '{"baseline":"666ec25f16d6b4a400124ef8f01208ec52e573b3"}' > "$output/inputs.json"
+write_manifest 666ec25f16d6b4a400124ef8f01208ec52e573b3
 capture
 check test "$result" -ne 0
 check test ! -s "$output/events"
