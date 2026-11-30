@@ -25,12 +25,17 @@ struct LivePane: View {
             Divider()
             HistoryView(state: state)
         }
-        .onAppear {
+        .background { WindowVisibility(changed: updateSubscription) }
+        .onDisappear { updateSubscription(false) }
+    }
+
+    private func updateSubscription(_ visible: Bool) {
+        if visible {
+            guard subscription == nil else { return }
             let (token, initial) = state.observeLive { live = $0 }
             subscription = token
             live = initial
-        }
-        .onDisappear {
+        } else {
             if let subscription { state.stopObservingLive(subscription) }
             subscription = nil
         }

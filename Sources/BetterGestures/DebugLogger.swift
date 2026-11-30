@@ -12,7 +12,7 @@ final class DebugLogger: @unchecked Sendable {
         String(format: "%04x", deviceID & 0xffff)
     }
 
-    private struct DeviceState {
+    fileprivate struct DeviceState {
         var previousTimestamp: Double?
         var previousFrameID: Int?
         var contactStart: Double?
@@ -20,16 +20,25 @@ final class DebugLogger: @unchecked Sendable {
         var maxFingers = 0
     }
 
-    private var states: [UInt64: DeviceState] = [:]
+    /// Used only on the log queue. Queued frames retain their original session across a rescan.
+    final class FrameSession: @unchecked Sendable {
+        fileprivate var devices: [UInt64: DeviceState] = [:]
+    }
+
     private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.touchLog", qos: .utility)
     private let capacity = DispatchSemaphore(value: 64)
+    private let writeLine: @Sendable (String) -> Void
 
-    func enqueue(_ frame: TouchFrame) {
-        enqueue { [self] in log(frame) }
+    init(writeLine: @escaping @Sendable (String) -> Void = DebugLogger.emit) {
+        self.writeLine = writeLine
+    }
+
+    func enqueue(_ frame: TouchFrame, in session: FrameSession) {
+        enqueue { [self] in log(frame, in: session) }
     }
 
     func enqueue(_ line: String) {
-        enqueue { Self.emit(line) }
+        enqueue { [writeLine] in writeLine(line) }
     }
 
     private func enqueue(_ write: @escaping @Sendable () -> Void) {
@@ -40,9 +49,9 @@ final class DebugLogger: @unchecked Sendable {
         }
     }
 
-    private func log(_ frame: TouchFrame) {
-        var s = states[frame.deviceID, default: DeviceState()]
-        defer { states[frame.deviceID] = s }
+    private func log(_ frame: TouchFrame, in session: FrameSession) {
+        var s = session.devices[frame.deviceID, default: DeviceState()]
+        defer { session.devices[frame.deviceID] = s }
 
         let dt = s.previousTimestamp.map { (frame.timestamp - $0) * 1000 }
         let skipped = s.previousFrameID.map { frame.frameID - $0 - 1 } ?? 0
@@ -53,7 +62,7 @@ final class DebugLogger: @unchecked Sendable {
         if frame.touches.isEmpty {
             // the device sends a few empty frames after fingers lift; only print the first.
             guard let start = s.contactStart else { return }
-            Self.emit(String(format: "%@  -- lifted: duration=%.0fms frames=%d maxFingers=%d",
+            writeLine(String(format: "%@  -- lifted: duration=%.0fms frames=%d maxFingers=%d",
                              prefix, (frame.timestamp - start) * 1000, s.contactFrames, s.maxFingers))
             s.contactStart = nil
             s.contactFrames = 0
@@ -71,7 +80,7 @@ final class DebugLogger: @unchecked Sendable {
             line += String(format: " | id=%d %@ pos(%.3f,%.3f) v(%+.2f,%+.2f) p=%.1f",
                            t.id, t.phase.rawValue, t.x, t.y, t.vx, t.vy, t.pressure)
         }
-        Self.emit(line)
+        writeLine(line)
     }
 
     static func emit(_ line: String) {

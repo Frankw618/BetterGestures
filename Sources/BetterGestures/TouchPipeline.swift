@@ -84,6 +84,7 @@ final class TouchPipeline: @unchecked Sendable {
     private var deviceGeneration: UInt64 = 0
     var clickDeviceGeneration: UInt64 { lock.withLock { deviceGeneration } }
     private let logger: DebugLogger
+    private var debugFrames: DebugLogger.FrameSession?
     private let dispatcher: GestureActionDispatcher
     private var palmFilter = CornerPalmFilter()
     private var recognizer = GestureRecognizer(enabledGestures: [])
@@ -96,13 +97,12 @@ final class TouchPipeline: @unchecked Sendable {
     private var clockOffsets: [UInt64: Double] = [:]
     private var scheduledDeadlines: [UInt64: Double] = [:]
 
-    init(actionLifetime: DispatchTimeInterval = .milliseconds(500),
+    init(actionLifetime: DispatchTimeInterval = .milliseconds(500), logger: DebugLogger = DebugLogger(),
          captureAction: @escaping CaptureAction = ShortcutSender.capture,
          hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) },
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.hardwareButtonDown = hardwareButtonDown
         self.uptime = uptime
-        let logger = DebugLogger()
         self.logger = logger
         dispatcher = GestureActionDispatcher(lifetime: actionLifetime, captureAction: captureAction, logger: logger)
     }
@@ -112,6 +112,7 @@ final class TouchPipeline: @unchecked Sendable {
         var finishRedrag: Work?
         defer { lock.unlock(); finishRedrag?() }
         let previewChanged = settings.previewing != newValue.previewing
+        if settings.debug != newValue.debug { debugFrames = newValue.debug ? .init() : nil }
         let settingsBindingsChanged = settings.bindings != newValue.bindings
         let inputPolicyChanged = settings.gesturesEnabled != newValue.gesturesEnabled || settingsBindingsChanged ||
             settings.frontmostExcluded != newValue.frontmostExcluded ||
@@ -320,7 +321,7 @@ final class TouchPipeline: @unchecked Sendable {
         frames[frame.deviceID] = frame
         let pressed = frame.pressedTouches.count
 
-        if settings.debug { logger.enqueue(rawFrame) }
+        if let debugFrames { logger.enqueue(rawFrame, in: debugFrames) }
         switch transition {
         case .confirmedSolitaryPalm(let palm):
             recognizer.discardSolitaryPalm(palm, on: frame.deviceID)
@@ -470,6 +471,7 @@ final class TouchPipeline: @unchecked Sendable {
         let finishRedrag = resetRedragLocked()
         defer { lock.unlock(); finishRedrag?() }
         drainingDevices = false
+        if settings.debug { debugFrames = .init() }
         dragTracker = NativeDragReleaseTracker()
         dragSurfaces.removeAll()
         deviceGeneration &+= 1

@@ -34,13 +34,19 @@ final class AppState {
     var isSettingsOpen = false {
         didSet {
             guard isSettingsOpen != oldValue else { return }
-            if isSettingsOpen { refreshLoginItemStatus() }
             sync()
         }
     }
     /// no shortcuts are sent while the settings window is in front, gestures only light up.
     var isSettingsKey = false {
-        didSet { if isSettingsKey != oldValue { sync() } }
+        didSet {
+            guard isSettingsKey != oldValue else { return }
+            if isSettingsKey && isGeneralVisible { refreshLoginItemStatus() }
+            sync()
+        }
+    }
+    @ObservationIgnored var isGeneralVisible = false {
+        didSet { if isGeneralVisible && !oldValue { refreshLoginItemStatus() } }
     }
 
     private var configStore = ConfigStore()
@@ -119,10 +125,11 @@ final class AppState {
         if !isAccessibilityTrusted { Accessibility.request() }
 
         // there's no notification for accessibility changes, a cheap poll is enough.
-        _ = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+        let statusTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             MainActor.assumeIsolated { self.refreshStatus() }
         }
+        statusTimer.tolerance = 0.2
     }
 
     // MARK: - mappings and thresholds
@@ -241,7 +248,7 @@ final class AppState {
             }
         }
         if source.isListening, clickSource.retry.isDue { refreshClickDevices() }
-        if isSettingsOpen { refreshLoginItemStatus() }
+        if isGeneralVisible { refreshLoginItemStatus() }
     }
 
     private func refreshLoginItemStatus() {
@@ -345,7 +352,7 @@ struct RetryDelay {
     private var delay: TimeInterval = 2
     private var deadline: TimeInterval?
 
-    var isDue: Bool { isDue(at: ProcessInfo.processInfo.systemUptime) }
+    var isDue: Bool { deadline != nil && isDue(at: ProcessInfo.processInfo.systemUptime) }
     var canAttempt: Bool { deadline == nil || isDue }
     func isDue(at now: TimeInterval) -> Bool { deadline.map { now >= $0 } ?? false }
     /// The same deadline governs polling and settings-driven syncs such as repeated slider updates.

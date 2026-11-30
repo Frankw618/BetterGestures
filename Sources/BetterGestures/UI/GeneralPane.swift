@@ -127,5 +127,7 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
+        .background { WindowVisibility { state.isGeneralVisible = $0 } }
+        .onDisappear { state.isGeneralVisible = false }
     }
 }
