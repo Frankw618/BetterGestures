@@ -51,11 +51,34 @@ struct PendingWindowShortcut: Sendable {
 
     static func captureTarget(at point: CGPoint, original: [Window], until deadline: DispatchTime,
                               hit: @escaping @MainActor @Sendable (CGPoint) -> CGWindowID? = interactiveWindow(at:),
-                              stack: @escaping @Sendable (CGPoint) -> [Window]? = windows(at:))
+                              info: @escaping @Sendable (CGWindowListOption, CGWindowID) -> [NSDictionary]? = windowInfo)
         -> @Sendable () -> Result<Window, CaptureFailure>? {
         captureOnMain(until: deadline) {
-            frozenTarget(original: original, hit: hit(point), current: stack(point))
+            verifiedTarget(at: point, original: original, hit: hit(point), info: info)
         }
+    }
+
+    static func verifiedTarget(at point: CGPoint, original: [Window], hit: CGWindowID?,
+                               info: (CGWindowListOption, CGWindowID) -> [NSDictionary]?) -> Result<Window, CaptureFailure> {
+        guard let hit else { return .failure(.unavailable) }
+        func reconcile(_ records: [NSDictionary]?) -> Result<Window, CaptureFailure> {
+            frozenTarget(original: original, hit: hit, current: records.map { windows(at: point, in: $0) })
+        }
+        // Windows behind the AppKit hit cannot affect the prefix captured at gesture time.
+        guard let records = info([.optionOnScreenAboveWindow, .optionIncludingWindow], hit) else {
+            return reconcile(info(.optionOnScreenOnly, kCGNullWindowID))
+        }
+        let result = reconcile(records)
+        guard case .success = result else { return result }
+        // Including a relative window can also return an offscreen window. Core Graphics
+        // documents an absent kCGWindowIsOnscreen as offscreen. A malformed value has no
+        // visibility meaning; only then use the old on-screen inventory after a matching prefix.
+        guard let record = records.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == hit }),
+              let visible = record[kCGWindowIsOnscreen as String] else { return .failure(.changed) }
+        guard CFGetTypeID(visible as CFTypeRef) == CFBooleanGetTypeID() else {
+            return reconcile(info(.optionOnScreenOnly, kCGNullWindowID))
+        }
+        return (visible as! Bool) ? result : .failure(.changed)
     }
 
     static func sameStack(_ original: [Window], _ current: [Window], through index: Int?) -> Bool {
@@ -64,10 +87,16 @@ struct PendingWindowShortcut: Sendable {
     }
 
     static func windows(at point: CGPoint) -> [Window]? {
+        windowInfo(.optionOnScreenOnly, kCGNullWindowID).map { windows(at: point, in: $0) }
+    }
+
+    private static func windowInfo(_ options: CGWindowListOption, _ relativeTo: CGWindowID) -> [NSDictionary]? {
+        CGWindowListCopyWindowInfo(options, relativeTo) as? [NSDictionary]
+    }
+
+    private static func windows(at point: CGPoint, in records: [NSDictionary]) -> [Window] {
         // IDs, owners and bounds are public metadata. No pixels, titles or screen capture.
-        guard let records = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
-                as? [NSDictionary] else { return nil }
-        return records.compactMap { record in
+        records.compactMap { record in
             guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds), frame.contains(point),
                   let id = record[kCGWindowNumber as String] as? CGWindowID,

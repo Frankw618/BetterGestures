@@ -39,7 +39,7 @@ struct PointerActionTests {
         let hits = OSAllocatedUnfairLock(initialState: 0)
         let capture = PendingWindowShortcut.captureTarget(at: CGPoint(x: 150, y: 100), original: stack,
             until: .now() + .seconds(2), hit: { _ in hits.withLock { $0 += 1 }; return panel.id },
-            stack: { _ in [panel, sibling] })
+            info: { _, _ in [panel.windowRecord()] })
         let captured = await Task.detached { capture() }.value
         let target = try #require(captured).get()
         let resolver = WindowSurfaceResolver<UInt32>(role: { element in

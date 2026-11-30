@@ -5,6 +5,17 @@ import Testing
 import os
 @testable import BetterGestures
 
+extension PendingWindowShortcut.Window {
+    func windowRecord(visible: Any? = true, frame: CGRect = CGRect(x: 0, y: 0, width: 400, height: 300)) -> NSDictionary {
+        var fields: [String: Any] = [
+            kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+            kCGWindowBounds as String: frame.dictionaryRepresentation
+        ]
+        fields[kCGWindowIsOnscreen as String] = visible
+        return fields as NSDictionary
+    }
+}
+
 struct QueuedPointerShortcutTests {
     typealias Window = PendingWindowShortcut.Window
 
@@ -55,10 +66,11 @@ struct QueuedPointerShortcutTests {
                 #expect(actual == point)
                 counts.withLock { $0.hits += 1 }
                 return target.id
-            }, stack: { actual in
-                #expect(actual == point)
+            }, info: { options, relativeTo in
+                #expect(options == [.optionOnScreenAboveWindow, .optionIncludingWindow])
+                #expect(relativeTo == target.id)
                 counts.withLock { $0.stacks += 1 }
-                return [target]
+                return [target.windowRecord(frame: CGRect(x: point.x, y: point.y, width: 1, height: 1))]
             })
         let result = await Task.detached { capture() }.value
         #expect(result == .success(target))
@@ -66,21 +78,72 @@ struct QueuedPointerShortcutTests {
         #expect(hits == 1 && stacks == 1)
     }
 
-    @Test func anOffscreenMissingOrReassignedWindowCannotBeRaised() {
-        func record(_ window: Window, visible: Bool?) -> NSDictionary {
-            var fields: [String: Any] = [kCGWindowNumber as String: window.id, kCGWindowOwnerPID as String: window.pid]
-            fields[kCGWindowIsOnscreen as String] = visible
-            return fields as NSDictionary
+    @Test func theRelativeSnapshotComparesCoveringWindowsThroughTheHit() {
+        let point = CGPoint(x: 50, y: 50)
+        let outside = Window(id: 40, pid: 123).windowRecord(frame: CGRect(x: 200, y: 200, width: 10, height: 10))
+        let result = PendingWindowShortcut.verifiedTarget(at: point, original: [overlay, a, b], hit: a.id) { options, relativeTo in
+            #expect(options == [.optionOnScreenAboveWindow, .optionIncludingWindow])
+            #expect(relativeTo == a.id)
+            // The original sibling behind the target is absent from this query.
+            return [overlay.windowRecord(), outside, a.windowRecord()]
         }
-        for records: [NSDictionary]? in [nil, [], [record(b, visible: true)], [record(a, visible: false)],
-                                         [record(a, visible: nil)], [record(.init(id: a.id, pid: 777), visible: true)]] {
+        #expect(result == .success(a))
+    }
+
+    @Test func aChangedRelativeSnapshotCannotBeReauthorizedByAnotherRead() {
+        let point = CGPoint(x: 50, y: 50)
+        let overlayRecord = overlay.windowRecord()
+        let otherOwner = Window(id: a.id, pid: 999)
+        let extra = Window(id: 40, pid: 999)
+        let changed: [[NSDictionary]] = [
+            [], [overlayRecord], [a.windowRecord()], [overlayRecord, otherOwner.windowRecord(visible: "unknown")],
+            [overlayRecord, a.windowRecord(visible: false)], [overlayRecord, a.windowRecord(visible: nil)],
+            [overlayRecord, a.windowRecord(frame: .zero)], [extra.windowRecord(), overlayRecord, a.windowRecord()],
+            [a.windowRecord(visible: "unknown"), overlayRecord]
+        ]
+        for records in changed {
+            let result = PendingWindowShortcut.verifiedTarget(at: point, original: [overlay, a, b], hit: a.id) { options, _ in
+                #expect(options == [.optionOnScreenAboveWindow, .optionIncludingWindow])
+                return records
+            }
+            #expect(result == .failure(.changed))
+        }
+    }
+
+    @Test func anUnreadableRelativeSnapshotFallsBackToTheCompleteOnscreenInventory() {
+        let point = CGPoint(x: 50, y: 50)
+        let valid = [overlay.windowRecord(), a.windowRecord(), b.windowRecord()]
+        let unusable: [[NSDictionary]?] = [nil, [overlay.windowRecord(), a.windowRecord(visible: "unknown")]]
+        for relative in unusable {
+            for complete: [NSDictionary]? in [valid, [b.windowRecord()], nil] {
+                var queries = 0
+                let result = PendingWindowShortcut.verifiedTarget(at: point, original: [overlay, a, b], hit: a.id) { options, id in
+                    queries += 1
+                    if queries == 1 {
+                        #expect(options == [.optionOnScreenAboveWindow, .optionIncludingWindow] && id == a.id)
+                        return relative
+                    }
+                    #expect(options == .optionOnScreenOnly && id == kCGNullWindowID)
+                    return complete
+                }
+                #expect(queries == 2)
+                if complete == nil { #expect(result == .failure(.unavailable)) }
+                else if complete?.count == valid.count { #expect(result == .success(a)) }
+                else { #expect(result == .failure(.changed)) }
+            }
+        }
+    }
+
+    @Test func anOffscreenMissingOrReassignedWindowCannotBeRaised() {
+        for records: [NSDictionary]? in [nil, [], [b.windowRecord()], [a.windowRecord(visible: false)],
+                                         [a.windowRecord(visible: nil)], [Window(id: a.id, pid: 777).windowRecord()]] {
             let visible = a.isOnScreen { originalID in
                 #expect(originalID == a.id)
                 return records
             }
             #expect(!visible)
         }
-        #expect(a.isOnScreen { _ in [record(a, visible: true)] })
+        #expect(a.isOnScreen { _ in [a.windowRecord()] })
     }
 
     @Test func aNewlyExposedSiblingCannotInheritTheGestureBeforeAppKitRuns() {
