@@ -12,6 +12,8 @@ Version **1.1.16 (build 34)** uses a single 500 ms deadline for the mouse-up ack
 
 The controlled receiver and Finder Quick Look trials compile the candidate's gesture and window routing sources unchanged. The trial supplies its own system binding for the pointer coordinate, permitted target and event delivery. The original build 31 sources and adapter remain available for the comparison. See the [controlled receiver](Support/FocusAcceptance/README.md) and [Finder trial](Support/QuickLookAcceptance/README.md) for the acceptance commands.
 
+The signed build from `666ec25` passed 343 Swift tests, the C bridge and packaging checks. Across build 31 and the candidate, 234 controlled trials and all ten Finder previews passed on macOS 27.3. The Host app received zero events and every underlying Finder window was preserved. All three dispatch timing comparisons met their thresholds. The gesture recognition and re-drag tests used synthetic input. The local acceptance report is `build.noindex/validation/build-34/acceptance.md`.
+
 ### Installed build 33
 
 On November 29, 2026, the verified build 33 was installed and launched from `~/Applications/BetterGestures.app`. The installed bundle matched the signed candidate, and the rollback slot matched the build 31 bundle that had been running before the update. The personal configuration checksum was unchanged. The local installation record is `build.noindex/validation/build-33/installation.json`.
