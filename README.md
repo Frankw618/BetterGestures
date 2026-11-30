@@ -10,6 +10,8 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 Focused shortcuts still capture the complete on-screen stack at gesture time. After AppKit identifies the window under the pointer, the second query reads that window and the windows in front of it. The original coordinates, owner and covering-window order must still match. An offscreen or missing target cancels delivery. If the relative query is unavailable, the app checks the complete on-screen stack.
 
+On one stable desktop window, 96 warm samples per implementation put the second production check at 142.44 µs median in build 34 and 94.40 µs in build 35. In the two-order controlled comparison, the ordinary-window dispatch median went from 3.15 to 2.78 ms and first-key receipt from 6.56 to 6.39 ms. End-to-end changes varied by window type and run order. The signed build passed 346 Swift tests, bridge and packaging tests, the controlled recipient checks and Finder Quick Look trials. Local results, including the P95 confirmation run, are in `build.noindex/validation/build-35/acceptance.md`.
+
 ### Previous candidate build 34
 
 Version **1.1.16 (build 34)** uses a single 500 ms deadline for the mouse-up acknowledgment that ends a rapid three-finger re-drag. An acknowledgment at the deadline can still permit another re-drag. A later one settles the button once and ends the sequence, whichever callback runs first.
