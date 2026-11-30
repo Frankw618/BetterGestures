@@ -17,6 +17,10 @@ final class TouchPipeline: @unchecked Sendable {
         var accessibilityTrusted = true
         var frontmostExcluded = false
         var optimizeThreeFingerDrag = false
+
+        var gesturesEnabled: Bool { enabled && !frontmostExcluded }
+        var capturesClicks: Bool { gesturesEnabled && accessibilityTrusted }
+        var canOptimizeDrag: Bool { capturesClicks && optimizeThreeFingerDrag }
     }
 
     struct Event: Sendable, Identifiable, Equatable {
@@ -29,6 +33,18 @@ final class TouchPipeline: @unchecked Sendable {
 
         var recognized: Bool { if case .rejected = outcome { false } else { true } }
         var sent: Bool { outcome == .sent }
+
+        var requestsHapticFeedback: Bool {
+            guard let action else { return false }
+            if case .tipTap(.twoAnchors, _) = gesture.kind {
+                return outcome == .pending || outcome == .preview
+            }
+            guard sent else { return false }
+            switch action {
+            case .focusedShortcut, .commandClick: return true
+            case .shortcut: return false
+            }
+        }
     }
 
     struct LiveSnapshot: Sendable {
@@ -97,13 +113,13 @@ final class TouchPipeline: @unchecked Sendable {
         defer { lock.unlock(); finishRedrag?() }
         let previewChanged = settings.previewing != newValue.previewing
         let settingsBindingsChanged = settings.bindings != newValue.bindings
-        let inputPolicyChanged = settings.enabled != newValue.enabled || settingsBindingsChanged ||
+        let inputPolicyChanged = settings.gesturesEnabled != newValue.gesturesEnabled || settingsBindingsChanged ||
             settings.frontmostExcluded != newValue.frontmostExcluded ||
             settings.excludedBundleIDs != newValue.excludedBundleIDs ||
             settings.accessibilityTrusted != newValue.accessibilityTrusted
-        let keepNativeDrag = canOptimizeDrag && newValue.optimizeThreeFingerDrag && !inputPolicyChanged
+        let keepNativeDrag = settings.canOptimizeDrag && newValue.canOptimizeDrag && !inputPolicyChanged
         updateForegroundLocked(newValue.frontmostPID)
-        if inputPolicyChanged || settings.optimizeThreeFingerDrag != newValue.optimizeThreeFingerDrag {
+        if inputPolicyChanged || settings.canOptimizeDrag != newValue.canOptimizeDrag {
             dragTracker = NativeDragReleaseTracker()
             finishRedrag = resetRedragLocked()
             previewDragDevices.removeAll()
@@ -131,10 +147,7 @@ final class TouchPipeline: @unchecked Sendable {
     }
 
     func updateTuning(_ tuning: RecognizerTuning) {
-        lock.withLock {
-            settings.tuning = tuning
-            applyTuningLocked(tuning)
-        }
+        lock.withLock { applyTuningLocked(tuning) }
     }
 
     private func applyTuningLocked(_ tuning: RecognizerTuning) {
@@ -173,7 +186,7 @@ final class TouchPipeline: @unchecked Sendable {
     /// Only the event tap can issue this request and deliver the next logical press.
     func claimRedrag(_ released: TrackpadPress, _ next: TrackpadPress) -> Bool {
         lock.withLock {
-            guard canOptimizeDrag, !drainingDevices, next.generation == deviceGeneration,
+            guard settings.canOptimizeDrag, !drainingDevices, next.generation == deviceGeneration,
                   !awaitingLift.contains(next.device), heldButtons[next.device]?.tokens.isEmpty != false,
                   resumeTracker.claim(released: released, next: next, at: uptime()) else { return false }
             heldButtons[next.device, default: HeldButtons()].tokens[.left] = next.id
@@ -185,7 +198,7 @@ final class TouchPipeline: @unchecked Sendable {
 
     func redragStillActive(_ press: TrackpadPress) -> Bool {
         lock.withLock {
-            canOptimizeDrag && !drainingDevices && resumeTracker.stillActive(press, at: uptime())
+            settings.canOptimizeDrag && !drainingDevices && resumeTracker.stillActive(press, at: uptime())
         }
     }
 
@@ -194,15 +207,11 @@ final class TouchPipeline: @unchecked Sendable {
         return { dragReleaseHandler(active) }
     }
 
-    private var canOptimizeDrag: Bool {
-        settings.optimizeThreeFingerDrag && settings.enabled && settings.accessibilityTrusted && !settings.frontmostExcluded
-    }
-
     /// The event tap owns the native mouse press. Check the touch stream again at the
     /// point where it posts the release, as either the fingers or the setting may have changed.
     func commitDragRelease(_ press: TrackpadPress, post: () -> Bool) -> Bool {
         lock.withLock {
-            guard !drainingDevices, press.generation == deviceGeneration, canOptimizeDrag,
+            guard !drainingDevices, press.generation == deviceGeneration, settings.canOptimizeDrag,
                   heldButtons[press.device]?.tokens[.left] == press.id,
                   dragTracker.canRelease(press, at: uptime()) else { return false }
             dragTracker.invalidatePress()
@@ -215,7 +224,7 @@ final class TouchPipeline: @unchecked Sendable {
     func confirmDragRelease(_ press: TrackpadPress) {
         lock.withLock {
             guard press.generation == deviceGeneration, heldButtons[press.device]?.tokens[.left] == press.id else { return }
-            if canOptimizeDrag { resumeTracker.confirmRelease(press) }
+            if settings.canOptimizeDrag { resumeTracker.confirmRelease(press) }
             clearHeldButton(press)
             // A fresh tap can use the same anchors without restarting their resting clock.
             if previewDragDevices.remove(press.device) != nil, awaitingLift.contains(press.device),
@@ -329,7 +338,7 @@ final class TouchPipeline: @unchecked Sendable {
         case .none: break
         }
         let waiting = awaitingLift.contains(frame.deviceID)
-        let trackDrag = canOptimizeDrag && rawFrame.builtIn && (!waiting || previewDragDevices.contains(frame.deviceID))
+        let trackDrag = settings.canOptimizeDrag && rawFrame.builtIn && (!waiting || previewDragDevices.contains(frame.deviceID))
         var release: TrackpadPress?
         if trackDrag {
             let now = uptime()
@@ -403,14 +412,14 @@ final class TouchPipeline: @unchecked Sendable {
             let device = press.device
             if phase == .up {
                 let orphan = resumeTracker.end(press)
-                if canOptimizeDrag { _ = dragTracker.observe(press, phase: phase, at: uptime()) }
+                if settings.canOptimizeDrag { _ = dragTracker.observe(press, phase: phase, at: uptime()) }
                 clearHeldButton(press)
                 if let orphan, let dragReleaseHandler { return ({ dragReleaseHandler(orphan) }, false) }
                 return (nil, false)
             }
-            guard settings.enabled, settings.accessibilityTrusted else { return (nil, false) }
+            guard settings.capturesClicks else { return (nil, false) }
             let waiting = awaitingLift.contains(device)
-            let trackDrag = canOptimizeDrag && frames[device]?.builtIn == true
+            let trackDrag = settings.canOptimizeDrag && frames[device]?.builtIn == true
             if waiting && !(trackDrag && previewDragDevices.contains(device) && press.button == .left) { return (nil, false) }
             if trackDrag {
                 if let release = dragTracker.observe(press, phase: phase, at: uptime()),
@@ -431,7 +440,7 @@ final class TouchPipeline: @unchecked Sendable {
             let results = recognizer.click(deviceID: device)
             let work = prepare(results, started: started)
             guard case .recognized(let gesture)? = results.last, case .click = gesture.kind else { return (work, false) }
-            if canOptimizeDrag, press.button == .left, frames[device]?.builtIn == true { dragTracker.invalidatePress() }
+            if settings.canOptimizeDrag, press.button == .left, frames[device]?.builtIn == true { dragTracker.invalidatePress() }
             return (work, true)
         }
         work?()

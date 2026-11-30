@@ -59,8 +59,8 @@ struct ConfigStoreTests {
             try store.reload()
             let external = #"{"gestures":{"threeFingerTap":"cmd+t","fourFingerTap":"cmd+q"},"tuning":{"tapMaxDuration":0.3,"holdDuration":3,"future":7},"futureFeature":true,"excludedBundleIDs":["other.app"]}"#
             try Data(external.utf8).write(to: store.fileURL)
-            store.config?.gestures["threeFingerTap"] = nil
-            store.config?.tuning.tapMaxDuration = 0.6
+            store.setBinding(nil, for: .threeFingerTap)
+            store.tuning.tapMaxDuration = 0.6
             try store.save()
             #expect(store.config?.gestures == ["fourFingerTap": "cmd+q"])
             #expect(store.config?.tuning.holdDuration == 3)
@@ -77,14 +77,14 @@ struct ConfigStoreTests {
             try store.reload()
             var other = ConfigStore(fileURL: store.fileURL)
             try other.reload()
-            other.config?.gestures["threeFingerTap"] = "cmd+t"
+            other.setBinding("cmd+t", for: .threeFingerTap)
             try other.save()
             let bytes = try Data(contentsOf: store.fileURL)
-            store.config?.gestures["threeFingerTap"] = nil
+            store.setBinding(nil, for: .threeFingerTap)
             #expect(throws: ConfigStore.Conflict(field: "gestures.threeFingerTap")) { try store.save() }
             #expect(try Data(contentsOf: store.fileURL) == bytes)
             #expect(store.config == other.config)
-            store.config?.gestures["threeFingerTap"] = nil
+            store.setBinding(nil, for: .threeFingerTap)
             try store.save()
             try other.reload()
             #expect(other.config?.gestures["threeFingerTap"] == nil)
@@ -101,11 +101,12 @@ struct ConfigStoreTests {
             #expect(config.resolve().warnings == [.unknownGesture("futureGesture")])
             #expect(try Data(contentsOf: store.fileURL) == old)
 
-            store.config?.tuning.holdDuration = 0.7
+            store.tuning.holdDuration = 0.7
             try store.save()
             let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
             #expect(saved["gestures"] as? [String: String] == ["threeFingerTap": "cmd+click", "futureGesture": "cmd+t"])
             #expect(saved["tuning"] as? [String: Double] == ["holdDuration": 0.7, "futureThreshold": 7])
+            #expect(saved["excludedBundleIDs"] == nil)
         }
     }
 
@@ -114,11 +115,11 @@ struct ConfigStoreTests {
             try store.reload()
             var other = ConfigStore(fileURL: store.fileURL)
             try other.reload()
-            other.config?.tuning.doubleTapWindow = 0.4
+            other.tuning.doubleTapWindow = 0.4
             try other.save()
             let bytes = try Data(contentsOf: store.fileURL)
-            store.config?.tuning.tapMaxDuration = 0.7
-            store.config?.tuning.doubleTapWindow = 0.35
+            store.tuning.tapMaxDuration = 0.7
+            store.tuning.doubleTapWindow = 0.35
             #expect(throws: ConfigStore.Conflict(field: "tuning.doubleTapWindow")) { try store.save() }
             #expect(try Data(contentsOf: store.fileURL) == bytes)
             #expect(store.config == other.config)
@@ -132,7 +133,7 @@ struct ConfigStoreTests {
             #expect(throws: DecodingError.self) { try store.reload() }
             let new = Data("corrupt-B".utf8)
             try new.write(to: store.fileURL)
-            store.config?.gestures["threeFingerTap"] = nil
+            store.setBinding(nil, for: .threeFingerTap)
             #expect(throws: DecodingError.self) { try store.save() }
             #expect(try Data(contentsOf: store.fileURL) == new)
             #expect(!FileManager.default.fileExists(atPath: store.fileURL.appendingPathExtension("bak").path))
@@ -169,7 +170,7 @@ struct ConfigStoreTests {
             let original = store
             DispatchQueue.concurrentPerform(iterations: 2) { index in
                 var editor = original
-                editor.config?.gestures[index == 0 ? "fourFingerTap" : "fiveFingerTap"] = "cmd+t"
+                editor.setBinding("cmd+t", for: index == 0 ? .fourFingerTap : .fiveFingerTap)
                 do { try editor.save() } catch { Issue.record(error) }
             }
             try store.reload()
@@ -197,18 +198,19 @@ struct ConfigStoreTests {
 
     @Test func repairAlsoRestoresUnknownFieldsFromTheLastValidFile() throws {
         try withStore { store in
-            let old = Data(#"{"gestures":{},"newerOption":"keep","tuning":{"newerThreshold":7}}"#.utf8)
+            let old = Data(#"{"gestures":{},"newerOption":"keep","tuning":{"newerThreshold":7},"excludedBundleIDs":["z.app","a.app"]}"#.utf8)
             try old.write(to: store.fileURL)
             try store.reload()
             let broken = Data("{".utf8)
             try broken.write(to: store.fileURL)
             #expect(throws: DecodingError.self) { try store.reload() }
-            store.config?.gestures["fourFingerTap"] = "cmd+t"
+            store.setBinding("cmd+t", for: .fourFingerTap)
             try store.save()
             let data = try Data(contentsOf: store.fileURL)
             let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(json["newerOption"] as? String == "keep")
             #expect(json["tuning"] as? [String: Int] == ["newerThreshold": 7])
+            #expect(json["excludedBundleIDs"] as? [String] == ["z.app", "a.app"])
             #expect(try JSONDecoder().decode(GestureConfig.self, from: data).gestures["fourFingerTap"] == "cmd+t")
             #expect(try Data(contentsOf: store.fileURL.appendingPathExtension("bak")) == broken)
         }

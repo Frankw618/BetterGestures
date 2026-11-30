@@ -14,7 +14,7 @@ struct ConfigStore {
 
     let fileURL: URL
     /// A cold start has no active gestures until a file has been decoded or created.
-    var config: GestureConfig?
+    private(set) var config: GestureConfig?
     private struct Snapshot {
         let config: GestureConfig
         let bytes: Data
@@ -24,6 +24,15 @@ struct ConfigStore {
 
     init(fileURL: URL = Self.defaultFileURL) {
         self.fileURL = fileURL
+    }
+
+    mutating func setBinding(_ text: String?, for gesture: Gesture) {
+        config?.gestures[gesture.rawValue] = text
+    }
+
+    var tuning: RecognizerTuning {
+        get { config?.tuning ?? RecognizerTuning() }
+        set { config?.tuning = newValue }
     }
 
     mutating func reload() throws {
@@ -123,11 +132,6 @@ struct ConfigStore {
             tuning[field.rawValue] = edit
         }
         if json["tuning"] != nil || !tuning.isEmpty { json["tuning"] = tuning }
-        if local.excludedBundleIDs != baseline.excludedBundleIDs {
-            let removed = baseline.excludedBundleIDs.subtracting(local.excludedBundleIDs)
-            let added = local.excludedBundleIDs.subtracting(baseline.excludedBundleIDs)
-            json["excludedBundleIDs"] = disk.excludedBundleIDs.subtracting(removed).union(added).sorted()
-        }
         var result = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         result.append(0x0A)
         return result

@@ -141,6 +141,9 @@ final class InputFilter: @unchecked Sendable {
         return CGEvent.tapIsEnabled(tap: tap)
     }
 
+    /// The main-thread retry poll only checks the event tap when click capture was requested.
+    var needsInstallation: Bool { dragPolicy.withLock { $0.captureClicks } && !isInstalled }
+
     func setClickDevices(_ senders: [UInt64: UInt64], generation: UInt64 = 0) {
         let changed = clickDevices.withLock { before in
             let changed = before.generation != generation || before.map != senders

@@ -56,7 +56,7 @@ final class AppState {
     private(set) var devices: [TouchSource.Device] = []
     private var gestureHistory = GestureHistory()
     var history: [TouchPipeline.Event] { gestureHistory.entries }
-    var lastRecognized: TouchPipeline.Event? { gestureHistory.lastRecognized }
+    var lastRecognized: GestureHistory.Recognition? { gestureHistory.lastRecognized }
 
     @ObservationIgnored private let pipeline = TouchPipeline()
     @ObservationIgnored private lazy var source = TouchSource(prepare: pipeline.prepare,
@@ -64,8 +64,6 @@ final class AppState {
     @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress,
         commitDragRelease: pipeline.commitDragRelease, confirmDragRelease: pipeline.confirmDragRelease,
         claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive)
-    @ObservationIgnored private let logger = DebugLogger()
-    @ObservationIgnored private var pollTimer: Timer?
     @ObservationIgnored private var rescanWork: DispatchWorkItem?
     @ObservationIgnored private var deviceRetry = RetryDelay()
     @ObservationIgnored private var filterRetry = RetryDelay()
@@ -121,8 +119,9 @@ final class AppState {
         if !isAccessibilityTrusted { Accessibility.request() }
 
         // there's no notification for accessibility changes, a cheap poll is enough.
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshStatus() }
+        _ = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.refreshStatus() }
         }
     }
 
@@ -131,16 +130,16 @@ final class AppState {
     /// Set the gesture action from the UI, or remove it with `nil`.
     func setAction(_ action: GestureAction?, for gesture: Gesture) {
         guard hasUsableConfig else { return }
-        configStore.config?.gestures[gesture.rawValue] = action?.text
+        configStore.setBinding(action?.text, for: gesture)
         saveConfig()
     }
 
     /// applied live while sliders move; written to the file with `saveConfig()`.
     var tuning: RecognizerTuning {
-        get { configStore.config?.tuning ?? RecognizerTuning() }
+        get { configStore.tuning }
         set {
-            guard let current = configStore.config?.tuning, current != newValue else { return }
-            configStore.config?.tuning = newValue
+            guard hasUsableConfig, configStore.tuning != newValue else { return }
+            configStore.tuning = newValue
             pipeline.updateTuning(newValue)
         }
     }
@@ -231,8 +230,7 @@ final class AppState {
             isAccessibilityTrusted = trusted
             nativeThreeFingerDragEnabled = nativeDrag
             sync()  // install the event filter if the permission was just granted
-        } else if trusted, isEnabled, hasUsableConfig, !isFrontmostExcluded,
-                  !inputFilter.isInstalled, filterRetry.canAttempt {
+        } else if filterRetry.canAttempt, inputFilter.needsInstallation {
             syncInputFilter(enabled: true)
         }
         if source.isListening, deviceRetry.isDue {
@@ -268,17 +266,17 @@ final class AppState {
         return configStore.config?.excludedBundleIDs.contains(frontmostBundleID) == true
     }
 
-    /// pass settings to the touch side and start or stop listening as needed.
+    /// Pass the same effective click and drag policy to the recognizer and the event filter.
     private func sync() {
-        let gesturesEnabled = isEnabled && hasUsableConfig && !isFrontmostExcluded
-        let strictDrag = gesturesEnabled && isAccessibilityTrusted && optimizeThreeFingerDrag && nativeThreeFingerDragEnabled
-        pipeline.apply(.init(enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
-                             bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning,
-                             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
-                             frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: strictDrag))
-        inputFilter.setStrictDragEnabled(strictDrag)
-        syncInputFilter(enabled: gesturesEnabled && isAccessibilityTrusted)
-        let shouldListen = gesturesEnabled || isDebug || isSettingsOpen
+        let settings = TouchPipeline.Settings(
+            enabled: isEnabled && hasUsableConfig, debug: isDebug, previewing: isSettingsKey,
+            bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning,
+            frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
+            frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: optimizeThreeFingerDrag && nativeThreeFingerDragEnabled)
+        pipeline.apply(settings)
+        inputFilter.setStrictDragEnabled(settings.canOptimizeDrag)
+        syncInputFilter(enabled: settings.capturesClicks)
+        let shouldListen = settings.gesturesEnabled || isDebug || isSettingsOpen
         if shouldListen, !source.isListening {
             startListening()
         } else if !shouldListen, source.isListening {
@@ -321,10 +319,10 @@ final class AppState {
         if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed() } else { deviceRetry.reset() }
         refreshClickDevices()
         for d in devices {
-            logger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),
-                               d.builtIn ? "built-in" : "external", d.familyID, d.width, d.height))
+            DebugLogger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),
+                                    d.builtIn ? "built-in" : "external", d.familyID, d.width, d.height))
         }
-        if devices.isEmpty { logger.emit("[device] no multitouch device found") }
+        if devices.isEmpty { DebugLogger.emit("[device] no multitouch device found") }
     }
 
     /// device plugged/unplugged or woke from sleep: rescan. a bluetooth device can show up in iokit

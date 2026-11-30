@@ -29,7 +29,7 @@ final class DebugLogger: @unchecked Sendable {
     }
 
     func enqueue(_ line: String) {
-        enqueue { [self] in emit(line) }
+        enqueue { Self.emit(line) }
     }
 
     private func enqueue(_ write: @escaping @Sendable () -> Void) {
@@ -53,8 +53,8 @@ final class DebugLogger: @unchecked Sendable {
         if frame.touches.isEmpty {
             // the device sends a few empty frames after fingers lift; only print the first.
             guard let start = s.contactStart else { return }
-            emit(String(format: "%@  -- lifted: duration=%.0fms frames=%d maxFingers=%d",
-                        prefix, (frame.timestamp - start) * 1000, s.contactFrames, s.maxFingers))
+            Self.emit(String(format: "%@  -- lifted: duration=%.0fms frames=%d maxFingers=%d",
+                             prefix, (frame.timestamp - start) * 1000, s.contactFrames, s.maxFingers))
             s.contactStart = nil
             s.contactFrames = 0
             s.maxFingers = 0
@@ -71,10 +71,10 @@ final class DebugLogger: @unchecked Sendable {
             line += String(format: " | id=%d %@ pos(%.3f,%.3f) v(%+.2f,%+.2f) p=%.1f",
                            t.id, t.phase.rawValue, t.x, t.y, t.vx, t.vy, t.pressure)
         }
-        emit(line)
+        Self.emit(line)
     }
 
-    func emit(_ line: String) {
+    static func emit(_ line: String) {
         print(line)
         Self.log.info("\(line, privacy: .public)")
     }

@@ -1,13 +1,14 @@
 struct GestureHistory {
+    typealias Recognition = (id: UInt64, gesture: Gesture)
+
     private(set) var entries: [TouchPipeline.Event] = []
-    private(set) var lastRecognized: TouchPipeline.Event?
+    private(set) var lastRecognized: Recognition?
     private var clearedThrough: UInt64 = 0
 
     mutating func record(_ event: TouchPipeline.Event) {
         guard event.id > clearedThrough else { return }
-        if event.recognized, event.id > (lastRecognized?.id ?? 0) ||
-            (event.id == lastRecognized?.id && lastRecognized?.outcome == .pending) {
-            lastRecognized = event
+        if event.recognized, event.id > (lastRecognized?.id ?? 0) {
+            lastRecognized = (event.id, event.gesture)
         }
         if let index = entries.firstIndex(where: { $0.id == event.id }) {
             if entries[index].outcome == .pending { entries[index] = event }

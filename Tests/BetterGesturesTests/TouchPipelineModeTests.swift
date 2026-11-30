@@ -55,7 +55,7 @@ struct TouchPipelineModeTests {
         case .enterAndLeavePreview: settings.previewing = true
         case .enterAndLeaveExcludedApp:
             settings.frontmostPID = 20
-            settings.enabled = false
+            settings.frontmostExcluded = true
         case .changeForeground, .changeForegroundAndReturn:
             pipeline.updateFrontmostPID(20)
             if change == .changeForeground { settings.frontmostPID = 20 }
@@ -294,7 +294,7 @@ struct TouchPipelineModeTests {
         let mapped: [GestureCore.Gesture: GestureAction] = [.threeFingerTap: .commandClick]
         let modes = [TouchPipeline.Settings(enabled: true, previewing: true, bindings: mapped),
                      .init(enabled: false, bindings: mapped),
-                     .init(enabled: false, bindings: mapped, frontmostExcluded: true),
+                     .init(enabled: true, bindings: mapped, frontmostExcluded: true),
                      .init(enabled: false, previewing: true, bindings: mapped),
                      .init(enabled: false, previewing: true, bindings: mapped, frontmostExcluded: true)]
         for settings in modes {
@@ -304,6 +304,40 @@ struct TouchPipelineModeTests {
             try #require(received.wait(timeout: .now() + 2) == .success)
         }
         #expect(results.withLock { $0 } == [.preview, .disabled, .excludedApplication, .disabled, .excludedApplication])
+    }
+
+    @Test func exclusionKeepsMappedPhysicalClicksNativeEvenWhileListening() {
+        let pipeline = TouchPipeline { _, _, _ in
+            Issue.record("An excluded app cannot reserve a click action")
+            return { .sent }
+        }
+        pipeline.apply(.init(enabled: true, debug: false, previewing: true,
+                             bindings: [.threeFingerClick: .commandClick], frontmostExcluded: true,
+                             optimizeThreeFingerDrag: true))
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        let press = TrackpadPress(device: 1, button: .left, id: 1, generation: pipeline.clickDeviceGeneration)
+        #expect(!pipeline.handlePress(press, .down))
+        #expect(!pipeline.handlePress(press, .up))
+        #expect(pipeline.latestEventID() == 0)
+    }
+
+    @Test func enablingGesturesInsideAnExcludedAppKeepsTheExistingRecognition() throws {
+        let pipeline = TouchPipeline { _, _, _ in
+            Issue.record("An excluded application cannot reserve an action")
+            return { .sent }
+        }
+        let received = DispatchSemaphore(value: 0)
+        pipeline.setEventHandler { event in
+            #expect(event.outcome == .excludedApplication)
+            received.signal()
+        }
+        var settings = TouchPipeline.Settings(bindings: [.threeFingerTap: .commandClick], frontmostExcluded: true)
+        pipeline.apply(settings)
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        settings.enabled = true
+        pipeline.apply(settings)
+        pipeline.handle(frame(1.05, device: 1, fingers: 0))
+        try #require(received.wait(timeout: .now() + 2) == .success)
     }
 
     @Test(arguments: [false, true])

@@ -5,6 +5,17 @@ import os
 @testable import BetterGestures
 
 struct InputFilterTests {
+    @Test func installationIsOnlyNeededWhileCapturingClicks() {
+        let filter = InputFilter(handlePress: { _, _ in false }, hardwareButtonDown: { _ in false })
+        #expect(!filter.needsInstallation)
+        filter.setStrictDragEnabled(true)
+        #expect(!filter.needsInstallation)
+        filter.setCaptureClicks(true)
+        #expect(filter.needsInstallation)
+        filter.setCaptureClicks(false)
+        #expect(!filter.needsInstallation)
+    }
+
     @Test func repeatedSettingsSyncDoesNotRetryOrExtendAnExistingBackoff() {
         var retry = RetryDelay()
         var calls = 0
