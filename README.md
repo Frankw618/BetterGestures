@@ -6,7 +6,9 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Candidate build 33
+### Installed build 33
+
+On November 29, 2026, the verified build 33 was installed and launched from `~/Applications/BetterGestures.app`. The installed bundle matched the signed candidate, and the rollback slot matched the build 31 bundle that had been running before the update. The personal configuration checksum was unchanged. The local installation record is `build.noindex/validation/build-33/installation.json`.
 
 Version **1.1.16 (build 33)** resolves a focused control to its nearest window, sheet or drawer when the Accessibility provider omits its top-level element. It follows the parent chain within the gesture deadline. If a parent link is missing, an ordinary window can still identify itself by listing the last known element as its direct child. This prevents a sheet's text field from authorizing a shortcut to its mother window.
 
@@ -22,7 +24,7 @@ On November 29, 2026, the build 32 verification run on macOS 27.3 passed 329 Swi
 
 The three benchmark paths met the dispatch thresholds. On the ordinary double-`noValue` path, median dispatch rose from 3.02 to 4.02 ms and median first-key receipt from 5.48 to 9.58 ms. The development checkout keeps the full acceptance report at `build.noindex/validation/build-32/acceptance.md`. Git excludes the generated `build.noindex/` and `rollbacks.noindex/` directories.
 
-### Installed build 31
+### Previous build 31
 
 Version **1.1.16 (build 31)** keeps the focused-window shortcut working when an application can identify its key window but does not expose a list of all its windows. A background target still requires a successful focus change. Finder Quick Look continues to use the captured window directly.
 
