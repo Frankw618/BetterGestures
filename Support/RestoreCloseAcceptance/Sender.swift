@@ -222,9 +222,10 @@ final class Trial {
         let rpid = try pid("receiver"), sourcePID = try pid(sourceRole)
         guard let x = try window("receiver",targetKey)["x"] as? Double, let y = try window("receiver",targetKey)["y"] as? Double else { throw TrialFailure.failed("Missing point") }
         let tag = Int64(0x4247523900000000) | Int64(UInt32(truncatingIfNeeded: serial))
+        let injectCommandChange = name == "failed-after-activation"
         Probe.state.withLock {
             $0 = .init(target: .init(pid:rpid,id:targetID,point:CGPoint(x:x,y:y),tag:tag))
-            $0.injectCommandChange = name == "failed-after-activation"
+            $0.injectCommandChange = injectCommandChange
         }
         let started = ProcessInfo.processInfo.systemUptime
         summary = ["scenario":name, "source":sourceID, "target":targetID, "tag":tag, "before":snapshot(sourceRole),
