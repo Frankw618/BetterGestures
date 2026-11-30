@@ -178,6 +178,23 @@ final class Trial {
         let result = ShortcutSender.capture(.focusedShortcut(shortcut), context:ctx, until:.now() + .milliseconds(500))()
         return (result,Probe.state.withLock { $0.sent })
     }
+    func verifyRestoredHost(_ id: UInt32, tag: Int64) throws {
+        let host = try pid("host")
+        try check(front() == host && snapshot("host")["key"] as? UInt32 == id,"Host did not regain its original key window")
+        let original = Probe.state.withLock { $0 }
+        defer { Probe.state.withLock { $0 = original } }
+        Probe.state.withLock { $0 = .init(target: .init(pid:host,id:id,point:.zero,tag:tag)) }
+        for down in [true,false] {
+            guard let event = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:down) else { throw TrialFailure.failed("Failed to create key proof") }
+            event.flags = []
+            Probe.post(event,recipient:host)
+        }
+        try wait("Restored key did not reach Host A2's window handler") {
+            receipts("host",tag:tag).contains { $0["kind"] as? String == "restoredWindowKey" && $0["id"] as? UInt32 == id }
+        }
+        try check(front() == host && snapshot("host")["key"] as? UInt32 == id,"Focus changed during Host key proof")
+        summary["restoredKeyEvents"] = receipts("host",tag:tag)
+    }
     #endif
     static func preflight() -> Bool { AXIsProcessTrusted() && CGPreflightPostEventAccess() }
     func prepare() throws {
@@ -196,11 +213,13 @@ final class Trial {
         case "cross-profile": behavior = "profile"
         case "same-tab", "cross-tab": behavior = "tab"
         case "cross-sheet": behavior = "sheet"
-        case "same-ignore", "cross-ignore", "fenced-user-selected": behavior = "ignore"
+        case "retained-close", "retained-last-window": behavior = "retainedClose"
+        case "same-ignore", "cross-ignore", "fenced-user-selected", "retained-order-out": behavior = "ignore"
         default: behavior = "close"
         }
         let delay: Int
-        if name.hasPrefix("fenced-") { delay = 1500 }
+        if name == "retained-order-out" { delay = 1800 }
+        else if name.hasPrefix("fenced-") { delay = 1500 }
         else if name == "rapid-cross" { delay = 385 }
         else if name.contains("late") { delay = 1000 }
         else if prototype || same || name == "user-switch" || name == "origin-gone" { delay = 230 }
@@ -217,6 +236,10 @@ final class Trial {
             try check(AXUIElementCopyAttributeValue(receiver,kAXFocusedWindowAttribute as CFString,&value) == .success,"Missing actual AX window")
         }
         try activate(sourceRole, sourceKey)
+        if name == "retained-last-window" {
+            try command("receiver","withdraw",["window":"one"])
+            try check(try window("receiver","one")["visible"] as? Bool == false,"B1 remained visible before the close")
+        }
         let targetKey = name == "already" ? "one" : "two"
         let targetID = try id("receiver",targetKey), sourceID = try id(sourceRole,sourceKey)
         let rpid = try pid("receiver"), sourcePID = try pid(sourceRole)
@@ -254,14 +277,15 @@ final class Trial {
             let context = ActionContext(excludedBundleIDs:[], frontmostPID:sourcePID, requiresOriginalForeground:false,
                                         closeCompletion:name == "rapid-cross" ? completion : nil, isCurrent:{true})
             let prepared = ShortcutSender.capture(.focusedShortcut(shortcut), context:context, until:.now() + .milliseconds(500))
-            if name == "user-switch" || name == "origin-gone" {
+            if name == "user-switch" || name == "origin-gone" || name == "retained-order-out" {
                 let directory = Probe.directory
-                let switchScene = name == "user-switch"
+                let intervention = name
                 DispatchQueue.global().async {
                     let takeover = Trial("takeover")
                     do {
                         try takeover.wait("No W before takeover") { takeover.receipts("receiver",tag:tag).contains { $0["kind"] as? String == "queued" } }
-                        if switchScene { try takeover.activate("third","one") }
+                        if intervention == "user-switch" { try takeover.activate("third","one") }
+                        else if intervention == "retained-order-out" { try takeover.command("receiver","withdraw",["window":"two"]) }
                         else { try takeover.command("host","retire",["window":"two"]) }
                     } catch {
                         try? String(describing:error).write(to: directory.appendingPathComponent("takeover-error.txt"),atomically:true,encoding:.utf8)
@@ -351,23 +375,42 @@ final class Trial {
                 summary["siblingEvents"] = receipts("receiver",tag:tag+1)
                 Probe.state.withLock { $0 = first }
             }
+            if name == "retained-order-out" {
+                try check(outcome == .close(.restored),"Withdrawn target did not report focus restoration")
+                try wait("Host did not observe the return to A2", seconds:0.45) {
+                    front() == sourcePID && snapshot(sourceRole)["key"] as? UInt32 == sourceID
+                }
+                let target = try window("receiver","two")
+                try check(target["visible"] as? Bool == false && target["retained"] as? Bool == true,"Independent withdrawal did not retain B2")
+                let first = Probe.state.withLock { $0 }
+                let refused = try tryFollowup("receiver","one",tag+1)
+                try check(refused.0 == .closeDeferred && refused.1 == 0,"Order-out released a pending close before the app handled it")
+                try check(!receipts("receiver",tag:tag).contains { ["handled","unhandled"].contains($0["kind"] as? String ?? "") },"Overlap with old command was not established")
+                try check(receipts("receiver",tag:tag+1).isEmpty && front() == sourcePID,"Sibling focus or input was redirected")
+                summary["siblingOutcome"] = refused.0.receiptName
+                summary["deferredBeforeOldHandler"] = true
+                Probe.state.withLock { $0 = first }
+            }
             #else
             throw TrialFailure.failed("Prototype binary supports only the unprotected experiment")
             #endif
         }
         try wait("No window handled the tagged close") { receipts("receiver",tag:tag).contains { $0["kind"] as? String == "handled" } }
-        let expectedHandler = prototype || name == "fenced-user-selected" ? sourceID : targetID
+        let expectedHandler = name == "retained-order-out" ? try id("receiver","one") :
+            (prototype || name == "fenced-user-selected" ? sourceID : targetID)
         let events = receipts("receiver",tag:tag)
         let handlers = events.filter { $0["kind"] as? String == "handled" }
         summary["handler"] = handlers
         try check(handlers.count == 1 && handlers.first?["id"] as? UInt32 == expectedHandler,"Wrong or repeated handler")
-        if behavior == "close" || behavior == "profile" {
+        if behavior == "close" || behavior == "profile" || behavior == "retainedClose" {
             let expectedClosed = prototype ? sourceKey : targetKey
             try wait("Expected window still visible") { (try? window("receiver",expectedClosed)["visible"] as? Bool) == false }
         } else if behavior == "tab" {
             try wait("Expected original tab to close") { snapshot("receiver")["tabs"] as? Int == 1 && snapshot("receiver")["activeTab"] as? Int == 1 }
         } else if behavior == "sheet" {
             try wait("Expected sheet not attached") { snapshot("receiver")["sheet"] as? Bool == true }
+        } else if name == "retained-order-out" {
+            try check(try window("receiver","one")["visible"] as? Bool == true,"Late ignored W unexpectedly closed B1")
         } else { try check(try window("receiver",targetKey)["visible"] as? Bool == true,"Ignored window closed") }
         if prototype {
             try check(try window("receiver","two")["visible"] as? Bool == true,"Control did not preserve targeted window")
@@ -378,6 +421,17 @@ final class Trial {
             let finalPID = try pid(finalRole)
             try wait("Final focus is not original/explicit takeover") { front() == finalPID && snapshot(finalRole)["key"] as? UInt32 == finalID }
         }
+        #if PRODUCTION
+        if behavior == "retainedClose" {
+            let target = try window("receiver",targetKey)
+            try check(target["retained"] as? Bool == true && target["id"] as? UInt32 == targetID,"Closed NSWindow was released or reassigned")
+            let sibling = try id("receiver","one")
+            if name == "retained-close" {
+                try check(receipts("receiver",tag:0).contains { $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == sibling && ($0["time"] as? Double ?? 0) >= started },"Surviving B1 never became key")
+            } else { try check(try window("receiver","one")["visible"] as? Bool == false,"Last-window test retained another visible window") }
+            try verifyRestoredHost(sourceID,tag:tag+1)
+        }
+        #endif
         let sent = Probe.state.withLock { ($0.sent,$0.denied) }
         try check(sent.0 == 4 && sent.1 == 0,"Incomplete or unexpected chord")
         try check(receipts("host",tag:tag).isEmpty && receipts("third",tag:tag).isEmpty,"Chord reached a different process")

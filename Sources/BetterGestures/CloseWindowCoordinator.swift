@@ -209,7 +209,12 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         if focused == old.target { return previous.origin }
         guard focused.pid == old.target.pid, !input.hasKeyChange(since: previous.input) else { return nil }
         let previousTarget = environment(old.target, until: min(previous.deadline, .now() + .milliseconds(60)))
-        return previousTarget.effect(since: old.snapshot) == .closed ? previous.origin : nil
+        switch previousTarget.effect(since: old.snapshot) {
+        case .closed: return previous.origin
+        case .withdrawn(let sibling?) where sibling == focused && previous.origin.window.pid != sibling.pid:
+            return previous.origin
+        default: return nil
+        }
     }
 
     private func schedulePoll(_ job: Return) {
@@ -357,6 +362,16 @@ enum CloseReturnPolicy {
         if current == origin && front == origin.pid { return .finish(.restored) }
         if clicked { return .finish(.userChanged) }
         if let front, front != target.pid && front != origin.pid { return .finish(.userChanged) }
+        if case .withdrawn(let keyWindow) = effect {
+            // A nil keyWindow here means the environment positively verified the absence
+            // of a key window. A failed AX read produces .unavailable instead.
+            guard !pressedKey, front == target.pid, current == keyWindow else { return .finish(.userChanged) }
+            if let keyWindow, keyWindow.pid != target.pid || keyWindow == target { return .finish(.userChanged) }
+            guard expired else { return .wait }
+            // Returning to another process cannot select a new key window in this one.
+            // A retained, ordered-out target is not evidence for releasing its routing fence.
+            return origin.pid != target.pid ? .restore : .finish(.unconfirmed)
+        }
         if let current, current != target {
             guard !pressedKey, current.pid == target.pid else { return .finish(.userChanged) }
             // AppKit may select the surviving sibling before WindowServer/AX have

@@ -47,6 +47,16 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 @end
 
 @implementation TrialWindow
+- (void)sendEvent:(NSEvent *)event {
+    if ((event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) && event.keyCode == 0 && event.CGEvent) {
+        uint64_t tag = CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUserData);
+        if ((tag >> 32) == 0x42475239) {
+            if (event.type == NSEventTypeKeyDown) logEvent(@"restoredWindowKey",self,tag);
+            return;
+        }
+    }
+    [super sendEvent:event];
+}
 - (BOOL)isAccessibilityFocused {
     return [behavior isEqual:@"profile"] ? NO : [super isAccessibilityFocused];
 }
@@ -73,6 +83,7 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
     NSInteger windowID = self.windowNumber;
     [self performClose:nil];
     logEvent(@"closed", self, receiptTag);
+    if ([behavior isEqual:@"retainedClose"]) return;
     if (key && !self.visible) {
         closedWindows[key] = @{@"id":@(windowID), @"visible":@NO, @"minimized":@NO};
         [windows removeObjectForKey:key];
@@ -93,6 +104,10 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
     uint64_t tag = cg ? CGEventGetIntegerValueField(cg, kCGEventSourceUserData) : 0;
     if ((tag >> 32) != 0x42475239) { [super sendEvent:event]; return; }
     record(event.type == NSEventTypeKeyDown ? @"down" : (event.type == NSEventTypeKeyUp ? @"up" : @"modifier"), self.keyWindow, tag, event);
+    if ((event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) && event.keyCode == 0) {
+        [super sendEvent:event];
+        return;
+    }
     if (event.type == NSEventTypeKeyDown && event.keyCode == 13 && (event.modifierFlags & NSEventModifierFlagCommand)) {
         logEvent(@"queued", self.keyWindow, tag);
         NSInteger atDispatch = generation;
@@ -157,7 +172,7 @@ static NSDictionary *snapshot(void) {
     NSMutableDictionary *items = closedWindows.mutableCopy ?: [NSMutableDictionary dictionary];
     for (NSString *key in windows) {
         NSWindow *w = windows[key]; NSRect f = w.frame;
-        items[key] = @{@"id":@(w.windowNumber), @"visible":@(w.visible), @"minimized":@(w.miniaturized),
+        items[key] = @{@"id":@(w.windowNumber), @"visible":@(w.visible), @"minimized":@(w.miniaturized), @"retained":@YES,
             @"x":@(NSMidX(f)), @"y":@(CGDisplayBounds(CGMainDisplayID()).size.height-NSMidY(f))};
     }
     return @{@"pid":@(getpid()), @"command":@(command), @"time":@(now()), @"windows":items,
@@ -217,6 +232,10 @@ int main(int argc, char **argv) {
                 } else if ([op isEqual:@"yield"] && command != lastYield) {
                     NSRunningApplication *to = fixturePID(req[@"to"]);
                     if (to) [app yieldActivationToApplication:to]; lastYield = command;
+                } else if ([op isEqual:@"withdraw"]) {
+                    NSWindow *window = windows[req[@"window"]];
+                    [window orderOut:nil];
+                    logEvent(@"orderedOut",window,0);
                 } else if ([op isEqual:@"retire"]) {
                     NSString *key = req[@"window"];
                     NSWindow *w = windows[key];

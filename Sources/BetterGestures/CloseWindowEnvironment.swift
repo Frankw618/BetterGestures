@@ -27,6 +27,8 @@ final class CloseWindowEnvironment {
 
     enum Effect: Equatable {
         case unavailable, unchanged, closed, closedWithDialog, closedWithoutDialogProof, tabChanged, dialog, newDialog
+        /// The previous surface is still in WindowServer's inventory. nil means proven keyless.
+        case withdrawn(keyWindow: Window?)
     }
 
     struct InputStamp: Equatable, Sendable {
@@ -214,14 +216,8 @@ final class CloseWindowEnvironment {
         guard let same = sameProcess(as: snapshot) else { return .unavailable }
         if !same { return .closed }
         let app = AXUIElementCreateApplication(target.pid)
-        var presence = CloseWindowPresence.read(target, records: CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [NSDictionary],
+        let presence = CloseWindowPresence.read(target, records: CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [NSDictionary],
                                                all: { CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] })
-        // A retained ordered-out WindowServer record can outlive the actual AX window.
-        // A timeout, a hidden window, or a window which merely changed Spaces cannot prove destruction.
-        if presence == .offscreen, let original = snapshot.element,
-           case .unavailable(.axError(AXError.invalidUIElement.rawValue)) = lookup.readRole(original) {
-            presence = .destroyed
-        }
         let destroyed = presence == .destroyed && snapshot.wasOnScreen
         guard current() else { return destroyed ? .closedWithoutDialogProof : .unavailable }
         let dialog = hasDialog(in: app)
@@ -238,12 +234,42 @@ final class CloseWindowEnvironment {
         if dialog == true {
             return newTargetSheet(since: snapshot, app: app) ? .newDialog : .dialog
         }
+        if dialog == false, presence == .offscreen, snapshot.wasOnScreen, let original = snapshot.element,
+           let effect = focusAfterWithdrawal(of: original, in: app) {
+            return effect
+        }
         guard dialog == false, presence == .visible, let original = snapshot.element,
               lookup.identity(of: original) == target, current() else { return .unavailable }
         if let previous = snapshot.tabs, let now = tabState(in: original), now.closedSelectedTab(from: previous), current() {
             return .tabChanged
         }
         return current() ? .unchanged : .unavailable
+    }
+
+    /// Closing a retained NSWindow and simply ordering it out can produce the same AX destruction
+    /// notification and invalid element. Identify who now owns focus; neither signal acknowledges W.
+    private func focusAfterWithdrawal(of original: AXUIElement, in app: AXUIElement) -> Effect? {
+        guard current(), foregroundPID() == target.pid,
+              case .value(false) = lookup.readBoolean(app, kAXHiddenAttribute),
+              case .value(true) = lookup.readBoolean(app, kAXFrontmostAttribute),
+              case .unavailable(.axError(AXError.invalidUIElement.rawValue)) = lookup.readRole(original) else { return nil }
+        let key: AXUIElement
+        switch lookup.readElement(app, kAXFocusedWindowAttribute) {
+        case .value(let element): key = element
+        case .unavailable(.noValue): return hasNoKeyWindow() ? .withdrawn(keyWindow: nil) : nil
+        case .unavailable: return nil
+        }
+        guard case .value(let windows) = lookup.elements(app, kAXWindowsAttribute),
+              let keyboard = keyboardSurface(), case .value(kAXStandardWindowSubrole) = lookup.readString(key, kAXSubroleAttribute),
+              case .value(false) = lookup.readBoolean(key, kAXMinimizedAttribute) else { return nil }
+        let sibling = CloseWindowPresence.withdrawnSibling(target: target, original: original, key: key,
+            keyboard: keyboard.element, windows: windows, verifiedWindow: { window in
+                guard self.dialogState(of: window) == false else { return nil }
+                return self.lookup.identity(of: window)
+            })
+        guard let sibling, current(), case .value(let stillKey) = lookup.readElement(app, kAXFocusedWindowAttribute),
+              CFEqual(key, stillKey), foregroundPID() == target.pid, current() else { return nil }
+        return .withdrawn(keyWindow: sibling)
     }
 
     /// Look for an active modal window or an attached sheet even if AXFocusedWindow reports its parent.
@@ -445,19 +471,40 @@ enum CloseWindowPresence {
         if records.isEmpty {
             // Recheck the complete WindowServer inventory, including windows outside this Space.
             // No session, malformed records, and an empty inventory do not prove absence.
-            guard let all = all(), !all.isEmpty, all.allSatisfy({ record in
-                guard let id = record[kCGWindowNumber as String] as? CGWindowID else { return false }
-                return id != target.id
-            }) else { return .unknown }
-            return .destroyed
+            guard let all = all(), !all.isEmpty,
+                  all.allSatisfy({ $0[kCGWindowNumber as String] as? CGWindowID != nil }) else { return .unknown }
+            let matches = all.filter { $0[kCGWindowNumber as String] as? CGWindowID == target.id }
+            if matches.isEmpty { return .destroyed }
+            // A retained offscreen window may be absent from the exact query but present in the
+            // complete inventory. A conflicting visible record or recycled ID is inconclusive.
+            guard matches.count == 1, let record = matches.first else { return .unknown }
+            return visibility(of: record, for: target) == .offscreen ? .offscreen : .unknown
         }
-        guard records.count == 1, let record = records.first,
-              record[kCGWindowOwnerPID as String] as? pid_t == target.pid,
+        guard records.count == 1, let record = records.first else { return .unknown }
+        return visibility(of: record, for: target)
+    }
+
+    private static func visibility(of record: NSDictionary, for target: PendingWindowShortcut.Window) -> Self {
+        guard record[kCGWindowOwnerPID as String] as? pid_t == target.pid,
               record[kCGWindowNumber as String] as? CGWindowID == target.id else { return .unknown }
         // Core Graphics omits the visibility key for an offscreen window.
         guard let visible = record[kCGWindowIsOnscreen as String] else { return .offscreen }
         guard CFGetTypeID(visible as CFTypeRef) == CFBooleanGetTypeID() else { return .unknown }
         return (visible as! Bool) ? .visible : .offscreen
+    }
+
+    static func withdrawnSibling<Element: Hashable>(target: PendingWindowShortcut.Window, original: Element, key: Element,
+                                                   keyboard: Element, windows: [Element],
+                                                   verifiedWindow: (Element) -> PendingWindowShortcut.Window?) -> PendingWindowShortcut.Window? {
+        guard key == keyboard, !windows.contains(original), windows.contains(key), Set(windows).count == windows.count else { return nil }
+        var ids = Set<CGWindowID>()
+        var sibling: PendingWindowShortcut.Window?
+        for window in windows {
+            guard let identity = verifiedWindow(window), identity.pid == target.pid,
+                  identity != target, ids.insert(identity.id).inserted else { return nil }
+            if window == key { sibling = identity }
+        }
+        return sibling
     }
 }
 

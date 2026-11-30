@@ -5,7 +5,7 @@ require 'fileutils'
 require 'timeout'
 raise 'usage: run.rb PREPARED_DIRECTORY CASE...' if ARGV.length < 2
 out = File.realpath(ARGV.shift)
-safe = %w[unprotected same-window cross-window already cross-tab same-tab cross-sheet cross-ignore same-ignore same-late cross-late user-switch fenced-late origin-gone cross-profile rapid-cross failed-after-activation fenced-user-selected]
+safe = %w[unprotected same-window cross-window already cross-tab same-tab cross-sheet cross-ignore same-ignore same-late cross-late user-switch fenced-late origin-gone cross-profile rapid-cross failed-after-activation fenced-user-selected retained-close retained-last-window retained-order-out]
 raise 'unknown scenario' unless (ARGV - safe).empty?
 manifest = JSON.parse(File.read(File.join(out,'inputs.json')))
 expected_runner = manifest.fetch('inputs').fetch('Support/RestoreCloseAcceptance/run.rb')

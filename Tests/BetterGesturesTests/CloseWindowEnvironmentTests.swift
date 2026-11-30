@@ -125,9 +125,41 @@ struct CloseWindowEnvironmentTests {
         let other: NSDictionary = [kCGWindowNumber as String: 9, kCGWindowOwnerPID as String: 25]
         #expect(CloseWindowPresence.read(target, records: [], all: { [other] }) == .destroyed)
         #expect(CloseWindowPresence.read(target, records: [offscreen], all: { [] }) == .offscreen)
-        #expect(CloseWindowPresence.read(target, records: [], all: { [offscreen] }) == .unknown)
+        #expect(CloseWindowPresence.read(target, records: [], all: { [offscreen] }) == .offscreen)
+        let visible: NSDictionary = [kCGWindowNumber as String: 8, kCGWindowOwnerPID as String: 25, kCGWindowIsOnscreen as String: true]
+        #expect(CloseWindowPresence.read(target, records: [], all: { [visible] }) == .unknown)
+        let reused: NSDictionary = [kCGWindowNumber as String: 8, kCGWindowOwnerPID as String: 26]
+        #expect(CloseWindowPresence.read(target, records: [], all: { [reused] }) == .unknown)
+        #expect(CloseWindowPresence.read(target, records: [], all: { [offscreen, offscreen] }) == .unknown)
         #expect(CloseWindowPresence.read(target, records: [], all: { [] }) == .unknown)
         #expect(CloseWindowPresence.read(target, records: nil, all: { [other] }) == .unknown)
         #expect(CloseWindowPresence.read(target, records: [], all: { [NSDictionary()] }) == .unknown)
+    }
+
+    @Test func withdrawnSurfaceRequiresTheSameVerifiedSiblingInAXAndSystemFocus() {
+        let target = PendingWindowShortcut.Window(id: 8, pid: 25)
+        let sibling = PendingWindowShortcut.Window(id: 9, pid: 25)
+        func result(_ windows: [Int], key: Int = 2, keyboard: Int = 2) -> PendingWindowShortcut.Window? {
+            CloseWindowPresence.withdrawnSibling(target: target, original: 1, key: key, keyboard: keyboard,
+                windows: windows, verifiedWindow: { element in
+                    switch element {
+                    case 1, 3: target // Original AX element or an alias of the target.
+                    case 2, 4: sibling
+                    case 5: .init(id: 9, pid: 27)
+                    case 6: .init(id: 10, pid: 25)
+                    default: nil // Modal, unreadable, minimized or otherwise unverified window.
+                    }
+                })
+        }
+        #expect(result([2]) == sibling)
+        #expect(result([2, 6]) == sibling)
+        #expect(result([1, 2]) == nil)
+        #expect(result([2, 3]) == nil)
+        #expect(result([2, 4]) == nil)
+        #expect(result([2, 5]) == nil)
+        #expect(result([2, 7]) == nil)
+        #expect(result([2, 2]) == nil)
+        #expect(result([2, 6], keyboard: 6) == nil)
+        #expect(result([], key: 2) == nil)
     }
 }

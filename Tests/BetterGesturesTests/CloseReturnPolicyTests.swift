@@ -32,6 +32,29 @@ struct CloseReturnPolicyTests {
             effect: .closed, clicked: false, pressedKey: true, expired: false) == .finish(.userChanged))
     }
 
+    @Test func withdrawnTargetAllowsOnlyACrossProcessReturnToAnUntouchedOrigin() {
+        let effect = CloseWindowEnvironment.Effect.withdrawn(keyWindow: b1)
+        func decide(_ origin: Policy.Window, current: Policy.Window?, front: Int32?,
+                    clicked: Bool = false, pressedKey: Bool = false, expired: Bool = true) -> Policy.Decision {
+            Policy.decide(target: b2, origin: origin, current: current, front: front, effect: effect,
+                          clicked: clicked, pressedKey: pressedKey, expired: expired)
+        }
+        #expect(decide(a, current: b1, front: 7, expired: false) == .wait)
+        #expect(decide(a, current: b1, front: 7) == .restore)
+        #expect(decide(.init(id: 12, pid: 7), current: b1, front: 7) == .finish(.unconfirmed))
+        #expect(decide(a, current: b1, front: 7, clicked: true) == .finish(.userChanged))
+        #expect(decide(a, current: b1, front: 7, pressedKey: true) == .finish(.userChanged))
+        #expect(decide(a, current: b2, front: 7) == .finish(.userChanged))
+        #expect(decide(a, current: b1, front: 99) == .finish(.userChanged))
+    }
+
+    @Test func aConfirmedAppWithoutAKeyWindowMayReturnAcrossProcessesAfterTheObservationDeadline() {
+        #expect(Policy.decide(target: b2, origin: a, current: nil, front: 7, effect: .withdrawn(keyWindow: nil),
+            clicked: false, pressedKey: false, expired: true) == .restore)
+        #expect(Policy.decide(target: b2, origin: a, current: nil, front: 7, effect: .unavailable,
+            clicked: false, pressedKey: false, expired: true) == .finish(.unconfirmed))
+    }
+
     @Test func promptTakesPriorityAndExternalSelectionEndsTheReturn() {
         #expect(Policy.decide(target: b2, origin: a, current: nil, front: 7,
             effect: .dialog, clicked: false, pressedKey: false, expired: true) == .finish(.prompt))
