@@ -1,14 +1,25 @@
 #!/usr/bin/env ruby
 # Read only run artifacts, validate the declared matrix, then save compact timing evidence.
 require 'json'
+require_relative 'protocol'
 
 module FocusAcceptanceReport
   MATRIX = %w[ordinary sibling empty custom sheet panel noValue noValue-sibling noValue-blocked noValue-sheet-parent
               noValue-panel-sibling noValue-panel noValue-host-panel noValue-unlisted noValue-panel-t noValue-modal noValue-sheet].freeze
   BENCHMARK = %w[ordinary panel noValue].freeze
-  BLOCKS = [['baseline', 1, 3, 'matrix'], ['candidate', 100, 3, 'matrix'],
-            ['baseline', 1000, 11, 'benchmark'], ['candidate', 2000, 11, 'benchmark'],
-            ['candidate', 3000, 11, 'benchmark'], ['baseline', 4000, 11, 'benchmark']].freeze
+  STAGES = %w[captureCall targetResolved targetToFirstPost firstPostToMainPost mainPostToReceiver startToReceiver].freeze
+
+  def self.verify_stages(row)
+    stages = row['stagesMS']
+    unless stages.is_a?(Hash) && STAGES.all? { |key| (v = stages[key]).is_a?(Numeric) && v.finite? && v >= 0 }
+      raise "Missing or invalid stage duration in trial #{row.fetch('trial')}"
+    end
+    # captureCall is a part of targetResolved. The four other non-overlapping spans add to startToReceiver.
+    total = stages.values_at('targetResolved', 'targetToFirstPost', 'firstPostToMainPost', 'mainPostToReceiver').sum
+    unless stages['captureCall'] <= stages['targetResolved'] && (stages['startToReceiver'] - total).abs <= 0.000001
+      raise "Unordered or inconsistent stage timings in trial #{row.fetch('trial')}"
+    end
+  end
 
   def self.statistics(values)
     ordered = values.sort
@@ -105,11 +116,12 @@ module FocusAcceptanceReport
 
   def self.build(directory)
     verify_cleanup(directory)
-    baseline_revision = JSON.parse(File.read(File.join(directory, 'inputs.json'))).fetch('baseline')
-    raise 'Expected the verified build 31 baseline' unless baseline_revision == '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'
+    inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
+    baseline_revision = inputs.fetch('baseline')
+    timing_version = inputs.fetch('benchmarkTimingVersion', 1)
+    raise "Unknown benchmark timing version: #{timing_version}" unless [1, 2].include?(timing_version)
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
-    raise 'Unknown run mode' unless %w[full benchmark].include?(mode)
-    blocks = mode == 'full' ? BLOCKS : BLOCKS.drop(2)
+    blocks = FocusAcceptanceProtocol.blocks(baseline_revision, mode)
     rows = blocks.flat_map do |version, first, repeats, phase|
       name = "#{version}-#{phase}-#{first}-results.json"
       data = JSON.parse(File.read(File.join(directory, name))).fetch('results')
@@ -163,14 +175,19 @@ module FocusAcceptanceReport
     raise 'Host received input' unless File.zero?(File.join(directory, 'host-receipts.jsonl'))
     ledger = File.readlines(File.join(directory, 'receipts.jsonl')).map { |line| JSON.parse(line) }
     raise 'Receiver event ledger differs from trial receipts' unless ledger == rows.flat_map { |row| row.fetch('receipts') }
-    summaries = rows.select { |row| row['phase'] == 'benchmark' }.group_by { |row| [row['version'], row['scenario']] }.map do |(version, scenario), samples|
+    measured = rows.select { |row| row['phase'] == 'benchmark' }
+    staged = timing_version == 2 || measured.any? { |row| row.key?('stagesMS') }
+    measured.each { |row| verify_stages(row) } if staged
+    summaries = measured.group_by { |row| [row['version'], row['scenario']] }.map do |(version, scenario), samples|
       warm = samples.reject { |row| row['iteration'] == 0 }
       raise 'Benchmark must contain 20 warm samples and two excluded first iterations per path' unless samples.length == 22 && warm.length == 20
-      { 'version' => version, 'scenario' => scenario,
+      summary = { 'version' => version, 'scenario' => scenario,
         'dispatch' => statistics(warm.map { |row| row.fetch('elapsedMS') }),
         'firstKeyReceipt' => statistics(warm.map { |row| row.fetch('firstKeyReceiptMS') }),
         'firstIterationSamples' => samples.select { |row| row['iteration'] == 0 }.map { |row| row.slice('trial', 'elapsedMS', 'firstKeyReceiptMS') },
         'allDispatch' => statistics(samples.map { |row| row.fetch('elapsedMS') }) }
+      summary['stagesMS'] = STAGES.to_h { |key| [key, statistics(warm.map { |row| row.fetch('stagesMS').fetch(key) })] } if staged
+      summary
     end
     comparisons = BENCHMARK.map do |scenario|
       baseline = summaries.find { |row| row['version'] == 'baseline' && row['scenario'] == scenario }.fetch('dispatch')
@@ -184,7 +201,8 @@ module FocusAcceptanceReport
       { 'scenario' => scenario, 'statistics' => stats, 'meetsThreshold' => stats.values.all? { |stat| stat['meetsThreshold'] } }
     end
     meets_threshold = comparisons.all? { |comparison| comparison['meetsThreshold'] }
-    { 'baseline' => baseline_revision, 'mode' => mode, 'order' => 'ABBA', 'trials' => rows.length,
+    order = blocks.select { |_, _, _, phase| phase == 'benchmark' }.map { |version, *| version == 'baseline' ? 'A' : 'B' }.join
+    { 'baseline' => baseline_revision, 'mode' => mode, 'order' => order, 'trials' => rows.length,
       'meetsThreshold' => meets_threshold, 'needsRepeat' => !meets_threshold,
       'timingScope' => 'Production capture through dispatch; first-key receipt uses monotonic receiver time. Setup and artifact writes are excluded.',
       'interpretation' => 'Twenty warm samples per path exclude the first iteration in each block. The comparison threshold applies to dispatch median and p95. A dispatch increase above max(2 ms, 20% of baseline) requires a fresh benchmark run. A confirmed regression blocks delivery. The report also lists time to first key receipt. PASS covers functional checks and sample completeness.',

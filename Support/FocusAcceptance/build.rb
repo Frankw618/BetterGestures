@@ -5,10 +5,13 @@ require 'digest'
 require 'open3'
 require 'json'
 require 'cgi'
+require_relative 'protocol'
 
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
-abort 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY' unless ARGV.length == 1
+baseline_build = ARGV.fetch(1, '31')
+abort 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34]' unless
+  (1..2).cover?(ARGV.length) && FocusAcceptanceProtocol::BASELINES.key?(baseline_build)
 output = File.expand_path(ARGV.fetch(0))
 claimed_output = false
 begin
@@ -16,7 +19,7 @@ begin
   # The final directory is the ownership boundary. mkdir_p would let two builders share it.
   Dir.mkdir(output)
   claimed_output = true
-  baseline = '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'
+  baseline = FocusAcceptanceProtocol::BASELINES.fetch(baseline_build)
   identity = ENV['SIGN_IDENTITY']
   unless identity
     identities, status = Open3.capture2('/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning')
@@ -37,14 +40,14 @@ begin
     fields = {
       'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
       'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '34',
+      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '35',
       'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
     }
     entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
     File.write(File.join(path, 'Contents', 'Info.plist'), "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict>#{entries}</dict></plist>\n")
   end
 
-  manifest = { 'baseline' => baseline, 'variants' => {}, 'fixture' => {} }
+  manifest = { 'baseline' => baseline, 'benchmarkTimingVersion' => 2, 'variants' => {}, 'fixture' => {} }
   fixture = File.join(output, 'fixture')
   Dir.mkdir(fixture)
   # Capture every fixture and production input before invoking a compiler. The replay runner
@@ -63,6 +66,7 @@ begin
   fixture_platform = File.join(fixture, 'FixtureRoutingPlatform.swift')
   RoutingSource.check_endpoints!(fixture_platform, File.binread(fixture_platform))
   builds = %w[baseline candidate].map do |variant|
+    legacy_bindings = variant == 'baseline' && baseline_build != '34'
     destination = File.join(output, variant)
     FileUtils.mkdir_p(destination)
     read_source = lambda do |relative|
@@ -96,7 +100,7 @@ begin
       relative = "Sources/BetterGestures/#{name}.swift"
       contents = read_source.call(relative)
       inputs[relative] = Digest::SHA256.hexdigest(contents)
-      if variant == 'baseline'
+      if legacy_bindings
         contents = RoutingSource.restrict_sender(contents) if name == 'ShortcutSender'
         contents = RoutingSource.count_baseline_window_list(contents) if name == 'PointerWindow'
       end
@@ -105,7 +109,7 @@ begin
       File.write(target, contents)
       target
     end
-    if variant == 'baseline'
+    if legacy_bindings
       relative = 'Support/FocusAcceptance/FixtureTypes.swift'
       contents = read_source.call(relative)
       inputs[relative] = Digest::SHA256.hexdigest(contents)

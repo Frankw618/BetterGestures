@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <unistd.h>
+#include <time.h>
 
 // All generated keys are consumed here. No fixture shortcut reaches an app menu.
 static const uint64_t eventPrefix = 0x4247462900000000ULL;
@@ -250,6 +251,7 @@ int main(int argc, char **argv) {
         }
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged
                 handler:^NSEvent *(NSEvent *event) {
+                uint64_t monitorEntry = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 CGEventRef cg = event.CGEvent;
                 uint64_t tag = cg ? CGEventGetIntegerValueField(cg, kCGEventSourceUserData) : 0;
                 if ((tag & 0xffffffff00000000ULL) != eventPrefix) return event;
@@ -258,7 +260,7 @@ int main(int argc, char **argv) {
                     @"keyCode": @(event.keyCode), @"flags": @(event.modifierFlags),
                     @"sourcePID": @(CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID)),
                     @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
-                    @"uptime": @(NSProcessInfo.processInfo.systemUptime)});
+                    @"uptime": @(NSProcessInfo.processInfo.systemUptime), @"monitorEntryNS": @(monitorEntry)});
                 return nil;
             }];
         __block NSInteger last = -1, lastYield = -1, lastActivate = -1, lastHostRequest = -1, lastAudit = -1;

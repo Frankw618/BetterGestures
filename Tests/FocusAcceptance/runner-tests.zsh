@@ -79,7 +79,7 @@ new_case() {
     run_mode=full
     output="$fixture/$case_name"
     mkdir "$output"
-    print '{}' > "$output/inputs.json"
+    print '{"baseline":"81af6f9677eec061e9a7d8a78a90bdef77f52f2c"}' > "$output/inputs.json"
     : > "$output/events"
     : > "$output/host-receipts.jsonl"
     for app in Host Receiver BaselineSender CandidateSender; do
@@ -88,6 +88,7 @@ new_case() {
     cp "$fixture/sender" "$output/BaselineSender.app/Contents/MacOS/sender"
     cp "$fixture/sender" "$output/CandidateSender.app/Contents/MacOS/sender"
     mkdir "$output/fixture"
+    cp "${runner:h}/protocol.rb" "$output/fixture"
     cat > "$output/fixture/report.rb" <<'STUB'
 File.open(ENV.fetch('FOCUS_TEST_LOG'), 'a') { |file| file.puts('report') }
 directory = ARGV.fetch(0)
@@ -167,6 +168,22 @@ check test "$(count run:baseline)" -eq 2
 check test "$(count run:candidate)" -eq 2
 check test "$(count report)" -eq 1
 check test "$(count cleanup)" -eq 1
+
+new_case benchmark_reverse
+print '{"baseline":"b0a1bcf82573f899cc0319b45b9bb42e48d6e734"}' > "$output/inputs.json"
+run_mode=benchmark-reverse
+capture
+check test "$result" -eq 0
+check test ! -e "$output/PASS"
+check test -f "$output/BENCHMARK-PASS"
+check test "$(rg '^block:' "$output/events")" = $'block:candidate:1000:11:benchmark\nblock:baseline:2000:11:benchmark\nblock:baseline:3000:11:benchmark\nblock:candidate:4000:11:benchmark'
+
+new_case modern_full_rejected
+print '{"baseline":"666ec25f16d6b4a400124ef8f01208ec52e573b3"}' > "$output/inputs.json"
+capture
+check test "$result" -ne 0
+check test ! -s "$output/events"
+check test ! -e "$output/active"
 
 new_case cleanup_failure
 capture FOCUS_TEST_CLEANUP_EXIT=9

@@ -7,9 +7,12 @@ def assert(condition, message)
   raise message unless condition
 end
 
-def artifacts(directory, delta: 0.0, mode: 'full')
+def artifacts(directory, delta: 0.0, mode: 'full', baseline: '31', staged: false)
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => mode))
-  File.write(File.join(directory, 'inputs.json'), JSON.generate('baseline' => '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'))
+  revision = FocusAcceptanceProtocol::BASELINES.fetch(baseline)
+  inputs = { 'baseline' => revision }
+  inputs['benchmarkTimingVersion'] = 2 if staged
+  File.write(File.join(directory, 'inputs.json'), JSON.generate(inputs))
   File.write(File.join(directory, 'original-foreground.json'), JSON.generate('pid' => 5, 'bundleURL' => '/Original.app'))
   { 'host' => 9, 'receiver' => 7 }.each do |name, pid|
     File.write(File.join(directory, name + '.json'), JSON.generate('pid' => pid))
@@ -17,8 +20,7 @@ def artifacts(directory, delta: 0.0, mode: 'full')
   File.write(File.join(directory, 'cleanup.json'), JSON.generate('remainingPIDs' => [],
     'foregroundBefore' => 7, 'foregroundAfter' => 5, 'originalForegroundAvailable' => true))
   ledger = []
-  FocusAcceptanceReport::BLOCKS.each do |version, first, repeats, phase|
-    next if mode == 'benchmark' && phase == 'matrix'
+  FocusAcceptanceProtocol.blocks(revision, mode).each do |version, first, repeats, phase|
     scenarios = phase == 'matrix' ? FocusAcceptanceReport::MATRIX : FocusAcceptanceReport::BENCHMARK
     rows = repeats.times.flat_map do |iteration|
       scenarios.map do |scenario|
@@ -34,16 +36,17 @@ def artifacts(directory, delta: 0.0, mode: 'full')
         key_code = scenario == 'noValue-panel-t' ? 17 : 13
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
         trial = first + iteration * scenarios.length + scenarios.index(scenario)
-        { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
+        sender = version == 'baseline' ? 98 : 99
+        row = { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
           'trial' => trial, 'passed' => true, 'deniedPosts' => 0, 'rejectedTargets' => 0,
           'posts' => delivered ? 4 : 0, 'windowListReads' => delivered ? 0 : 1,
           'hostReceipts' => [], 'modifiersBalanced' => true,
           'expectedDelivery' => delivered, 'outcome' => delivered ? 'sent' : 'timedOut', 'correctKeyPair' => delivered,
           'completeChord' => delivered, 'receipts' => delivered ? [12, 10, 11, 12].each_with_index.map { |type, index|
             { 'trial' => trial, 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : key_code,
-              'sourcePID' => 99, 'receiverPID' => 7, 'window' => 123, 'keyWindow' => 123, 'foregroundPID' => active_pid }
+              'sourcePID' => sender, 'receiverPID' => 7, 'window' => 123, 'keyWindow' => 123, 'foregroundPID' => active_pid }
           } : [],
-          'elapsedMS' => elapsed, 'firstKeyReceiptMS' => elapsed + 0.1, 'targetWindow' => 123, 'targetPID' => 7, 'senderPID' => 99,
+          'elapsedMS' => elapsed, 'firstKeyReceiptMS' => elapsed + 0.1, 'targetWindow' => 123, 'targetPID' => 7, 'senderPID' => sender,
           'receiverStateBefore' => { 'pid' => 7, 'keyWindow' => key_window, 'blocksTargetFocus' => blocked,
             'panelIsKey' => key_panel, 'panelWindow' => key_panel ? key_window : 0, 'modalWindow' => modal ? key_window : 0 },
           'receiverStateAfter' => { 'modalWindow' => modal ? key_window : 0 },
@@ -56,6 +59,11 @@ def artifacts(directory, delta: 0.0, mode: 'full')
             'appWindows' => { 'status' => -25212, 'hasValue' => false },
             'appWindowNumber' => key_window, 'frontmostValue' => true, 'roleValue' => sheet ? 'AXSheet' : 'AXWindow',
             'subroleValue' => key_panel ? 'AXSystemDialog' : 'AXStandardWindow', 'modalValue' => modal, 'minimizedValue' => false } }
+        if staged && phase == 'benchmark'
+          row['stagesMS'] = { 'captureCall' => 0.3, 'targetResolved' => 0.5, 'targetToFirstPost' => 0.4,
+            'firstPostToMainPost' => 0.1, 'mainPostToReceiver' => elapsed, 'startToReceiver' => elapsed + 1.0 }
+        end
+        row
       end
     end
     File.write(File.join(directory, "#{version}-#{phase}-#{first}-results.json"), JSON.generate('results' => rows))
@@ -72,7 +80,7 @@ def change_row(directory, scenario: 'noValue', version: 'candidate')
   File.write(path, JSON.generate(data))
   # Keep the independent ledger in sync so a malformed receipt must fail its actual recipient/chord check.
   File.open(File.join(directory, 'receipts.jsonl'), 'w') do |file|
-    FocusAcceptanceReport::BLOCKS.each do |variant, first, _, phase|
+    FocusAcceptanceProtocol.blocks(FocusAcceptanceProtocol::BASELINES.fetch('31'), 'full').each do |variant, first, _, phase|
       rows = JSON.parse(File.read(File.join(directory, "#{variant}-#{phase}-#{first}-results.json"))).fetch('results')
       rows.each { |row| row.fetch('receipts').each { |event| file.puts(JSON.generate(event)) } }
     end
@@ -201,5 +209,30 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
 
   artifacts(directory, mode: 'benchmark')
   assert(FocusAcceptanceReport.build(directory)['trials'] == 132, 'Benchmark-only repeat should retain 20 warm samples per shared path without claiming matrix coverage')
+  artifacts(directory, mode: 'benchmark-reverse', baseline: '34', staged: true)
+  report = FocusAcceptanceReport.build(directory)
+  assert(report['order'] == 'BAAB' && report['trials'] == 132 && report['paths'].all? { |row| row['dispatch']['n'] == 20 },
+         'Reverse comparison must verify the BAAB ledger and 20 warm samples')
+  assert(report['paths'].all? { |row| row.fetch('stagesMS').fetch('startToReceiver').fetch('p95MS') == 11.0 },
+         'Stage statistics must exclude the same warm-ups as the total')
+  path = File.join(directory, 'candidate-benchmark-1000-results.json')
+  original = File.read(path)
+  [
+    ->(row) { row.delete('stagesMS') },
+    ->(row) { row['stagesMS'].delete('mainPostToReceiver') },
+    ->(row) { row['stagesMS']['captureCall'] = 2.5 },
+    ->(row) { row['stagesMS']['firstPostToMainPost'] = -0.1 },
+    ->(row) { row['stagesMS']['startToReceiver'] = 2.5 }
+  ].each do |damage|
+    data = JSON.parse(original)
+    damage.call(data.fetch('results').first)
+    File.write(path, JSON.generate(data))
+    assert(rejects { FocusAcceptanceReport.build(directory) }, 'A damaged stage record cannot be skipped, including during warm-up')
+  end
+  File.write(path, original)
+  File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => 'benchmark'))
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'A BAAB ledger cannot be reported as ABBA')
+  File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => 'full'))
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'The full historical functional matrix must still require build 31')
 end
 puts 'Passed focus report tests (strict AX premises, recipient leakage, expected outcomes, warm samples, thresholds, repeat scope).'

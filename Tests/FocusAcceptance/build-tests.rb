@@ -63,7 +63,7 @@ loader = <<~'RUBY'
     end
     original_capture.call('git', '-C', real_repo, *arguments.drop(3))
   end
-  ARGV.replace([ENV.fetch('BG_TEST_OUTPUT')])
+  ARGV.replace([ENV.fetch('BG_TEST_OUTPUT'), ENV['BG_TEST_BASELINE']].compact)
   $PROGRAM_NAME = File.join(repo, 'Support/FocusAcceptance/build.rb')
   load $PROGRAM_NAME
 RUBY
@@ -77,6 +77,7 @@ def fixture(root, builder)
   support = File.join(repo, 'Support/FocusAcceptance')
   FileUtils.mkdir_p([support, File.join(repo, 'Sources/GestureCore'), File.join(repo, 'Sources/BetterGestures')])
   FileUtils.cp(builder, File.join(support, 'build.rb'))
+  FileUtils.cp(File.join(File.dirname(builder), 'protocol.rb'), support)
   FileUtils.mkdir_p(File.join(repo, 'Support/Acceptance'))
   %w[routing_source.rb FixtureRoutingPlatform.swift].each do |name|
     FileUtils.cp(File.expand_path("../Acceptance/#{name}", File.dirname(builder)), File.join(repo, 'Support/Acceptance'))
@@ -149,6 +150,31 @@ failures = 0
       end
       assert(File.binread(File.join(output, 'fixture/run.zsh')) == "// original run.zsh\n", 'Matching replay runner was not retained')
       assert(File.binread(File.join(output, 'fixture/report.rb')) == "// original report.rb\n", 'Matching report validator was not retained')
+    end
+  end,
+  'performance baselines compile the pinned sources with restricted fixture bindings' => lambda do
+    Dir.mktmpdir('focus-build-baselines-') do |root|
+      repo = fixture(root, builder)
+      { '33' => 'b0a1bcf82573f899cc0319b45b9bb42e48d6e734', '34' => '666ec25f16d6b4a400124ef8f01208ec52e573b3' }.each do |build, revision|
+        output = File.join(root, build)
+        trace = File.join(root, build + '.json')
+        _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => build)
+        assert(status.success?, "Cannot compile baseline #{build}: #{err}")
+        manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
+        assert(manifest.fetch('baseline') == revision, 'Wrong historical revision')
+        calls = JSON.parse(File.read(trace))
+        call = calls.find { |c| c.fetch('arguments').include?(File.join(output, 'BaselineSender.app/Contents/MacOS/sender')) }
+        compiled = call.fetch('inputs')
+        sender = compiled.fetch(File.join(output, 'baseline/ShortcutSender.swift'))
+        if build == '33'
+          assert(sender.include?('Probe.post(') && sender.include?('Probe.permits(target)') &&
+                 compiled.key?(File.join(output, 'baseline/FixtureTypes.swift')), 'Build 33 lost its historical restrictions')
+        else
+          assert(Digest::SHA256.hexdigest(sender) == manifest.fetch('variants').fetch('baseline').fetch('Sources/BetterGestures/ShortcutSender.swift') &&
+                 compiled.key?(File.join(output, 'fixture/FixtureRoutingPlatform.swift')) &&
+                 compiled.keys.none? { |p| File.basename(p) == 'ShortcutRoutingPlatform.swift' }, 'Build 34 needs the original source with restricted bindings')
+        end
+      end
     end
   end,
   'an unbound posting endpoint is rejected before compilation' => lambda do

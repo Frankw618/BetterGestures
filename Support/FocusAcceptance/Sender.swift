@@ -18,6 +18,9 @@ enum Probe {
         var deniedPosts = 0
         var rejectedTargets = 0
         var windowListReads = 0
+        var targetResolved: UInt64?
+        var firstPost: UInt64?
+        var mainKeyPost: UInt64?
     }
     static let state = OSAllocatedUnfairLock(initialState: State())
     static let directory = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
@@ -28,7 +31,12 @@ enum Probe {
             app.bundleURL?.standardizedFileURL == directory.appendingPathComponent("Receiver.app")
     }
     static func permits(_ window: PendingWindowShortcut.Window) -> Bool {
-        guard let target = state.withLock({ $0.target }), window.id == target.window,
+        let resolved = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let expected = state.withLock { s in
+            s.targetResolved = resolved
+            return s.target
+        }
+        guard let target = expected, window.id == target.window,
               window.pid == target.pid, accepts(target.pid) else {
             state.withLock { $0.rejectedTargets += 1 }
             return false
@@ -47,8 +55,14 @@ enum Probe {
         }
         // This is the only event sink. It never posts to a global event tap.
         event.setIntegerValueField(.eventSourceUserData, value: Int64(0x4247462900000000 | UInt64(target.trial)))
+        let isMainKey = event.type == .keyDown
+        let beforePost = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         event.postToPid(recipient)
-        state.withLock { $0.posts += 1 }
+        state.withLock { s in
+            if s.posts == 0 { s.firstPost = beforePost }
+            if isMainKey { s.mainKeyPost = beforePost }
+            s.posts += 1
+        }
     }
 }
 
@@ -427,7 +441,9 @@ enum Probe {
                 let startedUptime = ProcessInfo.processInfo.systemUptime
                 let started = DispatchTime.now().uptimeNanoseconds
                 let deadline = DispatchTime.now() + .milliseconds(500)
+                let routeStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let prepared = ShortcutSender.capture(.focusedShortcut(shortcut), context: context, until: deadline)
+                let captureReturned = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let outcome = prepared()
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
                 if outcome == .sent {
@@ -479,6 +495,21 @@ enum Probe {
                     "windowListReads": state.windowListReads,
                     "receipts": events, "hostReceipts": hostEvents]
                 if let received = keys.first?["uptime"] as? Double { result["firstKeyReceiptMS"] = (received - startedUptime) * 1_000 }
+                if phase == "benchmark", passed {
+                    guard let resolved = state.targetResolved, let first = state.firstPost, let main = state.mainKeyPost,
+                          let received = keys.first?["monitorEntryNS"] as? UInt64,
+                          routeStarted <= captureReturned, captureReturned <= resolved, resolved <= first,
+                          first <= main, main <= received else { throw Failure.failed("Missing or unordered timing markers") }
+                    func ms(_ start: UInt64, _ end: UInt64) -> Double { Double(end - start) / 1_000_000 }
+                    result["stagesMS"] = [
+                        "captureCall": ms(routeStarted, captureReturned),
+                        "targetResolved": ms(routeStarted, resolved),
+                        "targetToFirstPost": ms(resolved, first),
+                        "firstPostToMainPost": ms(first, main),
+                        "mainPostToReceiver": ms(main, received),
+                        "startToReceiver": ms(routeStarted, received)
+                    ]
+                }
                 results.append(result)
                 try write("\(version)-\(phase)-\(firstTrial)-results.json", ["results": results])
                 let line = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])

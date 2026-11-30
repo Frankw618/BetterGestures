@@ -1,0 +1,31 @@
+require 'json'
+
+module FocusAcceptanceProtocol
+  BASELINES = {
+    '31' => '81af6f9677eec061e9a7d8a78a90bdef77f52f2c',
+    '33' => 'b0a1bcf82573f899cc0319b45b9bb42e48d6e734',
+    '34' => '666ec25f16d6b4a400124ef8f01208ec52e573b3'
+  }.freeze
+
+  # Trial IDs increase with actual execution order, independent of which version runs first.
+  def self.blocks(revision, mode)
+    raise 'Unknown benchmark baseline' unless BASELINES.value?(revision)
+    raise "Unknown run mode: #{mode}" unless %w[full benchmark benchmark-reverse].include?(mode)
+    if mode == 'full' && revision != BASELINES.fetch('31')
+      raise 'The full functional matrix requires build 31; use benchmark or benchmark-reverse'
+    end
+    plan = mode == 'full' ? [['baseline', 1, 3, 'matrix', 'baseline'], ['candidate', 100, 3, 'matrix', 'candidate']] : []
+    order = mode == 'benchmark-reverse' ? %w[b1 a1 a2 b2] : %w[a1 b1 b2 a2]
+    order.each_with_index do |name, index|
+      variant = name.start_with?('a') ? 'baseline' : 'candidate'
+      plan << [variant, (index + 1) * 1000, 11, 'benchmark', "benchmark-#{name}"]
+    end
+    plan
+  end
+end
+
+if $PROGRAM_NAME == __FILE__
+  abort 'usage: ruby protocol.rb INPUT_MANIFEST MODE' unless ARGV.length == 2
+  revision = JSON.parse(File.read(ARGV.fetch(0))).fetch('baseline')
+  FocusAcceptanceProtocol.blocks(revision, ARGV.fetch(1)).each { |block| puts block.join(' ') }
+end
