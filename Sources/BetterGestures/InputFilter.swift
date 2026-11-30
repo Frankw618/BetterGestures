@@ -37,6 +37,8 @@ final class InputFilter: @unchecked Sendable {
     private let postSessionRelease: @Sendable (CGEvent) -> Void
     private let confirmDragRelease: @Sendable (TrackpadPress) -> Void
     private let makeDragReleaseEvent: @Sendable () -> CGEvent?
+    typealias PointerState = (location: CGPoint, flags: CGEventFlags)
+    private let releasePointerState: @Sendable () -> PointerState?
     private let postRelease: @Sendable (CGEvent) -> Void
     private let postAllowed: @Sendable () -> Bool
     private let uptime: @Sendable () -> TimeInterval
@@ -118,6 +120,7 @@ final class InputFilter: @unchecked Sendable {
          claimRedrag: @escaping ClaimRedrag = { _, _ in false },
          redragStillActive: @escaping @Sendable (TrackpadPress) -> Bool = { _ in false },
          makeDragReleaseEvent: @escaping @Sendable () -> CGEvent? = InputFilter.makeSystemDragRelease,
+         releasePointerState: @escaping @Sendable () -> PointerState? = InputFilter.systemPointerState,
          postRelease: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) },
          postSessionRelease: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) },
          postAllowed: @escaping @Sendable () -> Bool = { CGPreflightPostEventAccess() },
@@ -129,6 +132,7 @@ final class InputFilter: @unchecked Sendable {
         self.redragStillActive = redragStillActive
         self.postSessionRelease = postSessionRelease
         self.makeDragReleaseEvent = makeDragReleaseEvent
+        self.releasePointerState = releasePointerState
         self.postRelease = postRelease
         self.postAllowed = postAllowed
         self.uptime = uptime
@@ -406,21 +410,32 @@ final class InputFilter: @unchecked Sendable {
               dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }), clickDevices.withLock({ drag.stillAttributed(in: $0) }),
               let record = presses[ButtonPress(sender: drag.sender, button: .left)], record.press == press, !record.captured, !record.interrupted,
               eventThreadTap.map({ CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) }) ?? true,
-              hardwareButtonDown(.left), postAllowed()
+              hardwareButtonDown(.left)
         else { return }
-        _ = commitDragRelease(press) { [self] in
-            guard uptime() - requestedAt <= 0.160, hardwareButtonDown(.left),
-                  let up = makeDragReleaseEvent() else { return false }
+        let up = makeDragReleaseEvent()
+        let tag = releaseTag(press)
+        if let up {
             up.setIntegerValueField(.mouseEventNumber, value: drag.number)
             up.setIntegerValueField(.mouseEventClickState, value: 1)
             up.setDoubleValueField(.mouseEventPressure, value: 0)
-            up.setIntegerValueField(.eventSourceUserData, value: releaseTag(press))
-            let postedAt = uptime()
-            guard postedAt - requestedAt <= 0.160, hardwareButtonDown(.left), !hardwareButtonDown(.right),
+            up.setIntegerValueField(.eventSourceUserData, value: tag)
+        }
+        let permitted = postAllowed()
+        // A failed allocation still consumes an eligible claim. Position and flags must
+        // describe the drop after any wait for the touch lock.
+        _ = commitDragRelease(press) { [self] in
+            guard permitted, uptime() - requestedAt <= 0.160, hardwareButtonDown(.left),
+                  let up, let pointer = releasePointerState() else { return false }
+            up.location = pointer.location
+            up.flags = pointer.flags
+            guard hardwareButtonDown(.left), !hardwareButtonDown(.right),
                   dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }),
                   clickDevices.withLock({ drag.stillAttributed(in: $0) })
             else { return false }
-            ownership.submit(drag, up: up, tag: releaseTag(press), at: postedAt)
+            let postedAt = uptime()
+            guard postedAt - requestedAt <= 0.160 else { return false }
+            up.timestamp = DispatchTime.now().uptimeNanoseconds
+            ownership.submit(drag, up: up, tag: tag, at: postedAt)
             postRelease(up)
             return true
         }
@@ -429,10 +444,18 @@ final class InputFilter: @unchecked Sendable {
     private static func makeSystemDragRelease() -> CGEvent? {
         guard let source = CGEventSource(stateID: .privateState) else { return nil }
         source.localEventsSuppressionInterval = 0
-        guard let point = CGEvent(source: nil)?.location, point.x.isFinite, point.y.isFinite,
-              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
-        else { return nil }
-        up.flags = CGEventSource.flagsState(.combinedSessionState)
+        return CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left)
+    }
+
+    private static func systemPointerState() -> PointerState? {
+        guard let point = CGEvent(source: nil)?.location, point.x.isFinite, point.y.isFinite else { return nil }
+        return (point, CGEventSource.flagsState(.combinedSessionState))
+    }
+
+    private func makeCurrentDragRelease() -> CGEvent? {
+        guard let up = makeDragReleaseEvent(), let pointer = releasePointerState() else { return nil }
+        up.location = pointer.location
+        up.flags = pointer.flags
         return up
     }
 
@@ -529,7 +552,7 @@ final class InputFilter: @unchecked Sendable {
         nextPressID = next.id
         // Build a fresh mouse event so the earlier drag's original target window/PID is not
         // copied onto a press starting over a different control or application.
-        guard policyAllows(tail, sender: sender), postAllowed(), let up = makeDragReleaseEvent(), let down = up.copy(),
+        guard policyAllows(tail, sender: sender), postAllowed(), let up = makeCurrentDragRelease(), let down = up.copy(),
               redragStillActive(next), !hardwareButtonDown(.right), policyAllows(tail, sender: sender) else {
             ownership.abandonRestart()
             _ = handlePress(next, .up)
@@ -628,7 +651,7 @@ final class InputFilter: @unchecked Sendable {
         }
         if owned.confirmationDeadline == nil {
             owned.confirmationDeadline = uptime() + 0.5
-            if mayResume, let current = makeDragReleaseEvent() {
+            if mayResume, let current = makeCurrentDragRelease() {
                 owned.reservedUp.location = current.location
                 owned.reservedUp.flags = current.flags
             }

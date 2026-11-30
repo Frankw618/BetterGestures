@@ -59,7 +59,7 @@ struct StrictDragInputFilterTests {
                    let event = CGEvent(source: nil)
                    event?.type = .leftMouseUp
                    return event
-               }, postRelease: { event in
+               }, releasePointerState: { (.zero, []) }, postRelease: { event in
                    let emitted = EmittedEvent(event)
                    state.withLock { $0.posted.append(emitted) }
                },
