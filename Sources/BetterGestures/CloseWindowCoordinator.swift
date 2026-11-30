@@ -2,8 +2,8 @@ import AppKit
 import GestureCore
 import os
 
-/// Focus mutations from the sender and from a pending return share this queue. AX observation
-/// never waits on the gesture callback or occupies the dispatcher's action queue between samples.
+/// Serializes changes to keyboard focus. Only the current gesture can still own a return.
+/// A posted shortcut never reserves its process or authorizes a later send.
 final class CloseWindowCoordinator: @unchecked Sendable {
     static let shared = CloseWindowCoordinator()
     typealias Window = PendingWindowShortcut.Window
@@ -15,59 +15,31 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         let input = Environment.inputStamp()
     }
 
-    private final class Delivery: @unchecked Sendable {
-        let target: Window
-        var snapshot: Environment.TargetSnapshot
-        var input: Environment.InputStamp
-        var observation: Environment.Observation?
-        // Multiple deliberate W presses to the same still-key window can arrive before any
-        // visible change. One later change cannot acknowledge all of those presses.
-        var outstanding = 1
-        var consumedWindowClosure = false
-        let notificationQueued = OSAllocatedUnfairLock(initialState: false)
-        init(_ target: Window, _ snapshot: Environment.TargetSnapshot, input: Environment.InputStamp) {
-            self.target = target
-            self.snapshot = snapshot
-            self.input = input
-        }
-    }
-
     private struct Return {
         let id = UUID()
-        let delivery: Delivery
+        let target: Window
+        let sameAppSnapshot: Environment.TargetSnapshot?
         let origin: Environment.Origin
         let input: Environment.InputStamp
         let context: ActionContext
-        let deadline: DispatchTime
+        let postedAt: DispatchTime
         let finish: Completion
+        var deadline: DispatchTime { postedAt + .milliseconds(500) }
     }
 
+    private static let log = Logger(subsystem: "dev.ozberk.BetterGestures", category: "close-routing")
     private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.close-focus", qos: .userInteractive)
-    private var pending: [Window: Delivery] = [:]
     private var active: Return?
     private var lastReturn: (from: pid_t, to: pid_t, time: DispatchTime)?
-    private var terminationObserver: NSObjectProtocol?
-
-    private init() {
-        terminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: nil
-        ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            let pid = app.processIdentifier
-            self?.queue.async { [weak self] in
-                guard let self else { return }
-                for delivery in self.pending.values.filter({ $0.target.pid == pid }) { self.inspect(delivery) }
-            }
-        }
-    }
+    private init() {}
 
     private func environment(_ target: Window, until deadline: DispatchTime,
                              while current: @escaping @Sendable () -> Bool = { true }) -> Environment {
         Environment(target: target, until: deadline, canContinue: current)
     }
 
-    /// Direct acceptance clients receive a terminal result. The production dispatcher receives
-    /// it asynchronously, leaving unrelated gestures free to run during the observation period.
+    /// The app publishes the final focus outcome asynchronously. Direct fixture clients can
+    /// wait for the same result without adding a handler or changing the production route.
     func close(_ target: Window, recognition: Recognition, check: DispatchCheck) -> GestureOutcome {
         if let completion = check.context.closeCompletion {
             return queue.sync { begin(target, recognition, check, completion) }
@@ -85,39 +57,17 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         return final.withLock { $0 }
     }
 
-    /// When another W remains unconfirmed a user may already have selected a sibling.
-    /// Sending to its proven key window is safe here, but the focus routine must not raise it.
-    private enum Selection { case canActivate, keyOnly, deferred }
-
-    func performWindowAction(_ target: Window?, check: DispatchCheck,
-                             perform: (_ canActivate: Bool) -> GestureOutcome) -> GestureOutcome {
+    func performWindowAction(check: DispatchCheck, perform: () -> GestureOutcome) -> GestureOutcome {
         queue.sync {
             guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
-            let permission = target.map { selection(for: $0, until: check.deadline) } ?? .canActivate
-            guard permission != .deferred else { return .closeDeferred }
             if let active { finish(active, .unconfirmed) }
-            return perform(permission == .canActivate)
+            return perform()
         }
-    }
-
-    private func selection(for target: Window, until deadline: DispatchTime) -> Selection {
-        let earlier = pending.values.filter { $0.target.pid == target.pid }
-        guard !earlier.isEmpty else { return .canActivate }
-        for item in earlier {
-            guard DispatchTime.now() < deadline else { return .deferred }
-            reconcile(item, in: environment(item.target, until: deadline))
-        }
-        guard pending.keys.contains(where: { $0.pid == target.pid }) else { return .canActivate }
-        let pointer = PointerWindow(target: target, until: deadline, canContinue: { DispatchTime.now() < deadline })
-        return pointer.isFocused() ? .keyOnly : .deferred
     }
 
     private func begin(_ target: Window, _ recognition: Recognition, _ check: DispatchCheck,
                        _ completion: @escaping Completion) -> GestureOutcome {
         guard check.allowed() else { return check.outcome(false, otherwise: .cancelled) }
-        let permission = selection(for: target, until: check.deadline)
-        guard permission != .deferred else { return .closeDeferred }
-
         let env = environment(target, until: check.deadline, while: check.current)
         let pointer = PointerWindow(target: target, until: check.deadline, canContinue: check.current)
         let input = Environment.inputStamp()
@@ -129,6 +79,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             guard let previous = lastReturn, previous.time >= recognition.time,
                   previous.from == expected, previous.to == front else { return .targetChanged }
         }
+
         let captureDeadline = min(check.deadline, .now() + .milliseconds(90))
         let actualOrigin = environment(target, until: captureDeadline, while: check.current).captureOrigin()
         let origin = inherited ?? actualOrigin
@@ -144,59 +95,64 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             return live == front || live == target.pid
         }
         let ready = pointer.focus(while: check.current, permitsActivation: {
-            guard permission == .canActivate, permitsInput() else { return false }
+            guard permitsInput() else { return false }
             if !attempted, let actualOrigin { return env.focusedWindow() == actualOrigin.window }
             return true
         }, willActivate: {
             attempted = true
             if let previous { finish(previous, inherited == nil ? .userChanged : .unconfirmed) }
         })
-        guard ready else {
-            let failure = check.outcome(false, otherwise: .focusFailed)
+        func failed(_ reason: GestureOutcome) -> GestureOutcome {
+            let failure = check.outcome(false, otherwise: reason)
             guard attempted else { return failure }
             return .closeNotSent(failure, recoverFailedActivation(target, before: front, origin: origin,
                                                                  input: input, context: check.context))
         }
-        let proofDeadline = min(check.deadline, .now() + .milliseconds(90))
-        let proof = environment(target, until: proofDeadline, while: check.current)
-        let snapshot = proof.targetSnapshot()
-        let delivery = Delivery(target, snapshot, input: input)
-        observe(delivery, in: proof)
+        guard ready else { return failed(.focusFailed) }
+        let requiresFront = attempted && NSRunningApplication(processIdentifier: target.pid)?.activationPolicy == .regular
+        if requiresFront {
+            // AX can identify a regular app's new key window before activation reaches
+            // NSWorkspace. A real foreground shortcut should wait for both observations.
+            while check.current(), env.foregroundPID() != target.pid {
+                guard permitsInput() else { return failed(.targetChanged) }
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
 
+        // Snapshot only for a focus change we may need to undo. An already-focused close
+        // finishes as soon as the chord is posted.
+        let needsReturn = (attempted || inherited != nil) && origin != nil && origin?.window != target
+        let sameApp = needsReturn && origin?.window.pid == target.pid
+        let snapshot = sameApp ? environment(target, until: min(check.deadline, .now() + .milliseconds(90)),
+                                               while: check.current).targetSnapshot() : nil
         let flags = ShortcutRoutingPlatform.closeModifierFlags
+        var verifiedInput = input
         func readyToPost() -> Bool {
-            guard permitsInput(), pointer.isFocused(), check.current() else { return check.reject(.targetChanged) }
+            let before = Environment.inputStamp()
+            guard permitsInput(), pointer.isFocused(), target.isOnScreen(), check.current(),
+                  !requiresFront || env.foregroundPID() == target.pid,
+                  Environment.inputStamp() == before else { return check.reject(.targetChanged) }
+            verifiedInput = before
             return ShortcutRoutingPlatform.closeModifierFlags.contains(.maskCommand) == flags.contains(.maskCommand)
                 || check.reject(.cancelled)
         }
         let sent = ShortcutSender.postShortcut(.commandW, heldFlags: flags, beforeModifiers: readyToPost,
             beforeKey: { ownsModifiers in
                 guard ownsModifiers else { return readyToPost() }
-                guard !Environment.inputStamp().hasMouseChange(since: input) else { return check.reject(.targetChanged) }
+                guard Environment.inputStamp() == verifiedInput else { return check.reject(.targetChanged) }
                 return check.current()
-            },
-            post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
-        guard sent else {
-            let failure = check.outcome(false, otherwise: .eventCreationFailed)
-            guard attempted else { return failure }
-            return .closeNotSent(failure, recoverFailedActivation(target, before: front, origin: origin,
-                                                                 input: input, context: check.context))
-        }
-
-        let outstanding: Delivery
-        if let earlier = pending[target] {
-            earlier.outstanding += 1
-            outstanding = earlier
-        } else {
-            pending[target] = delivery
-            outstanding = delivery
-        }
+            }, post: { event in
+                event.timestamp = DispatchTime.now().uptimeNanoseconds
+                ShortcutRoutingPlatform.post(event, recipient: target.pid)
+            })
+        guard sent else { return failed(.eventCreationFailed) }
+        Self.log.notice("posted Command-W pid=\(target.pid) window=\(target.id) activated=\(attempted)")
         if let previous { finish(previous, inherited == nil ? .userChanged : .unconfirmed) }
         guard attempted || inherited != nil else { return .close(.alreadyFocused) }
         guard let origin else { return .close(.originUnavailable) }
-        guard origin.window != target else { return .close(.alreadyFocused) }
-        let job = Return(delivery: outstanding, origin: origin, input: input, context: check.context,
-                         deadline: .now() + .milliseconds(500), finish: completion)
+        guard needsReturn else { return .close(.alreadyFocused) }
+        let job = Return(target: target, sameAppSnapshot: snapshot, origin: origin, input: input, context: check.context,
+                         postedAt: .now(), finish: completion)
         active = job
         schedulePoll(job)
         return .pending
@@ -205,113 +161,77 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     private func inheritedOrigin(env: Environment, input: Environment.InputStamp) -> Environment.Origin? {
         guard let previous = active, previous.context.isCurrent(), .now() <= previous.deadline,
               !input.hasMouseChange(since: previous.input), let focused = env.focusedWindow() else { return nil }
-        let old = previous.delivery
-        if focused == old.target { return previous.origin }
-        guard focused.pid == old.target.pid, !input.hasKeyChange(since: previous.input) else { return nil }
-        let previousTarget = environment(old.target, until: min(previous.deadline, .now() + .milliseconds(60)))
-        switch previousTarget.effect(since: old.snapshot) {
-        case .closed: return previous.origin
-        case .withdrawn(let sibling?) where sibling == focused && previous.origin.window.pid != sibling.pid:
-            return previous.origin
-        default: return nil
+        if focused == previous.target { return previous.origin }
+        guard focused.pid == previous.target.pid, !input.hasKeyChange(since: previous.input) else { return nil }
+        let previousTarget = environment(previous.target, until: min(previous.deadline, .now() + .milliseconds(60)))
+        if let snapshot = previous.sameAppSnapshot {
+            return previousTarget.effect(since: snapshot) == .closed ? previous.origin : nil
         }
+        return previousTarget.foregroundPID() == previous.target.pid && previousTarget.activeDialog() == false ? previous.origin : nil
     }
 
     private func schedulePoll(_ job: Return) {
-        queue.asyncAfter(deadline: min(job.deadline, .now() + .milliseconds(15))) { [self, weak delivery = job.delivery] in
-            guard let delivery, let live = active, live.id == job.id else { return }
-            inspect(delivery)
-            if let next = active, next.id == job.id { schedulePoll(next) }
+        queue.asyncAfter(deadline: .now() + .milliseconds(15)) { [self] in
+            guard active?.id == job.id else { return }
+            inspect(job)
+            if active?.id == job.id { schedulePoll(job) }
         }
     }
 
-    private func observe(_ delivery: Delivery, in env: Environment) {
-        delivery.observation = env.observeChanges(since: delivery.snapshot) { [weak self, weak delivery] in
-            guard let self, let delivery else { return }
-            let schedule = delivery.notificationQueued.withLock { queued in
-                if queued { return false }
-                queued = true
-                return true
-            }
-            if schedule {
-                self.queue.async {
-                    delivery.notificationQueued.withLock { $0 = false }
-                    self.inspect(delivery)
-                }
-            }
-        }
-    }
-
-    /// One visible change can settle at most one W. After repeated presses, rebaseline
-    /// the surviving tab group before crediting a second change or allowing a new key window.
-    @discardableResult
-    private func reconcile(_ delivery: Delivery, in env: Environment) -> Environment.Effect {
-        if env.sameProcess(as: delivery.snapshot) == false {
-            if pending[delivery.target] === delivery { pending.removeValue(forKey: delivery.target) }
-            return .closed
-        }
-        let effect = env.effect(since: delivery.snapshot)
-        guard pending[delivery.target] === delivery else { return effect }
-        // A user can close the same tab/window while our W is still queued.
-        // The change remains relevant to focus ownership, but cannot unlock a new recipient.
-        guard Environment.inputStamp() == delivery.input else { return effect }
-        switch effect {
-        case .closed, .closedWithDialog, .closedWithoutDialogProof:
-            guard !delivery.consumedWindowClosure else { return effect }
-            delivery.consumedWindowClosure = true
-        case .tabChanged: break
-        case .newDialog: break
-        default: return effect
-        }
-        delivery.outstanding -= 1
-        if delivery.outstanding == 0 {
-            pending.removeValue(forKey: delivery.target)
-        } else if !delivery.consumedWindowClosure {
-            delivery.snapshot = env.targetSnapshot()
-            delivery.input = Environment.inputStamp()
-            observe(delivery, in: env)
-        }
-        return effect
-    }
-
-    private func inspect(_ delivery: Delivery) {
-        let job = active.flatMap { $0.delivery === delivery ? $0 : nil }
-        guard pending[delivery.target] === delivery || job != nil else { return }
-        let env = environment(delivery.target, until: .now() + .milliseconds(100))
-        let effect = reconcile(delivery, in: env)
-        guard let job else { return } // A late signal can release the fence, never reclaim focus.
-        if effect == .dialog || effect == .newDialog || effect == .closedWithDialog { finish(job, .prompt); return }
-        // One bounded read may straddle the observation deadline. Never bring a window
-        // forward on the strength of an observation that was delayed in the queue.
-        if DispatchTime.now() >= job.deadline + .milliseconds(100) { finish(job, .unconfirmed); return }
+    private func inspect(_ job: Return) {
         guard job.context.isCurrent(), Accessibility.isTrusted else { finish(job, .userChanged); return }
-        let current = env.focusedWindow()
-        let front = env.foregroundPID()
+        // Bound the final readback separately from AX effect queries. An animation can
+        // retire the accessibility window while Quartz still lists its backing window.
+        let limit = job.deadline + .milliseconds(200)
+        guard .now() < limit else { finish(job, .unconfirmed); return }
+        let observer = environment(job.target, until: min(limit, .now() + .milliseconds(80)))
+        let effect: Environment.Effect
+        if let snapshot = job.sameAppSnapshot {
+            // Selecting another window within one PID can redirect an outstanding key.
+            // Use a visible transition only to decide whether to return this gesture's focus.
+            effect = observer.effect(since: snapshot)
+        } else {
+            // Other processes have separate key windows. Inspect only focus/dialog ownership.
+            // The target may close a window, handle W within its view, or do nothing.
+            switch observer.activeDialog() {
+            case true: effect = .dialog
+            case false: effect = .unchanged
+            default: effect = .unavailable
+            }
+        }
+        if effect == .dialog { finish(job, .prompt); return }
+        let readback = environment(job.target, until: min(limit, .now() + .milliseconds(80)))
+        let current = readback.focusedWindow()
+        let front = readback.foregroundPID()
         let input = Environment.inputStamp()
-        let decision = CloseReturnPolicy.decide(target: delivery.target, origin: job.origin.window,
-            current: current, front: front, effect: effect, clicked: input.hasMouseChange(since: job.input),
-            pressedKey: input.hasKeyChange(since: job.input), expired: .now() >= job.deadline)
+        let expired = DispatchTime.now() >= job.deadline
+        let handoffReady = DispatchTime.now() >= job.postedAt + .milliseconds(150)
+        let noKey = job.sameAppSnapshot == nil && handoffReady && front == job.target.pid && current == nil &&
+            readback.hasNoKeyWindow()
+        let decision = CloseReturnPolicy.decide(target: job.target, origin: job.origin.window, current: current,
+            front: front, effect: effect, clicked: input.hasMouseChange(since: job.input),
+            pressedKey: input.hasKeyChange(since: job.input), crossAppHandoffReady: handoffReady,
+            confirmedKeyless: noKey, expired: expired)
         switch decision {
-        case .wait: return
+        case .wait: break
+        case .finish(.unconfirmed) where job.origin.window.pid != job.target.pid:
+            break // retry only within this job's bounded readback
         case .finish(let result): finish(job, result)
         case .restore:
-            if selection(for: job.origin.window, until: .now() + .milliseconds(100)) != .canActivate {
-                finish(job, .unconfirmed)
-                return
+            if let result = restore(job.origin, from: job.target, current: current, input: input, context: job.context) {
+                finish(job, result)
             }
-            let result = restore(job.origin, from: delivery.target, current: current, input: input, context: job.context)
-            finish(job, result)
         }
     }
 
     private func restore(_ origin: Environment.Origin, from target: Window, current: Window?,
-                         input: Environment.InputStamp, context: ActionContext) -> CloseFocusResult {
+                         input: Environment.InputStamp, context: ActionContext) -> CloseFocusResult? {
         let env = environment(target, until: .now() + .milliseconds(150), while: context.isCurrent)
         guard env.canRestore(origin) else { return .originalUnavailable }
-        // The inspection and the mutations are separated by accessibility IPC. Re-read the
-        // keyboard surface and recheck physical input before every write through PointerWindow.
-        guard env.focusedWindow() == current else { return .userChanged }
-        if current == nil && !env.hasNoKeyWindow() { return .unconfirmed }
+        guard env.focusedWindow() == current else {
+            return Environment.inputStamp() == input && context.isCurrent() ? nil : .userChanged
+        }
+        if current == nil && !env.hasNoKeyWindow() { return nil }
         let restored = env.restore(origin) {
             guard Environment.inputStamp() == input, context.isCurrent(), Accessibility.isTrusted else { return false }
             guard let pid = env.foregroundPID() else { return false }
@@ -328,9 +248,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     private func recoverFailedActivation(_ target: Window, before front: pid_t?, origin: Environment.Origin?,
                                          input: Environment.InputStamp, context: ActionContext) -> CloseFocusResult {
         guard let origin else { return .originUnavailable }
+        let env = environment(target, until: .now() + .milliseconds(150))
         guard context.isCurrent(), Environment.inputStamp() == input else { return .userChanged }
-        let deadline = DispatchTime.now() + .milliseconds(150)
-        let env = environment(target, until: deadline)
         let current = env.focusedWindow()
         if current == origin.window && env.foregroundPID() == origin.window.pid { return .restored }
         switch env.activeDialog() {
@@ -338,11 +257,10 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         case nil: return .unconfirmed
         default: break
         }
-        let temporarilyActivated = front == origin.window.pid && front != target.pid &&
+        let activatedOwner = front == origin.window.pid && front != target.pid &&
             env.foregroundPID() == target.pid && current?.pid == target.pid
-        guard current == target || temporarilyActivated else { return .userChanged }
-        guard target != origin.window, selection(for: origin.window, until: deadline) == .canActivate else { return .unconfirmed }
-        return restore(origin, from: target, current: current, input: input, context: context)
+        guard current == target || activatedOwner, target != origin.window else { return .userChanged }
+        return restore(origin, from: target, current: current, input: input, context: context) ?? .unconfirmed
     }
 
     private func finish(_ job: Return, _ result: CloseFocusResult) {
@@ -351,36 +269,28 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         job.finish(.close(result))
     }
 }
-
 enum CloseReturnPolicy {
     typealias Window = PendingWindowShortcut.Window
     enum Decision: Equatable { case wait, restore, finish(CloseFocusResult) }
 
     static func decide(target: Window, origin: Window, current: Window?, front: pid_t?,
-                       effect: CloseWindowEnvironment.Effect, clicked: Bool, pressedKey: Bool, expired: Bool) -> Decision {
-        if effect == .dialog || effect == .newDialog || effect == .closedWithDialog { return .finish(.prompt) }
+                       effect: CloseWindowEnvironment.Effect, clicked: Bool, pressedKey: Bool,
+                       crossAppHandoffReady: Bool = false, confirmedKeyless: Bool = false, expired: Bool) -> Decision {
+        if effect == .dialog { return .finish(.prompt) }
         if current == origin && front == origin.pid { return .finish(.restored) }
         if clicked { return .finish(.userChanged) }
         if let front, front != target.pid && front != origin.pid { return .finish(.userChanged) }
-        if case .withdrawn(let keyWindow) = effect {
-            // A nil keyWindow here means the environment positively verified the absence
-            // of a key window. A failed AX read produces .unavailable instead.
-            guard !pressedKey, front == target.pid, current == keyWindow else { return .finish(.userChanged) }
-            if let keyWindow, keyWindow.pid != target.pid || keyWindow == target { return .finish(.userChanged) }
-            guard expired else { return .wait }
-            // Returning to another process cannot select a new key window in this one.
-            // A retained, ordered-out target is not evidence for releasing its routing fence.
-            return origin.pid != target.pid ? .restore : .finish(.unconfirmed)
+        if let current, current != origin && current.pid != target.pid { return .finish(.userChanged) }
+        if pressedKey, let current, current != origin && current != target { return .finish(.userChanged) }
+
+        if origin.pid != target.pid {
+            // Returning to A never selects another window inside B. The observed key window
+            // can be B itself or a successor selected by B. Never take focus from a dialog.
+            if crossAppHandoffReady, !pressedKey, front == target.pid, effect == .unchanged,
+               current?.pid == target.pid || (current == nil && confirmedKeyless) { return .restore }
+        } else if effect == .closed || effect == .tabChanged {
+            return .restore
         }
-        if let current, current != target {
-            guard !pressedKey, current.pid == target.pid else { return .finish(.userChanged) }
-            // AppKit may select the surviving sibling before WindowServer/AX have
-            // retired the closed surface. Do not mistake that ordering for a user click.
-            if effect != .closed { return expired ? .finish(.unconfirmed) : .wait }
-        }
-        if effect == .closed || effect == .tabChanged { return .restore }
-        guard expired else { return .wait }
-        if origin.pid != target.pid && current == target && front == target.pid && effect == .unchanged { return .restore }
-        return .finish(.unconfirmed)
+        return expired ? .finish(.unconfirmed) : .wait
     }
 }

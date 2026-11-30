@@ -6,7 +6,13 @@ Settings includes 75 shortcut presets, a live contact display and a gesture hist
 
 ## Current personal build
 
-### Build 39 development branch
+### Build 40 candidate
+
+Each pointer-targeted ⌘W captures the window under the pointer, verifies that exact window has keyboard focus and posts one native shortcut to its process. The next gesture starts independently, including after an ignored command, an offscreen window, or normal editing in another app. The sender never queues a skipped gesture to close a window later.
+
+If this gesture temporarily moved focus, a short return task can bring back the original window. Across apps it checks the foreground, keyboard window and dialogs. Within one app it also checks whether returning would prematurely change the key window. A new gesture can take over this temporary focus and inherit the original return window. History reports whether the key was posted and where focus ended. The receiving app decides what to close and when.
+
+### Installed build 39
 
 `codex/restore-focus-after-close` starts at `37c8806`, the last commit before build 37. It uses build 36's window targeting. For `focus+cmd+w`, BetterGestures records the focused window, focuses the window under the pointer when needed, and sends one ⌘W. The receiving app decides whether to close its active tab or window, present a dialog, or ignore the shortcut.
 
@@ -14,7 +20,7 @@ When the target window closes, or its selected tab disappears and the remaining 
 
 A same-app close with no observable completion leaves the current window selected. BetterGestures skips gestures that would automatically select a sibling in that process until it observes completion or the process exits. A shortcut can still go directly to a window you have already selected. Gesture history records delivery and the result of restoration. The earlier background-delivery candidates are preserved on `personal/multitouch-mappings`.
 
-### Installed build 36
+### Previous build 36
 
 Build 36 retries an unsuccessful unnumbered window match once after activation, when focus identifies the original candidate. Queued actions stop waiting when their gesture becomes invalid. Window identity, visibility and balanced input checks still apply.
 

@@ -203,9 +203,22 @@ final class Trial {
               let path = app.bundleURL?.path else { throw TrialFailure.failed("Missing original frontmost app") }
         try write("original.json", ["pid":app.processIdentifier, "path":path])
     }
+    func ambientModifierFlags() throws -> Int {
+        let visibleMask = UInt64(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)
+        let combined = CGEventSource.flagsState(.combinedSessionState).rawValue & visibleMask
+        let hid = CGEventSource.flagsState(.hidSystemState).rawValue & visibleMask
+        let keys: CGEventFlags = [.maskCommand,.maskShift,.maskControl,.maskAlternate,.maskAlphaShift,.maskSecondaryFn,.maskNumericPad,.maskHelp]
+        try check(combined == hid && combined & keys.rawValue == 0, "Release physical modifiers before this test")
+        return Int(combined)
+    }
+
     func run() throws {
         guard Self.preflight() else { throw TrialFailure.failed("No AX/event-post grants; no prompt shown") }
+        #if PRODUCTION
+        if name.hasPrefix("session-") { try runPersistent(); return }
+        #endif
         let prototype = name == "unprotected"
+        let ambient = try ambientModifierFlags()
         let same = prototype || name.hasPrefix("same-") || name == "already" || name.hasPrefix("fenced-")
         let sourceRole = same ? "receiver" : "host", sourceKey = same ? "one" : "two"
         let behavior: String
@@ -251,7 +264,7 @@ final class Trial {
             $0.injectCommandChange = injectCommandChange
         }
         let started = ProcessInfo.processInfo.systemUptime
-        summary = ["scenario":name, "source":sourceID, "target":targetID, "tag":tag, "before":snapshot(sourceRole),
+        summary = ["scenario":name, "ambientFlags": ambient,"source":sourceID, "target":targetID, "tag":tag, "before":snapshot(sourceRole),
                    "hidKeysBefore":CGEventSource.counterForEventType(.hidSystemState,eventType:.keyDown),
                    "hidLeftBefore":CGEventSource.counterForEventType(.hidSystemState,eventType:.leftMouseDown)]
         if behavior == "tab" { summary["tabAXBefore"] = tabDiagnostics(rpid) }
@@ -349,7 +362,7 @@ final class Trial {
                 try check(!receipts("receiver",tag:tag).contains { $0["kind"] as? String == "handled" },"Overlap condition not established")
                 let firstCounts = Probe.state.withLock { $0 }
                 let rejected = try tryFollowup("receiver","one",tag+1)
-                try check(rejected.0 == .closeDeferred && rejected.1 == 0,"Unresolved sibling accepted new focus/shortcut")
+                try check(rejected.0.receiptName == "closeDeferred" && rejected.1 == 0,"Unresolved sibling accepted new focus/shortcut")
                 let windowBeforeIndependent = snapshot("receiver")["key"] as? UInt32
                 try check(windowBeforeIndependent == targetID,"Unresolved sibling became key before old W handled")
                 let independent = try tryFollowup("third","one",tag+2)
@@ -384,7 +397,7 @@ final class Trial {
                 try check(target["visible"] as? Bool == false && target["retained"] as? Bool == true,"Independent withdrawal did not retain B2")
                 let first = Probe.state.withLock { $0 }
                 let refused = try tryFollowup("receiver","one",tag+1)
-                try check(refused.0 == .closeDeferred && refused.1 == 0,"Order-out released a pending close before the app handled it")
+                try check(refused.0.receiptName == "closeDeferred" && refused.1 == 0,"Order-out released a pending close before the app handled it")
                 try check(!receipts("receiver",tag:tag).contains { ["handled","unhandled"].contains($0["kind"] as? String ?? "") },"Overlap with old command was not established")
                 try check(receipts("receiver",tag:tag+1).isEmpty && front() == sourcePID,"Sibling focus or input was redirected")
                 summary["siblingOutcome"] = refused.0.receiptName
@@ -468,7 +481,10 @@ final class Trial {
         let types = edges.compactMap { $0["kind"] as? String }
         let command = Int(NSEvent.ModifierFlags.command.rawValue)
         try check(types == ["modifier","down","up","modifier"],"Wrong received edge sequence")
-        try check(edges.compactMap { $0["flags"] as? Int } == [command,command,command,0],"Wrong chord modifier flags")
+        try check(try ambientModifierFlags() == ambient,"Ambient system flags changed during trial")
+        // Modifier transitions preserve existing session flags; W itself carries exactly Command.
+        let base = prototype ? 0 : ambient
+        try check(edges.compactMap { $0["flags"] as? Int } == [base | command,command,command,base],"Wrong chord modifier flags")
         try check(edges.allSatisfy { $0["sourcePID"] as? pid_t == getpid() },"Unexpected chord sender")
         summary["receiver"] = snapshot("receiver"); summary["sourceAfter"] = snapshot(sourceRole)
         summary["frontAfter"] = front(); summary["sent"] = sent.0; summary["events"] = finalEvents

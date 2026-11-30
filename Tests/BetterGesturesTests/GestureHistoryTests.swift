@@ -49,7 +49,7 @@ struct GestureHistoryTests {
             #expect(failed.label.contains(GestureOutcome.focusFailed.label) && failed.label != outcome.label)
         }
         #expect(Set(results.map { GestureOutcome.close($0).label }).count == results.count)
-        #expect(!event(1, .closeDeferred).sent)
+        #expect(!event(1, .targetChanged).sent)
     }
 
     @Test func installationRetriesBackOffAndRecover() {

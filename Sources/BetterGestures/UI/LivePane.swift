@@ -165,7 +165,6 @@ private struct HistoryRow: View {
         case .close(.prompt), .close(.userChanged): ("info.circle", .secondary)
         case .closeNotSent, .close(.originUnavailable), .close(.originalUnavailable), .close(.unconfirmed), .close(.restoreFailed):
             ("exclamationmark.triangle", .orange)
-        case .closeDeferred: ("clock", .secondary)
         case .preview: ("eye", .accentColor)
         case .pending: ("clock", .secondary)
         case .disabled, .excludedApplication, .cancelled: ("minus.circle", .secondary)

@@ -6,12 +6,16 @@ static NSString *directory, *role, *behavior;
 static NSMutableDictionary<NSString *, NSWindow *> *windows;
 static NSMutableDictionary<NSString *, NSDictionary *> *closedWindows;
 static NSWindow *sheet;
+static NSMutableArray<NSWindow *> *retiredTargets;
+static const uint32_t editorPrefix = 0x42474540;
+static uint64_t hostClickTag;
 static __weak NSWindow *lastKey;
 static NSInteger delayMS, command, tabCount, activeTab;
 static NSInteger generation;
 static uint64_t receiptTag;
 static NSRunningApplication *priorApp;
 static BOOL ending;
+static BOOL threeWindows;
 static double lifetime;
 
 static NSString *file(NSString *name) { return [directory stringByAppendingPathComponent:name]; }
@@ -48,6 +52,14 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 
 @implementation TrialWindow
 - (void)sendEvent:(NSEvent *)event {
+    if (hostClickTag && event.type == NSEventTypeLeftMouseDown && self == windows[@"two"]) {
+        NSTextField *field = self.contentView.subviews.firstObject;
+        NSPoint point = [field convertPoint:event.locationInWindow fromView:nil];
+        if (NSPointInRect(point, field.bounds)) {
+            logEvent(@"editorClick", self, hostClickTag);
+            hostClickTag = 0;
+        }
+    }
     if ((event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) && event.keyCode == 0 && event.CGEvent) {
         uint64_t tag = CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUserData);
         if ((tag >> 32) == 0x42475239) {
@@ -56,6 +68,26 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
         }
     }
     [super sendEvent:event];
+}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    CGEventRef cg = event.CGEvent;
+    uint64_t tag = cg ? CGEventGetIntegerValueField(cg,kCGEventSourceUserData) : 0;
+    if (![behavior hasPrefix:@"windowHandler"] || tag >> 32 != 0x42475239 || event.type != NSEventTypeKeyDown ||
+        event.keyCode != 13 || !(event.modifierFlags & NSEventModifierFlagCommand))
+        return [super performKeyEquivalent:event];
+
+    // This is the actual AppKit window handling the key equivalent. Delayed app work
+    // acts on that captured recipient, even if the frontmost app or key window changes.
+    logEvent(@"windowHandler", self, tag);
+    if ([behavior isEqual:@"windowHandlerIgnore"]) return YES;
+    NSInteger epoch = generation;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMS * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (epoch != generation) { logEvent(@"resetAfterFailedTrial",self,tag); return; }
+        receiptTag = tag;
+        [self applyTrialClose:nil];
+        receiptTag = 0;
+    });
+    return YES;
 }
 - (BOOL)isAccessibilityFocused {
     return [behavior isEqual:@"profile"] ? NO : [super isAccessibilityFocused];
@@ -83,7 +115,7 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
     NSInteger windowID = self.windowNumber;
     [self performClose:nil];
     logEvent(@"closed", self, receiptTag);
-    if ([behavior isEqual:@"retainedClose"]) return;
+    if ([behavior isEqual:@"retainedClose"] || [behavior isEqual:@"windowHandlerRetained"] || [behavior isEqual:@"windowHandlerDelay"]) return;
     if (key && !self.visible) {
         closedWindows[key] = @{@"id":@(windowID), @"visible":@NO, @"minimized":@NO};
         [windows removeObjectForKey:key];
@@ -102,8 +134,14 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 - (void)sendEvent:(NSEvent *)event {
     CGEventRef cg = event.CGEvent;
     uint64_t tag = cg ? CGEventGetIntegerValueField(cg, kCGEventSourceUserData) : 0;
+    if (cg && tag >> 32 == editorPrefix && event.type == NSEventTypeKeyDown)
+        record(@"editorKey",self.keyWindow,tag,event);
     if ((tag >> 32) != 0x42475239) { [super sendEvent:event]; return; }
     record(event.type == NSEventTypeKeyDown ? @"down" : (event.type == NSEventTypeKeyUp ? @"up" : @"modifier"), self.keyWindow, tag, event);
+    if ([behavior hasPrefix:@"windowHandler"]) {
+        [super sendEvent:event];
+        return;
+    }
     if ((event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) && event.keyCode == 0) {
         [super sendEvent:event];
         return;
@@ -129,31 +167,36 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 }
 @end
 
-static void resetWindows(void) {
+static void createWindow(NSInteger index) {
+    NSRect available = NSScreen.screens.firstObject.visibleFrame;
+    NSInteger row = [role isEqual:@"receiver"] ? 0 : ([role isEqual:@"host"] ? 1 : 2);
+    CGFloat height = MIN(110, (available.size.height - 110) / 3);
+    CGFloat width = MIN(290, (available.size.width - 90) / (threeWindows ? 3 : 2));
+    NSString *key = @[@"one",@"two",@"three"][index];
+    NSRect rect = NSMakeRect(NSMinX(available)+20+index*(width+20),
+        NSMaxY(available)-40-(row+1)*(height+32), width,height);
+    TrialWindow *w = [[TrialWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable
+        backing:NSBackingStoreBuffered defer:NO];
+    w.title = [NSString stringWithFormat:@"Restore test %@ %@", role, key];
+    w.releasedWhenClosed = NO; w.animationBehavior = NSWindowAnimationBehaviorNone;
+    w.tabbingMode = NSWindowTabbingModeDisallowed;
+    NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(10,20,width-20,26)];
+    f.stringValue = w.title; [w.contentView addSubview:f]; [w makeFirstResponder:f];
+    windows[key] = w;
+    [w orderFrontRegardless];
+}
+
+static void resetWindows(BOOL onlyTarget) {
     generation++;
     if (sheet.sheetParent) [sheet.sheetParent endSheet:sheet];
     [sheet orderOut:nil]; sheet = nil;
     for (NSWindow *w in windows.allValues) [w orderOut:nil];
     windows = [NSMutableDictionary dictionary];
     closedWindows = [NSMutableDictionary dictionary];
-    NSRect available = NSScreen.screens.firstObject.visibleFrame;
-    NSInteger row = [role isEqual:@"receiver"] ? 0 : ([role isEqual:@"host"] ? 1 : 2);
-    CGFloat height = MIN(110, (available.size.height - 110) / 3);
-    CGFloat width = MIN(290, (available.size.width - 80) / 2);
-    for (NSInteger index = 0; index < 2; index++) {
-        NSString *key = index ? @"two" : @"one";
-        NSRect rect = NSMakeRect(NSMinX(available)+20+index*(width+20),
-            NSMaxY(available)-40-(row+1)*(height+32), width,height);
-        TrialWindow *w = [[TrialWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable
-            backing:NSBackingStoreBuffered defer:NO];
-        w.title = [NSString stringWithFormat:@"Restore test %@ %@", role, key];
-        w.releasedWhenClosed = NO; w.animationBehavior = NSWindowAnimationBehaviorNone;
-        w.tabbingMode = NSWindowTabbingModeDisallowed;
-        NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(10,20,width-20,26)];
-        f.stringValue = w.title; [w.contentView addSubview:f]; [w makeFirstResponder:f];
-        windows[key] = w;
-        [w orderFrontRegardless];
-    }
+    retiredTargets = [NSMutableArray array];
+    if (!onlyTarget) createWindow(0);
+    createWindow(1);
+    if (threeWindows) createWindow(2);
     tabCount = 0; activeTab = 0;
     if ([behavior isEqual:@"tab"]) {
         NSView *content = windows[@"two"].contentView;
@@ -172,8 +215,16 @@ static NSDictionary *snapshot(void) {
     NSMutableDictionary *items = closedWindows.mutableCopy ?: [NSMutableDictionary dictionary];
     for (NSString *key in windows) {
         NSWindow *w = windows[key]; NSRect f = w.frame;
-        items[key] = @{@"id":@(w.windowNumber), @"visible":@(w.visible), @"minimized":@(w.miniaturized), @"retained":@YES,
-            @"x":@(NSMidX(f)), @"y":@(CGDisplayBounds(CGMainDisplayID()).size.height-NSMidY(f))};
+        NSMutableDictionary *row = [@{@"id":@(w.windowNumber), @"visible":@(w.visible), @"minimized":@(w.miniaturized), @"retained":@YES,
+            @"x":@(NSMidX(f)), @"y":@(CGDisplayBounds(CGMainDisplayID()).size.height-NSMidY(f))} mutableCopy];
+        if ([role isEqual:@"host"] && [key isEqual:@"two"]) {
+            NSTextField *field = w.contentView.subviews.firstObject;
+            if ([field isKindOfClass:NSTextField.class]) {
+                row[@"text"] = field.currentEditor.string ?: field.stringValue;
+                row[@"fieldFocused"] = @(field.currentEditor && w.firstResponder == field.currentEditor);
+            }
+        }
+        items[key] = row;
     }
     return @{@"pid":@(getpid()), @"command":@(command), @"time":@(now()), @"windows":items,
         @"front":@(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
@@ -203,6 +254,15 @@ int main(int argc, char **argv) {
                     logEvent(@"becameKey",lastKey,0);
                 }
             }];
+        // Give LaunchServices a real window on the Host's initial launch. Starting an
+        // empty AppKit process can otherwise leave the original application frontmost.
+        if ([role isEqual:@"host"]) {
+            resetWindows(NO);
+            [windows[@"two"] makeKeyAndOrderFront:nil];
+            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            if (app.active || (front && priorApp && front.processIdentifier == priorApp.processIdentifier &&
+                [front.bundleURL.path isEqual:priorApp.bundleURL.path])) [app activateIgnoringOtherApps:YES];
+        }
         NSString *stateName = [role stringByAppendingString:@"-state.json"];
         NSString *requestName = [role stringByAppendingString:@"-command.json"];
         __block NSInteger lastYield = -1;
@@ -222,7 +282,31 @@ int main(int argc, char **argv) {
                 command = [req[@"id"] integerValue];
                 NSString *op = req[@"op"];
                 if ([op isEqual:@"reset"]) {
-                    behavior = req[@"behavior"]; delayMS = [req[@"delay"] integerValue]; resetWindows();
+                    behavior = req[@"behavior"]; delayMS = [req[@"delay"] integerValue];
+                    threeWindows = [req[@"threeWindows"] boolValue];
+                    resetWindows([req[@"onlyTarget"] boolValue]);
+                } else if ([op isEqual:@"clickEditor"] && [role isEqual:@"host"] && app.active && app.keyWindow == windows[@"two"]) {
+                    NSWindow *w = windows[@"two"];
+                    NSTextField *field = w.contentView.subviews.firstObject;
+                    if ([field isKindOfClass:NSTextField.class] && [w makeFirstResponder:nil]) {
+                        hostClickTag = [req[@"tag"] unsignedLongLongValue];
+                        logEvent(w.firstResponder == field.currentEditor && field.currentEditor ? @"fieldStillFocused" : @"fieldUnfocused",w,hostClickTag);
+                        NSPoint point = [field convertPoint:NSMakePoint(5,NSMidY(field.bounds)) toView:nil];
+                        for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
+                            NSEvent *e = [NSEvent mouseEventWithType:type.integerValue location:point modifierFlags:0 timestamp:now()
+                                windowNumber:w.windowNumber context:nil eventNumber:(NSInteger)(hostClickTag & INT32_MAX)
+                                clickCount:1 pressure:1];
+                            [app postEvent:e atStart:NO];
+                        }
+                    }
+                } else if ([op isEqual:@"handling"]) {
+                    behavior = req[@"behavior"];
+                } else if ([op isEqual:@"reopenTarget"] && !windows[@"two"].visible) {
+                    if ([req[@"replace"] boolValue]) {
+                        if (windows[@"two"]) [retiredTargets addObject:windows[@"two"]];
+                        createWindow(1);
+                    }
+                    [windows[@"two"] orderFrontRegardless];
                 } else if ([op isEqual:@"select"]) [windows[req[@"window"]] makeKeyAndOrderFront:nil];
                 else if ([op isEqual:@"activate"]) {
                     NSRunningApplication *donor = fixturePID(req[@"donor"]);

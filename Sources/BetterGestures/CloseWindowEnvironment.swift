@@ -1,10 +1,9 @@
 import AppKit
 import ApplicationServices
 import Darwin
-import os
 
-/// Observations are scoped to one captured window. An AX query or a Quartz post is never
-/// treated as an acknowledgement that the target application has processed the shortcut.
+/// Live focus and dialog reads for this gesture. Only a return within the same application
+/// needs a pre-dispatch snapshot of the target window and its selected tab.
 final class CloseWindowEnvironment {
     typealias Window = PendingWindowShortcut.Window
 
@@ -18,17 +17,13 @@ final class CloseWindowEnvironment {
     struct TargetSnapshot: @unchecked Sendable {
         fileprivate let window: Window
         fileprivate let application: NSRunningApplication?
-        fileprivate let started: ProcessStart?
         fileprivate let element: AXUIElement?
         fileprivate let wasOnScreen: Bool
         fileprivate let tabs: CloseWindowTabs<AXUIElement>?
-        fileprivate let sheets: CloseWindowSheets<AXUIElement>?
     }
 
     enum Effect: Equatable {
-        case unavailable, unchanged, closed, closedWithDialog, closedWithoutDialogProof, tabChanged, dialog, newDialog
-        /// The previous surface is still in WindowServer's inventory. nil means proven keyless.
-        case withdrawn(keyWindow: Window?)
+        case unavailable, unchanged, closed, tabChanged, dialog
     }
 
     struct InputStamp: Equatable, Sendable {
@@ -49,54 +44,16 @@ final class CloseWindowEnvironment {
     }
 
     private let target: Window
-    private let application: NSRunningApplication?
     private let lookup: WindowLookup
     private let deadline: DispatchTime
     private let current: @Sendable () -> Bool
 
     init(target: Window, until deadline: DispatchTime, canContinue: @escaping @Sendable () -> Bool) {
         self.target = target
-        self.application = NSRunningApplication(processIdentifier: target.pid)
         self.deadline = deadline
         let current: @Sendable () -> Bool = { DispatchTime.now() < deadline && canContinue() }
         self.current = current
         lookup = WindowLookup(until: deadline, canContinue: current)
-    }
-
-    func targetProcessIsCurrent() -> Bool {
-        sameProcess(application, for: target.pid) == true
-    }
-
-    private func sameProcess(_ original: NSRunningApplication?, for pid: pid_t) -> Bool? {
-        guard let original else { return processIsGone(pid) ? false : nil }
-        if original.isTerminated { return false }
-        guard let live = NSRunningApplication(processIdentifier: pid) else { return processIsGone(pid) ? false : nil }
-        return original.processIdentifier == pid && original.isEqual(live)
-    }
-
-    func sameProcess(as snapshot: TargetSnapshot) -> Bool? {
-        guard target == snapshot.window else { return nil }
-        if snapshot.application == nil, let original = snapshot.started, let live = ProcessStart.read(target.pid) {
-            return original == live
-        }
-        return sameProcess(snapshot.application, for: target.pid)
-    }
-
-    private func processIsGone(_ pid: pid_t) -> Bool {
-        pid > 0 && Darwin.kill(pid, 0) == -1 && errno == ESRCH
-    }
-
-    /// LaunchServices tracks user apps, not every window-owning helper process.
-    fileprivate struct ProcessStart: Equatable {
-        let seconds, microseconds: UInt64
-
-        static func read(_ pid: pid_t) -> Self? {
-            var info = proc_bsdinfo()
-            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-            guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
-                  info.pbi_pid == UInt32(pid), info.pbi_start_tvsec > 0 else { return nil }
-            return Self(seconds: info.pbi_start_tvsec, microseconds: info.pbi_start_tvusec)
-        }
     }
 
     func foregroundPID() -> pid_t? {
@@ -169,7 +126,8 @@ final class CloseWindowEnvironment {
 
     func canRestore(_ origin: Origin) -> Bool {
         guard current(), origin.window.pid == origin.foreground,
-              sameProcess(origin.application, for: origin.window.pid) == true,
+              !origin.application.isTerminated,
+              NSRunningApplication(processIdentifier: origin.window.pid)?.isEqual(origin.application) == true,
               !origin.application.isHidden, origin.window.isOnScreen(),
               lookup.identity(of: origin.element) == origin.window else { return false }
         switch lookup.readBoolean(origin.element, kAXMinimizedAttribute) {
@@ -206,70 +164,31 @@ final class CloseWindowEnvironment {
             element = lookup.surface(in: AXUIElementCreateApplication(target.pid), matching: target,
                                      requireCompleteInventory: true)?.element
         }
-        let started = application == nil ? ProcessStart.read(target.pid) : nil
-        return TargetSnapshot(window: target, application: application, started: started, element: element, wasOnScreen: target.isOnScreen(),
-                              tabs: element.flatMap { tabState(in: $0) }, sheets: element.flatMap { sheetState(in: $0) })
+        return TargetSnapshot(window: target, application: NSRunningApplication(processIdentifier: target.pid),
+                              element: element, wasOnScreen: target.isOnScreen(), tabs: element.flatMap { tabState(in: $0) })
     }
 
+    /// Used only to decide when the original window can safely become key in this same process.
     func effect(since snapshot: TargetSnapshot) -> Effect {
-        guard current(), snapshot.window == target else { return .unavailable }
-        guard let same = sameProcess(as: snapshot) else { return .unavailable }
-        if !same { return .closed }
-        let app = AXUIElementCreateApplication(target.pid)
-        let presence = CloseWindowPresence.read(target, records: CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [NSDictionary],
-                                               all: { CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] })
-        let destroyed = presence == .destroyed && snapshot.wasOnScreen
-        guard current() else { return destroyed ? .closedWithoutDialogProof : .unavailable }
-        let dialog = hasDialog(in: app)
-        guard current() else { return destroyed ? .closedWithoutDialogProof : .unavailable }
-        if destroyed {
-            // Releasing a process routing restriction and taking keyboard focus back have
-            // different evidence requirements. A missing AX interface must not pin a dead window.
-            switch dialog {
-            case true: return .closedWithDialog
-            case false: return .closed
-            default: return .closedWithoutDialogProof
-            }
+        guard current(), snapshot.window == target, snapshot.wasOnScreen,
+              let application = snapshot.application, !application.isTerminated,
+              NSRunningApplication(processIdentifier: target.pid)?.isEqual(application) == true else { return .unavailable }
+        switch activeDialog() {
+        case true: return .dialog
+        case false: break
+        default: return .unavailable
         }
-        if dialog == true {
-            return newTargetSheet(since: snapshot, app: app) ? .newDialog : .dialog
-        }
-        if dialog == false, presence == .offscreen, snapshot.wasOnScreen, let original = snapshot.element,
-           let effect = focusAfterWithdrawal(of: original, in: app) {
-            return effect
-        }
-        guard dialog == false, presence == .visible, let original = snapshot.element,
+        let presence = CloseWindowPresence.read(target,
+            records: CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [NSDictionary],
+            all: { CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] })
+        guard current() else { return .unavailable }
+        if presence == .destroyed { return .closed }
+        guard presence == .visible, let original = snapshot.element,
               lookup.identity(of: original) == target, current() else { return .unavailable }
         if let previous = snapshot.tabs, let now = tabState(in: original), now.closedSelectedTab(from: previous), current() {
             return .tabChanged
         }
         return current() ? .unchanged : .unavailable
-    }
-
-    /// Closing a retained NSWindow and simply ordering it out can produce the same AX destruction
-    /// notification and invalid element. Identify who now owns focus; neither signal acknowledges W.
-    private func focusAfterWithdrawal(of original: AXUIElement, in app: AXUIElement) -> Effect? {
-        guard current(), foregroundPID() == target.pid,
-              case .value(false) = lookup.readBoolean(app, kAXHiddenAttribute),
-              case .value(true) = lookup.readBoolean(app, kAXFrontmostAttribute),
-              case .unavailable(.axError(AXError.invalidUIElement.rawValue)) = lookup.readRole(original) else { return nil }
-        let key: AXUIElement
-        switch lookup.readElement(app, kAXFocusedWindowAttribute) {
-        case .value(let element): key = element
-        case .unavailable(.noValue): return hasNoKeyWindow() ? .withdrawn(keyWindow: nil) : nil
-        case .unavailable: return nil
-        }
-        guard case .value(let windows) = lookup.elements(app, kAXWindowsAttribute),
-              let keyboard = keyboardSurface(), case .value(kAXStandardWindowSubrole) = lookup.readString(key, kAXSubroleAttribute),
-              case .value(false) = lookup.readBoolean(key, kAXMinimizedAttribute) else { return nil }
-        let sibling = CloseWindowPresence.withdrawnSibling(target: target, original: original, key: key,
-            keyboard: keyboard.element, windows: windows, verifiedWindow: { window in
-                guard self.dialogState(of: window) == false else { return nil }
-                return self.lookup.identity(of: window)
-            })
-        guard let sibling, current(), case .value(let stillKey) = lookup.readElement(app, kAXFocusedWindowAttribute),
-              CFEqual(key, stillKey), foregroundPID() == target.pid, current() else { return nil }
-        return .withdrawn(keyWindow: sibling)
     }
 
     /// Look for an active modal window or an attached sheet even if AXFocusedWindow reports its parent.
@@ -304,33 +223,6 @@ final class CloseWindowEnvironment {
             if childRole == kAXSheetRole { return true }
         }
         guard case .value(false) = modal else { return nil }
-        return false
-    }
-
-    private func sheetState(in window: AXUIElement) -> CloseWindowSheets<AXUIElement>? {
-        guard case .value(kAXWindowRole) = lookup.readRole(window),
-              case .value(let children) = lookup.elements(window, kAXChildrenAttribute) else { return nil }
-        var sheets: [AXUIElement] = []
-        for child in children {
-            guard case .value(let role) = lookup.readRole(child) else { return nil }
-            if role == kAXSheetRole { sheets.append(child) }
-        }
-        return current() ? CloseWindowSheets(parent: window, sheets: sheets) : nil
-    }
-
-    private func newTargetSheet(since snapshot: TargetSnapshot, app: AXUIElement) -> Bool {
-        guard let before = snapshot.sheets, before.sheets.isEmpty, lookup.identity(of: before.parent) == target,
-              let now = sheetState(in: before.parent),
-              case .value(let focused) = lookup.readElement(app, kAXFocusedWindowAttribute),
-              let sheet = now.newFocusedSheet(since: before, focused: focused), lookup.owner(of: sheet) == target.pid else {
-            return false
-        }
-        // Require a reverse AX edge as well as membership in B's direct children.
-        for attribute in [kAXWindowAttribute, kAXParentAttribute] {
-            if case .value(let parent) = lookup.readElement(sheet, attribute), CFEqual(parent, before.parent) {
-                return current()
-            }
-        }
         return false
     }
 
@@ -416,51 +308,7 @@ final class CloseWindowEnvironment {
         return flag.boolValue
     }
 
-    final class Observation: @unchecked Sendable {
-        private static let callbacks = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: @Sendable () -> Void]())
-        private let observer: AXObserver
 
-        fileprivate init?(_ pid: pid_t, registrations: [(AXUIElement, String)], prepare: (AXUIElement) -> Bool,
-                          current: () -> Bool,
-                          notify: @escaping @Sendable () -> Void) {
-            var newObserver: AXObserver?
-            guard AXObserverCreate(pid, { observer, _, _, _ in
-                let key = ObjectIdentifier(observer)
-                let notify = Observation.callbacks.withLock { $0[key] }
-                notify?()
-            }, &newObserver) == .success, let newObserver else { return nil }
-            var registered = false
-            for (element, notification) in registrations {
-                guard current(), prepare(element) else { return nil }
-                if AXObserverAddNotification(newObserver, element, notification as CFString, nil) == .success {
-                    registered = true
-                }
-            }
-            guard registered, current() else { return nil }
-            observer = newObserver
-            let key = ObjectIdentifier(newObserver)
-            Self.callbacks.withLock { $0[key] = notify }
-            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(newObserver), .commonModes)
-        }
-
-        deinit {
-            let key = ObjectIdentifier(observer)
-            Self.callbacks.withLock { _ = $0.removeValue(forKey: key) }
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        }
-    }
-
-    func observeChanges(since snapshot: TargetSnapshot, notify: @escaping @Sendable () -> Void) -> Observation? {
-        guard sameProcess(as: snapshot) == true, let window = snapshot.element, current() else { return nil }
-        let app = AXUIElementCreateApplication(target.pid)
-        var registrations = [(window, kAXUIElementDestroyedNotification), (app, kAXFocusedWindowChangedNotification),
-                             (app, kAXSheetCreatedNotification), (app, kAXWindowCreatedNotification)]
-        if let tabs = snapshot.tabs {
-            registrations.append((tabs.group, kAXSelectedChildrenChangedNotification))
-            registrations.append((tabs.selected, kAXUIElementDestroyedNotification))
-        }
-        return Observation(target.pid, registrations: registrations, prepare: lookup.prepare, current: current, notify: notify)
-    }
 }
 
 enum CloseWindowPresence {
@@ -493,19 +341,6 @@ enum CloseWindowPresence {
         return (visible as! Bool) ? .visible : .offscreen
     }
 
-    static func withdrawnSibling<Element: Hashable>(target: PendingWindowShortcut.Window, original: Element, key: Element,
-                                                   keyboard: Element, windows: [Element],
-                                                   verifiedWindow: (Element) -> PendingWindowShortcut.Window?) -> PendingWindowShortcut.Window? {
-        guard key == keyboard, !windows.contains(original), windows.contains(key), Set(windows).count == windows.count else { return nil }
-        var ids = Set<CGWindowID>()
-        var sibling: PendingWindowShortcut.Window?
-        for window in windows {
-            guard let identity = verifiedWindow(window), identity.pid == target.pid,
-                  identity != target, ids.insert(identity.id).inserted else { return nil }
-            if window == key { sibling = identity }
-        }
-        return sibling
-    }
 }
 
 struct CloseWindowTabs<Element: Hashable> {
@@ -555,17 +390,6 @@ enum CloseToolbarTabs {
         }
         guard let selected else { return nil }
         return CloseWindowTabs(group: strip, tabs: tabs, selected: selected)
-    }
-}
-
-struct CloseWindowSheets<Element: Equatable> {
-    let parent: Element
-    let sheets: [Element]
-
-    func newFocusedSheet(since earlier: Self, focused: Element) -> Element? {
-        guard parent == earlier.parent, earlier.sheets.isEmpty, sheets.count == 1, let sheet = sheets.first,
-              focused == parent || focused == sheet else { return nil }
-        return sheet
     }
 }
 

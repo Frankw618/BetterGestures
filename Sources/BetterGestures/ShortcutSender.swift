@@ -95,7 +95,7 @@ enum ShortcutSender {
         guard check.current() else { return { check.outcome(false, otherwise: .cancelled) } }
         if case .shortcut(let shortcut) = action {
             return {
-                CloseWindowCoordinator.shared.performWindowAction(nil, check: check) { _ in
+                CloseWindowCoordinator.shared.performWindowAction(check: check) {
                     postPlainShortcut(shortcut, context: context, until: deadline)
                 }
             }
@@ -121,25 +121,18 @@ enum ShortcutSender {
                     if let recognition {
                         return coordinator.close(target, recognition: recognition, check: check)
                     }
-                    return coordinator.performWindowAction(target, check: check) { canActivate in
+                    return coordinator.performWindowAction(check: check) {
                         let window = PointerWindow(target: target, until: deadline, canContinue: check.current)
-                        return postFocusedShortcut(shortcut, check: check, focus: { current, permitted in
-                            window.focus(while: current, permitsActivation: { canActivate && permitted() })
-                        }, post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
+                        return postFocusedShortcut(shortcut, check: check, focus: window.focus(while:permitsActivation:),
+                                                   post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
                     }
                 }
             }
         }
         let original = PointerClickTarget.capture(at: point, until: deadline, while: check.current)
         return {
-            let hit = original()
-            let target = windows.first { $0.id == hit?.window }
-            return CloseWindowCoordinator.shared.performWindowAction(target, check: check) { canActivate in
-                performCommandClick(at: point, windows: windows, original: { hit }, check: check, permitsSelection: {
-                    if canActivate { return true }
-                    guard let target else { return false }
-                    return PointerWindow(target: target, until: deadline, canContinue: check.current).isFocused()
-                })
+            CloseWindowCoordinator.shared.performWindowAction(check: check) {
+                performCommandClick(at: point, windows: windows, original: original, check: check)
             }
         }
     }
@@ -200,8 +193,7 @@ enum ShortcutSender {
     }
 
     private static func performCommandClick(at point: CGPoint, windows: [PendingWindowShortcut.Window],
-                                            original: @Sendable () -> PointerClickTarget?, check: DispatchCheck,
-                                            permitsSelection: () -> Bool) -> GestureOutcome {
+                                            original: @Sendable () -> PointerClickTarget?, check: DispatchCheck) -> GestureOutcome {
         guard check.allowed(), let target = original(), check.current() else { return check.outcome(false, otherwise: .targetUnavailable) }
         let excluded = check.context.excludedBundleIDs
         if let bundle = target.foregroundBundleID, excluded.contains(bundle) { return .excludedApplication }
@@ -210,7 +202,7 @@ enum ShortcutSender {
 
         var stackVerified = false
         let canClick = {
-            guard check.current(), permitsSelection() else { return false }
+            guard check.current() else { return false }
             let hitDeadline = stackVerified ? min(check.deadline, .now() + .milliseconds(35)) : check.deadline
             if !stackVerified, !target.matchesStack(windows, PendingWindowShortcut.windows(at: point)) {
                 return check.reject(.targetChanged)

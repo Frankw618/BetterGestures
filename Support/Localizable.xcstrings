@@ -401,42 +401,42 @@
         }
       }
     },
-    "Kapatma sonucu doğrulanamadı" : {
+    "İlk pencerenin odağı doğrulanamadı" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Close result unconfirmed"
+            "value" : "Original window focus unconfirmed"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ergebnis des Schließens unbestätigt"
+            "value" : "Fokus des Ausgangsfensters unbestätigt"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se pudo confirmar el cierre"
+            "value" : "No se confirmó el foco de la ventana original"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fermeture non confirmée"
+            "value" : "Focus de la fenêtre d’origine non confirmé"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "閉じたことを確認できません"
+            "value" : "元のウインドウのフォーカス未確認"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未能确认关闭结果"
+            "value" : "未能确认原窗口已重新聚焦"
           }
         }
       }
@@ -517,46 +517,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未发送"
-          }
-        }
-      }
-    },
-    "Önceki kapatma işlemi sürüyor" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Skipped · Previous close still in progress"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Übersprungen · Vorheriger Schließvorgang läuft noch"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Omitido · El cierre anterior sigue en curso"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ignoré · La fermeture précédente est en cours"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スキップ · 前の閉じる操作が進行中"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已跳过 · 上一次关闭仍在进行"
           }
         }
       }

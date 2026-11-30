@@ -5,9 +5,11 @@ require 'fileutils'
 require 'timeout'
 raise 'usage: run.rb PREPARED_DIRECTORY CASE...' if ARGV.length < 2
 out = File.realpath(ARGV.shift)
-safe = %w[unprotected same-window cross-window already cross-tab same-tab cross-sheet cross-ignore same-ignore same-late cross-late user-switch fenced-late origin-gone cross-profile rapid-cross failed-after-activation fenced-user-selected retained-close retained-last-window retained-order-out]
+safe = %w[unprotected same-window cross-window already cross-tab same-tab cross-sheet cross-ignore same-ignore same-late cross-late user-switch fenced-late origin-gone cross-profile rapid-cross failed-after-activation fenced-user-selected retained-close retained-last-window retained-order-out session-reopen session-replace session-release session-ignore session-delayed-window]
 raise 'unknown scenario' unless (ARGV - safe).empty?
 manifest = JSON.parse(File.read(File.join(out,'inputs.json')))
+history = %w[fenced-late fenced-user-selected retained-order-out]
+abort 'These historical cases validate the retired build 39 pending-close policy; select baseline39.' if manifest['mode'] != 'baseline39' && !(ARGV & history).empty?
 expected_runner = manifest.fetch('inputs').fetch('Support/RestoreCloseAcceptance/run.rb')
 abort 'Run the matching script saved inside the prepared directory.' unless Digest::SHA256.file(__FILE__).hexdigest == expected_runner
 Dir.mkdir(File.join(out,'running'))

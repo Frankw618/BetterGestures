@@ -9,7 +9,6 @@ extension GestureOutcome {
         case .close(let result): [String(localized: "Gönderildi"), result.label].joined(separator: " · ")
         case .closeNotSent(let failure, let result):
             [String(localized: "Gönderilmedi"), failure.label, result.label].joined(separator: " · ")
-        case .closeDeferred: String(localized: "Önceki kapatma işlemi sürüyor")
         case .preview: String(localized: "Ayarlar önizlemesi")
         case .disabled: String(localized: "Jestler kapalı")
         case .timedOut: String(localized: "Süre doldu")
@@ -34,7 +33,7 @@ private extension CloseFocusResult {
         case .prompt: String(localized: "İletişim kutusu odakta bırakıldı")
         case .userChanged: String(localized: "Seçtiğiniz odak korundu")
         case .originalUnavailable: String(localized: "İlk pencere artık kullanılamıyor")
-        case .unconfirmed: String(localized: "Kapatma sonucu doğrulanamadı")
+        case .unconfirmed: String(localized: "İlk pencerenin odağı doğrulanamadı")
         case .restoreFailed: String(localized: "İlk pencereye dönüş doğrulanamadı")
         }
     }

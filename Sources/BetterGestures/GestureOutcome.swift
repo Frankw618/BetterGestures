@@ -9,7 +9,7 @@ enum CloseFocusResult: String, Sendable, Equatable {
 
 enum GestureOutcome: Sendable, Equatable {
     case pending, sent, preview, disabled
-    case close(CloseFocusResult), closeDeferred
+    case close(CloseFocusResult)
     indirect case closeNotSent(GestureOutcome, CloseFocusResult)
     case rejected(RejectionReason)
     case timedOut, cancelled, permissionDenied, targetChanged, targetUnavailable
