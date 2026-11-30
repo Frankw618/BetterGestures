@@ -6,7 +6,11 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Candidate build 34
+### Candidate build 35
+
+Focused shortcuts still capture the complete on-screen stack at gesture time. After AppKit identifies the window under the pointer, the second query reads that window and the windows in front of it. The original coordinates, owner and covering-window order must still match. An offscreen or missing target cancels delivery. If the relative query is unavailable, the app checks the complete on-screen stack.
+
+### Previous candidate build 34
 
 Version **1.1.16 (build 34)** uses a single 500 ms deadline for the mouse-up acknowledgment that ends a rapid three-finger re-drag. An acknowledgment at the deadline can still permit another re-drag. A later one settles the button once and ends the sequence, whichever callback runs first.
 
