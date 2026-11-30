@@ -71,6 +71,9 @@ Dir.mktmpdir('finder-builder-') do |root|
     write(File.join(repo, 'old'), path, "// Historical #{path}\n")
   end
   write(repo, 'Sources/BetterGestures/ShortcutRoutingPlatform.swift', '// Live system binding')
+  %w[CloseWindowEnvironment CloseWindowCoordinator].each do |name|
+    write(repo, "Sources/BetterGestures/#{name}.swift", "// Unmodified candidate #{name}")
+  end
   write(repo, 'samples/article.pdf', 'PDF sample')
   write(repo, 'samples/README.txt', 'Text sample')
   old = File.join(repo, 'old')

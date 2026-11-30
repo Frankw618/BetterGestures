@@ -100,7 +100,7 @@ def fixture(root, builder)
     File.write(File.join(support, name), "// original #{name}\n")
   end
   File.write(File.join(repo, 'Sources/GestureCore/Example.swift'), "// original core\n")
-  %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform].each do |name|
+  %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform CloseWindowEnvironment CloseWindowCoordinator].each do |name|
     File.write(File.join(repo, 'Sources/BetterGestures', name + '.swift'), "// original #{name}\n")
   end
   repo
@@ -142,7 +142,7 @@ failures = 0
       assert(compiler_inputs.key?(File.join(output, 'fixture/FixtureRoutingPlatform.swift')), 'Candidate does not use restricted bindings')
       assert(compiler_inputs.keys.none? { |p| %w[ShortcutRoutingPlatform.swift FixtureTypes.swift].include?(File.basename(p)) },
              'Candidate compiled the live bindings or the historical shim')
-      %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform].each do |name|
+      %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform CloseWindowEnvironment CloseWindowCoordinator].each do |name|
         snapshot = File.join(output, 'candidate', name + '.swift')
         bytes = File.binread(File.join(repo, 'Sources/BetterGestures', name + '.swift'))
         assert(File.binread(snapshot) == bytes, "Candidate source differs from production: #{name}")
@@ -170,7 +170,7 @@ failures = 0
     Dir.mktmpdir('focus-build-baselines-') do |root|
       repo = fixture(root, builder)
       { '33' => 'b0a1bcf82573f899cc0319b45b9bb42e48d6e734', '34' => '666ec25f16d6b4a400124ef8f01208ec52e573b3',
-        '35' => '92c4188938c35e067eadf870288197380e5b865d' }.each do |build, revision|
+        '35' => '92c4188938c35e067eadf870288197380e5b865d', '36' => 'e63872f39be9764912864390306ea85ac8a83d11' }.each do |build, revision|
         output = File.join(root, build)
         trace = File.join(root, build + '.json')
         _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => build)

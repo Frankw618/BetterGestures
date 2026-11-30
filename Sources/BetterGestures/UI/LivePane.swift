@@ -161,7 +161,11 @@ private struct HistoryRow: View {
 
     private var statusIcon: (name: String, color: Color) {
         switch entry.outcome {
-        case .sent: ("checkmark.circle.fill", .green)
+        case .sent, .close(.restored), .close(.alreadyFocused): ("checkmark.circle.fill", .green)
+        case .close(.prompt), .close(.userChanged): ("info.circle", .secondary)
+        case .closeNotSent, .close(.originUnavailable), .close(.originalUnavailable), .close(.unconfirmed), .close(.restoreFailed):
+            ("exclamationmark.triangle", .orange)
+        case .closeDeferred: ("clock", .secondary)
         case .preview: ("eye", .accentColor)
         case .pending: ("clock", .secondary)
         case .disabled, .excludedApplication, .cancelled: ("minus.circle", .secondary)
@@ -191,7 +195,7 @@ private struct HistoryRow: View {
     private var detail: String {
         guard entry.recognized, let action = entry.action else { return entry.outcome.label }
         let keys = KeyGlyphs.display(action)
-        return entry.sent ? "→ \(keys)" : "\(keys) · \(entry.outcome.label)"
+        return entry.outcome == .sent ? "→ \(keys)" : "\(keys) · \(entry.outcome.label)"
     }
 }
 

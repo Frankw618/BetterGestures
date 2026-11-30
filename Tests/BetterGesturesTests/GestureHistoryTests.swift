@@ -36,6 +36,22 @@ struct GestureHistoryTests {
         #expect(history.entries.last?.id == 6)
     }
 
+    @Test func closeHistoryDistinguishesPostingFromFocusRestoration() {
+        let results: [CloseFocusResult] = [.restored, .alreadyFocused, .originUnavailable, .prompt,
+            .userChanged, .originalUnavailable, .unconfirmed, .restoreFailed]
+        for result in results {
+            let outcome = GestureOutcome.close(result)
+            #expect(event(1, outcome).sent)
+            #expect(outcome.receiptName == "close." + result.rawValue)
+            let failed = GestureOutcome.closeNotSent(.focusFailed, result)
+            #expect(!event(1, failed).sent)
+            #expect(failed.receiptName == "notSent.focusFailed." + result.rawValue)
+            #expect(failed.label.contains(GestureOutcome.focusFailed.label) && failed.label != outcome.label)
+        }
+        #expect(Set(results.map { GestureOutcome.close($0).label }).count == results.count)
+        #expect(!event(1, .closeDeferred).sent)
+    }
+
     @Test func installationRetriesBackOffAndRecover() {
         var retry = RetryDelay()
         #expect(!retry.isDue(at: 10))

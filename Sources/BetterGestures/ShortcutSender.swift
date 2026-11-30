@@ -10,6 +10,17 @@ struct ActionContext: Sendable {
     let frontmostPID: pid_t?
     let requiresOriginalForeground: Bool
     let isCurrent: @Sendable () -> Bool
+    let closeCompletion: (@Sendable (GestureOutcome) -> Void)?
+
+    init(excludedBundleIDs: Set<String>, frontmostPID: pid_t?, requiresOriginalForeground: Bool,
+         closeCompletion: (@Sendable (GestureOutcome) -> Void)? = nil,
+         isCurrent: @escaping @Sendable () -> Bool) {
+        self.excludedBundleIDs = excludedBundleIDs
+        self.frontmostPID = frontmostPID
+        self.requiresOriginalForeground = requiresOriginalForeground
+        self.closeCompletion = closeCompletion
+        self.isCurrent = isCurrent
+    }
 
     typealias Foreground = () -> (pid_t?, String?)
 
@@ -83,7 +94,11 @@ enum ShortcutSender {
         let check = DispatchCheck(context, deadline)
         guard check.current() else { return { check.outcome(false, otherwise: .cancelled) } }
         if case .shortcut(let shortcut) = action {
-            return { postPlainShortcut(shortcut, context: context, until: deadline) }
+            return {
+                CloseWindowCoordinator.shared.performWindowAction(nil, check: check) {
+                    postPlainShortcut(shortcut, context: context, until: deadline)
+                }
+            }
         }
         guard let point = ShortcutRoutingPlatform.point, check.current(),
               let windows = PendingWindowShortcut.windows(at: point), check.current() else {
@@ -91,6 +106,7 @@ enum ShortcutSender {
         }
         if case .focusedShortcut(let shortcut) = action {
             guard !windows.isEmpty else { return { check.outcome(false, otherwise: .targetUnavailable) } }
+            let recognition = shortcut.sameKeys(as: .commandW) ? CloseWindowCoordinator.Recognition() : nil
             let capture = PendingWindowShortcut.captureTarget(at: point, original: windows, until: deadline, while: check.current)
             return {
                 guard let captured = capture(), check.current() else { return check.outcome(false, otherwise: .targetUnavailable) }
@@ -101,14 +117,26 @@ enum ShortcutSender {
                     guard ShortcutRoutingPlatform.permits(target), check.current() else { return check.outcome(false, otherwise: .targetUnavailable) }
                     if let reason = windowOwnerDenial(target, excluded: context.excludedBundleIDs) { return check.outcome(false, otherwise: reason) }
                     guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
-                    let window = PointerWindow(target: target, until: deadline, canContinue: check.current)
-                    return postFocusedShortcut(shortcut, check: check, focus: window.focus(while:permitsActivation:),
-                                               post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
+                    let coordinator = CloseWindowCoordinator.shared
+                    if let recognition {
+                        return coordinator.close(target, recognition: recognition, check: check)
+                    }
+                    return coordinator.performWindowAction(target, check: check) {
+                        let window = PointerWindow(target: target, until: deadline, canContinue: check.current)
+                        return postFocusedShortcut(shortcut, check: check, focus: window.focus(while:permitsActivation:),
+                                                   post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
+                    }
                 }
             }
         }
         let original = PointerClickTarget.capture(at: point, until: deadline, while: check.current)
-        return { performCommandClick(at: point, windows: windows, original: original, check: check) }
+        return {
+            let hit = original()
+            let target = windows.first { $0.id == hit?.window }
+            return CloseWindowCoordinator.shared.performWindowAction(target, check: check) {
+                performCommandClick(at: point, windows: windows, original: { hit }, check: check)
+            }
+        }
     }
 
     /// Establish the recipient before claiming any modifiers. Once routed, only local

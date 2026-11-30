@@ -2,9 +2,15 @@
 
 This personal macOS menu bar app maps trackpad gestures to shortcuts. With the default mappings, a third finger tapping to the left or right of two resting fingers sends ⌘W or ⌘T to the window under the pointer. A three-finger tap sends a Command-click. The built-in trackpad and Magic Trackpad are supported. Early release and rapid re-drag are optional features for the built-in trackpad.
 
-Build from the `personal/multitouch-mappings` branch. Settings includes 75 shortcut presets, a live contact display and a gesture history with delivery outcomes. The interface is available in English, Türkçe, Deutsch, Español, Français, 日本語 and 简体中文.
+Settings includes 75 shortcut presets, a live contact display and a gesture history with delivery outcomes. The interface is available in English, Türkçe, Deutsch, Español, Français, 日本語 and 简体中文.
 
 ## Current personal build
+
+### Build 39 development branch
+
+`codex/restore-focus-after-close` starts at `37c8806`, the last commit before build 37. It uses build 36's window targeting. For `focus+cmd+w`, BetterGestures records the focused window, focuses the window under the pointer when needed, and sends one ⌘W. The receiving app decides whether to close its active tab or window, present a dialog, or ignore the shortcut.
+
+When the target closes or its active tab changes, BetterGestures can return to the original window. Across apps, it can also return after a short observation period while the temporary focus still belongs to this gesture. A close dialog keeps focus, and selecting another window takes precedence over automatic restoration. A same-app close with no observable result leaves the current window selected. BetterGestures skips new gestures that would select a sibling in that process until it observes completion or the process exits. The gesture history records delivery and the result of restoration. The earlier background-delivery candidates are preserved on `personal/multitouch-mappings`.
 
 ### Installed build 36
 

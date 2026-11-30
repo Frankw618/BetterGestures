@@ -82,6 +82,9 @@ builds = %w[baseline candidate].map do |variant|
   inputs = {}
   mirrors = {}
   routing_files = source_files.dup
+  if variant == 'candidate'
+    routing_files.concat(%w[CloseWindowEnvironment CloseWindowCoordinator].map { |name| "Sources/BetterGestures/#{name}.swift" })
+  end
   routing_files << 'Support/FocusAcceptance/FixtureTypes.swift' if variant == 'baseline'
   (core + routing_files).each do |relative|
     original = read_source.call(relative)
@@ -118,7 +121,8 @@ builds.each do |folder, variant, core, compiler_inputs, manifest|
           '-emit-module-path', File.join(folder, 'GestureCore.swiftmodule'), *core.map { |n| File.join(folder, n) },
           '-o', File.join(folder, 'libGestureCore.a'))
   executable = File.join(folder, 'FinderTrial')
-  compile(*flags, '-I', folder, '-L', folder, '-lGestureCore', *compiler_inputs,
+  conditions = variant == 'candidate' ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
+  compile(*flags, *conditions, '-I', folder, '-L', folder, '-lGestureCore', *compiler_inputs,
           File.join(fixture, 'Support/QuickLookAcceptance/FinderTrial.swift'), '-o', executable)
   manifest['executableSHA256'] = Digest::SHA256.file(executable).hexdigest
   File.write(File.join(output, "#{variant}-inputs.json"), JSON.pretty_generate(manifest) + "\n")

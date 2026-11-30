@@ -246,7 +246,7 @@ struct WindowGeometry {
 }
 
 /// A single gesture's AX reads and focus changes share its original dispatch deadline.
-private final class WindowLookup {
+final class WindowLookup {
     let deadline: DispatchTime
     let canContinue: @Sendable () -> Bool
     private var batchImplemented = true
@@ -331,6 +331,18 @@ private final class WindowLookup {
         }
     }
 
+    func elements(_ element: AXUIElement, _ name: String) -> WindowRead<[AXUIElement]> {
+        switch readAttribute(element, name) {
+        case .value(let value):
+            guard CFGetTypeID(value) == CFArrayGetTypeID(), let children = value as? [AnyObject],
+                  children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else {
+                return .unavailable(.invalidValue)
+            }
+            return .value(children.map { $0 as! AXUIElement })
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+    }
+
     func readRole(_ element: AXUIElement) -> WindowRead<String> {
         readString(element, kAXRoleAttribute)
     }
@@ -389,10 +401,11 @@ private final class WindowLookup {
     /// AXWindows may omit an attached sheet or drawer. Look only at window surfaces and
     /// their attached surfaces. Controls inside the document do not select the recipient.
     func surface(in app: AXUIElement, matching target: PendingWindowShortcut.Window,
-                 requiringUniqueGeometry: Bool = false) -> WindowSurface<AXUIElement>? {
+                 requiringUniqueGeometry: Bool = false, requireCompleteInventory: Bool = false) -> WindowSurface<AXUIElement>? {
         WindowGeometry.surface(for: target, requiringUniqueGeometry: requiringUniqueGeometry,
             canContinue: { isCurrent }, geometry: { ownedGeometry(for: target.pid) },
-            axSurfaces: { surfaces(in: app, target: target, requiringUniqueGeometry: requiringUniqueGeometry) },
+            axSurfaces: { surfaces(in: app, target: target, requiringUniqueGeometry: requiringUniqueGeometry,
+                                   requireCompleteInventory: requireCompleteInventory) },
             frameOf: frame, validate: { element in
                 guard self.match(element, to: target, geometryMatches: { true }) != nil,
                       case .value(let role) = self.readRole(element),
@@ -402,9 +415,9 @@ private final class WindowLookup {
     }
 
     private func surfaces(in app: AXUIElement, target: PendingWindowShortcut.Window,
-                          requiringUniqueGeometry: Bool) -> WindowGeometry.Surfaces<AXUIElement>? {
+                          requiringUniqueGeometry: Bool, requireCompleteInventory: Bool) -> WindowGeometry.Surfaces<AXUIElement>? {
         ShortcutRoutingPlatform.recordWindowListRead()
-        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        guard case .value(let windows) = elements(app, kAXWindowsAttribute) else { return nil }
         func numberedSurface(_ element: AXUIElement) -> WindowSurface<AXUIElement>? {
             guard windowNumber(of: element) == target.id, owner(of: element) == target.pid,
                   case .value(let role) = readRole(element), let kind = WindowSurfaceKind(role: role) else { return nil }
@@ -419,10 +432,18 @@ private final class WindowLookup {
         var candidates = windows
         for window in windows {
             guard isCurrent else { return nil }
-            let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            let children: [AXUIElement]
+            switch elements(window, kAXChildrenAttribute) {
+            case .value(let value): children = value
+            case .unavailable: if requireCompleteInventory { return nil }; children = []
+            }
             for child in children {
                 guard isCurrent else { return nil }
-                guard case .value(let role) = readRole(child), let kind = WindowSurfaceKind(role: role),
+                guard case .value(let role) = readRole(child) else {
+                    if requireCompleteInventory { return nil }
+                    continue
+                }
+                guard let kind = WindowSurfaceKind(role: role),
                       kind == .sheet || kind == .drawer else { continue }
                 if !requiringUniqueGeometry, let match = numberedSurface(child) { return .numbered(match) }
                 if !candidates.contains(where: { CFEqual($0, child) }) { candidates.append(child) }
@@ -456,6 +477,23 @@ private final class WindowLookup {
             return CGRect(origin: origin, size: extent)
         }
     }
+
+    /// Inverse of the pointer hit lookup, for a surface obtained from the keyboard focus.
+    /// With no AX window number, prove a unique match in both complete owner inventories.
+    func identity(of surface: AXUIElement) -> PendingWindowShortcut.Window? {
+        guard let pid = owner(of: surface), pid > 0 else { return nil }
+        if let number = windowNumber(of: surface) {
+            let window = PendingWindowShortcut.Window(id: number, pid: pid)
+            return isCurrent && window.isOnScreen() ? window : nil
+        }
+        guard let bounds = frame(surface), let records = ownedGeometry(for: pid) else { return nil }
+        let matches = records.filter { $0.frame == bounds }
+        guard matches.count == 1, let window = matches.first?.window, window.isOnScreen(),
+              let verified = self.surface(in: AXUIElementCreateApplication(pid), matching: window,
+                                          requiringUniqueGeometry: true, requireCompleteInventory: true),
+              CFEqual(verified.element, surface), isCurrent else { return nil }
+        return window
+    }
 }
 
 /// All routing uses the one window captured by AppKit. A key window usually needs only
@@ -473,9 +511,14 @@ final class PointerWindow {
     }
 
     func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool) -> Bool {
+        focus(while: isCurrent, permitsActivation: permitsActivation, willActivate: {})
+    }
+
+    func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool, willActivate: () -> Void) -> Bool {
         WindowFocus.ensure(isCurrent: isCurrent, readFocus: focusResult, activate: {
             guard let surface = lookup.surface(in: app, matching: target), let window = containingWindow(for: surface),
                   lookup.prepare(window), target.isOnScreen(), permitsActivation() else { return false }
+            willActivate()
             AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
             guard lookup.prepare(app), permitsActivation() else { return false }
             AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
@@ -492,6 +535,8 @@ final class PointerWindow {
             geometryProof.matches(element) { lookup.surface(in: app, matching: target, requiringUniqueGeometry: true)?.element }
         }
     }
+
+    func isFocused() -> Bool { focusResult() == .matched }
 
     private func focusResult() -> WindowFocusResult {
         WindowFocus.evaluate(matches: { targetMatch($0.element) != nil }, systemFocus: lookup.systemFocusedElement,

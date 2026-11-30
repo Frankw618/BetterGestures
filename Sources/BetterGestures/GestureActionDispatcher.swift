@@ -69,14 +69,29 @@ final class GestureActionDispatcher: Sendable {
         case .shortcut, .commandClick: requiresOriginalForeground = true
         }
         let original = actionState.withLock { $0 }
+        let slot = ActionSlot()
+        let awaitingReturn = OSAllocatedUnfairLock<(Event, DispatchTime)?>(initialState: nil)
         let context = ActionContext(excludedBundleIDs: excludedBundleIDs, frontmostPID: original.frontmostPID,
-                                    requiresOriginalForeground: requiresOriginalForeground) { [actionState] in
+                                    requiresOriginalForeground: requiresOriginalForeground, closeCompletion: { [self] outcome in
+            // The close monitor can finish before execute() returns. Queue behind this
+            // dispatch so the final history row always carries its original timings.
+            let finished = DispatchTime.now()
+            actionQueue.async { [self] in
+                guard let (posted, began) = awaitingReturn.withLock({ state in
+                    defer { state = nil }
+                    return state
+                }) else { return }
+                var completed = posted
+                completed.outcome = outcome
+                completed.timing.focusReturn = GestureTiming.elapsed(began, max(began, finished))
+                publish(completed, debug: debug)
+            }
+        }) { [actionState] in
             actionState.withLock { live in
                 live.modeGeneration == original.modeGeneration &&
                     (!requiresOriginalForeground || live.foregroundGeneration == original.foregroundGeneration)
             }
         }
-        let slot = ActionSlot()
         actionQueue.async { [self] in
             var completed = event
             let stopped = waitForAction(slot.ready, until: deadline, while: context.isCurrent)
@@ -93,7 +108,13 @@ final class GestureActionDispatcher: Sendable {
                 completed.outcome = execute()
                 completed.timing.dispatch = GestureTiming.elapsed(began, .now())
             } else { completed.outcome = .timedOut }
-            publish(completed, debug: debug)
+            if completed.outcome == .pending {
+                let dispatched = completed
+                let posted = DispatchTime.now()
+                awaitingReturn.withLock { $0 = (dispatched, posted) }
+            } else {
+                publish(completed, debug: debug)
+            }
         }
         return { [captureAction] in
             let start = DispatchTime.now()
@@ -124,7 +145,8 @@ final class GestureActionDispatcher: Sendable {
                 let timing = event.timing
                 let line = "[gesture] \(event.gesture.rawValue) → \(event.action?.text ?? "—") (\(event.outcome))" +
                     " capture=\(milliseconds(timing.capture)) queue=\(milliseconds(timing.queue))" +
-                    " dispatch=\(milliseconds(timing.dispatch))"
+                    " dispatch=\(milliseconds(timing.dispatch))" +
+                    (timing.focusReturn.map { " return=\(milliseconds($0))" } ?? "")
                 if debug { logger.enqueue(line) } else { Self.log.notice("\(line, privacy: .public)") }
             }
         }

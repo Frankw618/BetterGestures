@@ -12,6 +12,28 @@ struct WindowRoutingCancellationTests {
               timing: .init(recognition: 0))
     }
 
+    @Test func closeCompletionCanArriveBeforeThePreparedActionReturns() throws {
+        let action = GestureAction.focusedShortcut(.commandW)
+        let delivered = DispatchSemaphore(value: 0)
+        let events = OSAllocatedUnfairLock(initialState: [TouchPipeline.Event]())
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(1), captureAction: { _, context, _ in
+            return {
+                context.closeCompletion?(.close(.restored))
+                return .pending
+            }
+        }, logger: DebugLogger())
+        dispatcher.setEventHandler { event in
+            events.withLock { $0.append(event) }
+            delivered.signal()
+        }
+        dispatcher.reserve(event(1, action: action), action: action, recognizedAt: .now(),
+                           excludedBundleIDs: [], debug: false)()
+        try #require(delivered.wait(timeout: .now() + .seconds(1)) == .success)
+        let recorded = events.withLock { $0 }
+        #expect(recorded.map(\.outcome) == [.close(.restored)])
+        #expect(recorded.first?.timing.focusReturn == 0)
+    }
+
     @Test func cancelledUnreadyReservationDoesNotBlockTheNextAction() throws {
         let action = GestureAction.focusedShortcut(try KeyShortcut(parsing: "cmd+w"))
         let delivered = DispatchGroup()

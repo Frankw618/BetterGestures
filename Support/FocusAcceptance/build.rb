@@ -9,7 +9,7 @@ require 'cgi'
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
 baseline_build = ARGV.fetch(1, '31')
-usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35]'
+usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35|36]'
 abort usage unless (1..2).cover?(ARGV.length)
 # Use the same fixture bytes to validate the CLI before creating any output and to build the replay package.
 fixtures = Dir[File.join(support, '*')].select { |file| File.file?(file) }.sort.to_h do |file|
@@ -101,6 +101,7 @@ begin
       target
     end
     names = %w[GestureOutcome PointerWindow ShortcutSender WindowFocus]
+    names.concat(%w[CloseWindowEnvironment CloseWindowCoordinator]) if variant == 'candidate'
     sources = names.map do |name|
       relative = "Sources/BetterGestures/#{name}.swift"
       contents = read_source.call(relative)
@@ -151,7 +152,8 @@ begin
         '-o', File.join(destination, 'libGestureCore.a'))
     app = File.join(output, "#{variant.capitalize}Sender.app")
     bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender")
-    run(*compiler, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
+    conditions = variant == 'candidate' ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
+    run(*compiler, *conditions, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
         File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)

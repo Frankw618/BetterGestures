@@ -104,7 +104,7 @@ Benchmark-only mode writes `BENCHMARK-PASS`, never the full `PASS`. Confirmed re
 delivery. PASS checks behavior and sample completeness; it does not override the timing gate
 or constitute real-app acceptance. Twenty warm samples are not a p99 guarantee.
 
-For direct timing comparisons, the builder accepts `33`, `34`, or `35` after the new output directory to select that pinned build. Run its saved runner in `benchmark` order (ABBA) and a separately prepared package in `benchmark-reverse` order (BAAB). Both exercise the same three routes and verify the same independent event ledger. Full functional acceptance uses the default build 31 baseline.
+For direct timing comparisons, the builder accepts `33`, `34`, `35`, or `36` after the new output directory to select that pinned build. Run its saved runner in `benchmark` order (ABBA) and a separately prepared package in `benchmark-reverse` order (BAAB). Both exercise the same three routes and verify the same independent event ledger. Full functional acceptance uses the default build 31 baseline. Build 39's close path may continue observing the target after the key arrives. Use the first-key receipt for delivery latency and elapsed dispatch time for the whole operation.
 
 To preview the block order and trial IDs for a prepared package without starting the helpers, run `ruby "$prepared/fixture/protocol.rb" "$prepared/inputs.json" benchmark-reverse`.
 

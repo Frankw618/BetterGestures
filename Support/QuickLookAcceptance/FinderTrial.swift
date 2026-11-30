@@ -422,7 +422,11 @@ enum Zone: String {
                         until: start + .milliseconds(500))
                     let outcome = work()
                     let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e6
+                    #if CLOSE_FOCUS_CANDIDATE
+                    done.withLock { $0 = (outcome.receiptName, ms) }
+                    #else
                     done.withLock { $0 = (String(describing: outcome), ms) }
+                    #endif
                 }
                 guard wait({ done.withLock { $0 != nil } }, seconds: 2),
                     let (outcome, ms) = done.withLock({ $0 })
@@ -434,8 +438,12 @@ enum Zone: String {
                     afterDispatch.map {
                         Set($0.keys).isSuperset(of: original.union([b]))
                     } ?? false
-                let correct =
-                    outcome == "sent" && closed && snapshot.posted == ["cmdDown", "wDown", "wUp", "cmdUp"]
+                #if CLOSE_FOCUS_CANDIDATE
+                let expectedOutcome = "close.alreadyFocused"
+                #else
+                let expectedOutcome = "sent"
+                #endif
+                let correct = outcome == expectedOutcome && closed && snapshot.posted == ["cmdDown", "wDown", "wUp", "cmdUp"]
                 var observation: [String: Any] = [
                     "sample": filename, "zone": zone.rawValue, "outcome": outcome, "dispatchMS": ms,
                     "finderPID": pid, "originalBrowser": b, "quickLookWindow": id, "appKitHit": hit ?? 0,
@@ -448,7 +456,12 @@ enum Zone: String {
                     "backgroundPreserved": preserved,
                 ]
                 observation["axHitBeforeDispatch"] = hitEvidence
+                #if CLOSE_FOCUS_CANDIDATE
+                // Original-window capture and target validation both consult the system focus.
+                let countsOK = snapshot.hitCount == 1 && snapshot.focusCount > 0
+                #else
                 let countsOK = snapshot.hitCount == 1 && snapshot.focusCount == 1
+                #endif
                 let passed =
                     correct && countsOK && snapshot.denied.isEmpty && preserved && !snapshot.generatedW
                     && !snapshot.generatedCommand

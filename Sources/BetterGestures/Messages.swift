@@ -6,6 +6,10 @@ extension GestureOutcome {
         switch self {
         case .pending: String(localized: "Sırada")
         case .sent: String(localized: "Gönderildi")
+        case .close(let result): [String(localized: "Gönderildi"), result.label].joined(separator: " · ")
+        case .closeNotSent(let failure, let result):
+            [String(localized: "Gönderilmedi"), failure.label, result.label].joined(separator: " · ")
+        case .closeDeferred: String(localized: "Önceki kapatma işlemi sürüyor")
         case .preview: String(localized: "Ayarlar önizlemesi")
         case .disabled: String(localized: "Jestler kapalı")
         case .timedOut: String(localized: "Süre doldu")
@@ -17,6 +21,21 @@ extension GestureOutcome {
         case .eventCreationFailed: String(localized: "Giriş olayı oluşturulamadı")
         case .excludedApplication: String(localized: "Uygulama hariç tutuldu")
         case .rejected(let reason): reason.text
+        }
+    }
+}
+
+private extension CloseFocusResult {
+    var label: String {
+        switch self {
+        case .restored: String(localized: "İlk pencereye dönüldü")
+        case .alreadyFocused: String(localized: "Hedef zaten odaktaydı")
+        case .originUnavailable: String(localized: "İlk pencere belirlenemedi")
+        case .prompt: String(localized: "İletişim kutusu odakta bırakıldı")
+        case .userChanged: String(localized: "Seçtiğiniz odak korundu")
+        case .originalUnavailable: String(localized: "İlk pencere artık kullanılamıyor")
+        case .unconfirmed: String(localized: "Kapatma sonucu doğrulanamadı")
+        case .restoreFailed: String(localized: "İlk pencereye dönüş doğrulanamadı")
         }
     }
 }

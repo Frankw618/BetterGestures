@@ -3,6 +3,8 @@ import Foundation
 /// a keyboard shortcut parsed from text like "cmd+shift+]".
 /// keys are physical positions (ansi virtual key codes), independent of the active keyboard layout.
 public struct KeyShortcut: Sendable, Equatable, CustomStringConvertible {
+    public static let commandW = Self(modifiers: .command, keyCode: 13)
+
     public struct Modifiers: OptionSet, Sendable, Hashable {
         public let rawValue: UInt8
         public init(rawValue: UInt8) { self.rawValue = rawValue }

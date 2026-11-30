@@ -1,11 +1,34 @@
 import Foundation
 import GestureCore
 
+/// The close shortcut was posted. The associated result describes focus after dispatch.
+enum CloseFocusResult: String, Sendable, Equatable {
+    case restored, alreadyFocused, originUnavailable, prompt, userChanged
+    case originalUnavailable, unconfirmed, restoreFailed
+}
+
 enum GestureOutcome: Sendable, Equatable {
     case pending, sent, preview, disabled
+    case close(CloseFocusResult), closeDeferred
+    indirect case closeNotSent(GestureOutcome, CloseFocusResult)
     case rejected(RejectionReason)
     case timedOut, cancelled, permissionDenied, targetChanged, targetUnavailable
     case focusFailed, eventCreationFailed, excludedApplication
+
+    var sentShortcut: Bool {
+        switch self {
+        case .sent, .close: true
+        default: false
+        }
+    }
+
+    var receiptName: String {
+        switch self {
+        case .close(let result): "close." + result.rawValue
+        case .closeNotSent(let failure, let result): "notSent." + failure.receiptName + "." + result.rawValue
+        default: String(describing: self)
+        }
+    }
 }
 
 /// Durations are in seconds. A missing stage was not reached.
@@ -18,4 +41,5 @@ struct GestureTiming: Sendable, Equatable {
     var capture: TimeInterval?
     var queue: TimeInterval?
     var dispatch: TimeInterval?
+    var focusReturn: TimeInterval?
 }

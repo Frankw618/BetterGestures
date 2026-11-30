@@ -446,7 +446,17 @@ enum Probe {
                 let captureReturned = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let outcome = prepared()
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
-                if outcome == .sent {
+                #if CLOSE_FOCUS_CANDIDATE
+                let sent = outcome.sentShortcut
+                let outcomeName = outcome.receiptName
+                let failure: GestureOutcome
+                if case .closeNotSent(let reason, _) = outcome { failure = reason } else { failure = outcome }
+                #else
+                let sent = outcome == .sent
+                let outcomeName = String(describing: outcome)
+                let failure = outcome
+                #endif
+                if sent {
                     try wait("complete shortcut receipt", seconds: 1) {
                         receipts(trial: trial).count >= Probe.state.withLock { $0.posts }
                     }
@@ -473,8 +483,8 @@ enum Probe {
                 let frontAfter = foregroundPID()
                 let mustPreserveHost = scenario == "panel" || (noValuePanel && version == "candidate")
                 let preserved = frontAfter == frontBefore && events.allSatisfy { $0["foregroundPID"] as? Int32 == frontBefore }
-                let focusRefused = outcome == .focusFailed || (outcome == .timedOut && state.windowListReads > 0)
-                let correctDelivery = shouldDeliver ? outcome == .sent && correctPair && completeChord : focusRefused && events.isEmpty
+                let focusRefused = failure == .focusFailed || (failure == .timedOut && state.windowListReads > 0)
+                let correctDelivery = shouldDeliver ? sent && correctPair && completeChord : focusRefused && events.isEmpty
                 let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
                     $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
                 let expectedLookup = !unlisted || state.windowListReads == 0
@@ -482,7 +492,7 @@ enum Probe {
                     state.rejectedTargets == 0 && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
                 let after = try observedState(trial: trial, phase: 4)
                 var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,
-                    "outcome": String(describing: outcome), "elapsedMS": elapsed, "passed": passed,
+                    "outcome": outcomeName, "elapsedMS": elapsed, "passed": passed,
                     "iteration": iteration, "firstTrial": firstTrial, "expectedDelivery": shouldDeliver, "axBefore": ax,
                     "receiverStateBefore": observed.receiver, "hostStateBefore": observed.host,
                     "receiverStateAfter": after.receiver, "hostStateAfter": after.host,

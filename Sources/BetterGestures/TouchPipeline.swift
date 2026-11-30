@@ -32,7 +32,7 @@ final class TouchPipeline: @unchecked Sendable {
         var timing: GestureTiming
 
         var recognized: Bool { if case .rejected = outcome { false } else { true } }
-        var sent: Bool { outcome == .sent }
+        var sent: Bool { outcome.sentShortcut }
 
         var requestsHapticFeedback: Bool {
             guard let action else { return false }

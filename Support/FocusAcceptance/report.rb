@@ -8,6 +8,7 @@ module FocusAcceptanceReport
               noValue-panel-sibling noValue-panel noValue-host-panel noValue-unlisted noValue-panel-t noValue-modal noValue-sheet].freeze
   BENCHMARK = %w[ordinary panel noValue].freeze
   STAGES = %w[captureCall targetResolved targetToFirstPost firstPostToMainPost mainPostToReceiver startToReceiver].freeze
+  CLOSE_RESULTS = %w[restored alreadyFocused originUnavailable prompt userChanged originalUnavailable unconfirmed restoreFailed].freeze
 
   def self.verify_stages(row)
     stages = row['stagesMS']
@@ -149,7 +150,8 @@ module FocusAcceptanceReport
         end
         raise "Wrong independent case classification: #{row['trial']}" unless row['expectedDelivery'] == should_deliver
         if should_deliver
-          raise "Missing intended key pair: #{row['trial']}" unless row['outcome'] == 'sent' && row['correctKeyPair'] && row['completeChord']
+          sent = row['outcome'] == 'sent' || (version == 'candidate' && CLOSE_RESULTS.any? { |r| row['outcome'] == "close.#{r}" })
+          raise "Missing intended key pair: #{row['trial']}" unless sent && row['correctKeyPair'] && row['completeChord']
           raise "Wrong shortcut sequence: #{row['trial']}" unless events.map { |event| event['type'] } == [12, 10, 11, 12]
           expected_flags = [0x100000, 0x100000, 0x100000, 0]
           key_code = scenario == 'noValue-panel-t' ? 17 : 13
@@ -164,7 +166,12 @@ module FocusAcceptanceReport
           end
         else
           # A timeout before target capture says nothing about rejection at the focus gate.
-          focus_refused = row['outcome'] == 'focusFailed' || (row['outcome'] == 'timedOut' && row.fetch('windowListReads').positive?)
+          failure = row.fetch('outcome')
+          fields = failure.split('.')
+          if version == 'candidate' && fields.length == 3 && fields.first == 'notSent' && CLOSE_RESULTS.include?(fields.last)
+            failure = fields[1]
+          end
+          focus_refused = failure == 'focusFailed' || (failure == 'timedOut' && row.fetch('windowListReads').positive?)
           raise "Unrelated failure in focus rejection case: #{row['trial']}" unless focus_refused
           raise "Unexpected event in focus rejection case: #{row['trial']}" unless row.fetch('receipts').empty? && row['posts'] == 0
         end

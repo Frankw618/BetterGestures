@@ -34,7 +34,7 @@ The runner checks the signed app's identity by verifying its code signature and 
 
 ## Results and replay
 
-The default evidence directory is `$prepared/run`. A pass requires one production AppKit hit, one production system-focus read and four ordered events posted to Finder. To confirm closure, the helper checks two consecutive complete Finder window inventories with the same window IDs and Quick Look classifications. The preview's number must have disappeared while its underlying browser and every original Finder window remain. An unreadable inventory restarts the check. A deadline bounds each wait.
+The default evidence directory is `$prepared/run`. A pass requires one production AppKit hit and four ordered events posted to Finder. Build 31 also requires exactly one system-focus read. The candidate records the reads used to capture the original window and validate the target, and must identify the already-focused preview. To confirm closure, the helper checks two consecutive complete Finder window inventories with the same window IDs and Quick Look classifications. The preview's number must have disappeared while its underlying browser and every original Finder window remain. An unreadable inventory restarts the check. A deadline bounds each wait.
 
 After each variant starts using Finder, its helper attempts to close the verified sample panel and browser, restore the original foreground app, and write a cleanup record. An unverified panel or browser stays open. If a trial and its cleanup both fail, the record preserves the trial error and the cleanup errors. A failed baseline stops the run before the candidate starts.
 
