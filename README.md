@@ -6,13 +6,15 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Candidate build 36
+### Installed build 36
 
 Build 36 retries an unsuccessful unnumbered window match once after activation, when focus identifies the original candidate. Queued actions stop waiting when their gesture becomes invalid. Window identity, visibility and balanced input checks still apply.
 
 Live pauses display updates when its window is fully covered or minimized and reads the latest frame when it becomes visible again. The General pane refreshes login-item status while it is displayed. Source and receipt verification, whole-app resource comparisons and the hardware trial for this candidate are recorded under `build.noindex/validation/build-36/`.
 
-The signed candidate at `e63872f` passed the controlled and Finder trials. A physical three-finger drag and same-number re-drag moved the receiver window 53 and 84 points, and both TipTaps reached that window. Two cold starts per version showed similar post-close footprints (about 49 MiB) and transient peaks (about 271 MiB). Peak-time snapshots traced most of the temporary growth to graphics resources charged during window transitions. The daily installation remains build 33.
+The signed candidate at `e63872f` passed the controlled and Finder trials. A physical three-finger drag and same-number re-drag moved the receiver window 53 and 84 points, and both TipTaps reached that window. Two cold starts per version showed similar post-close footprints (about 49 MiB) and transient peaks (about 271 MiB). Peak-time snapshots traced most of the temporary growth to graphics resources charged during window transitions.
+
+On November 29, 2026, build 36 was installed and launched from `~/Applications/BetterGestures.app`. Its signed bundle matched the verified candidate. The running executable UUID matched build 36, the rollback slot matched the previous build 33 installation, and the personal configuration and preferences were preserved. The local installation record is `build.noindex/validation/build-36/installation.json`.
 
 ### Previous candidate build 35
 
@@ -28,7 +30,7 @@ The controlled receiver and Finder Quick Look trials compile the candidate's ges
 
 The signed build from `666ec25` passed 343 Swift tests, the C bridge and packaging checks. Across build 31 and the candidate, 234 controlled trials and all ten Finder previews passed on macOS 27.3. The Host app received zero events and every underlying Finder window was preserved. All three dispatch timing comparisons met their thresholds. The gesture recognition and re-drag tests used synthetic input. The local acceptance report is `build.noindex/validation/build-34/acceptance.md`.
 
-### Installed build 33
+### Previous installation of build 33
 
 On November 29, 2026, the verified build 33 was installed and launched from `~/Applications/BetterGestures.app`. The installed bundle matched the signed candidate, and the rollback slot matched the build 31 bundle that had been running before the update. The personal configuration checksum was unchanged. The local installation record is `build.noindex/validation/build-33/installation.json`.
 
