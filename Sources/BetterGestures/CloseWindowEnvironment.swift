@@ -309,27 +309,46 @@ final class CloseWindowEnvironment {
     }
 
     private func tabState(in window: AXUIElement) -> CloseWindowTabs<AXUIElement>? {
-        let group: AXUIElement
-        let tabs: [AXUIElement]
         switch lookup.elements(window, kAXTabsAttribute) {
-        case .value(let list):
-            group = window
-            tabs = list
-        case .unavailable(.unsupported), .unavailable(.noValue):
-            // Limit discovery to window chrome. An AXTabGroup inside web content can belong
-            // to the page rather than the window. Ambiguous groups aren't evidence of a close.
-            guard case .value(let children) = lookup.elements(window, kAXChildrenAttribute) else { return nil }
-            var groups: [AXUIElement] = []
-            for child in children {
-                guard case .value(let role) = lookup.readRole(child) else { return nil }
-                if role == kAXTabGroupRole { groups.append(child) }
-            }
-            guard groups.count == 1, let tabGroup = groups.first,
-                  case .value(let list) = lookup.elements(tabGroup, kAXTabsAttribute) else { return nil }
-            group = tabGroup
-            tabs = list
+        case .value(let list) where !list.isEmpty: return selectedTabs(in: window, tabs: list)
+        case .value, .unavailable(.unsupported), .unavailable(.noValue): break
         case .unavailable: return nil
         }
+
+        guard case .value(let children) = lookup.elements(window, kAXChildrenAttribute) else { return nil }
+        var groups: [AXUIElement] = []
+        var toolbars: [AXUIElement] = []
+        for child in children {
+            guard case .value(let role) = lookup.readRole(child) else { return nil }
+            if role == kAXTabGroupRole { groups.append(child) }
+            if role == kAXToolbarRole { toolbars.append(child) }
+        }
+        guard groups.count <= 1 else { return nil }
+        if let group = groups.first {
+            switch lookup.elements(group, kAXTabsAttribute) {
+            case .value(let list) where !list.isEmpty: return selectedTabs(in: group, tabs: list)
+            case .value, .unavailable(.unsupported), .unavailable(.noValue): break
+            case .unavailable: return nil
+            }
+        }
+
+        guard toolbars.count == 1, let toolbar = toolbars.first else { return nil }
+        return CloseToolbarTabs.read(toolbar: toolbar, children: {
+            guard case .value(let list) = self.lookup.elements($0, kAXChildrenAttribute) else { return nil }
+            return list
+        }, role: {
+            guard case .value(let role) = self.lookup.readRole($0) else { return nil }
+            return role
+        }, subrole: {
+            guard case .value(let subrole) = self.lookup.readString($0, kAXSubroleAttribute) else { return nil }
+            return subrole
+        }, belongsToWindow: { tab in
+            guard case .value(let owner) = self.lookup.readElement(tab, kAXWindowAttribute) else { return false }
+            return CFEqual(owner, window)
+        }, selection: radioValue)
+    }
+
+    private func selectedTabs(in group: AXUIElement, tabs: [AXUIElement]) -> CloseWindowTabs<AXUIElement>? {
         guard !tabs.isEmpty, Set(tabs).count == tabs.count else { return nil }
         let selected: AXUIElement
         switch lookup.elements(group, kAXSelectedChildrenAttribute) {
@@ -358,13 +377,17 @@ final class CloseWindowEnvironment {
         case .value(let selected): return selected
         case .unavailable(.noValue), .unavailable(.unsupported):
             // AppKit tab controls can report their selection as a radio button value.
-            guard case .value(kAXRadioButtonRole) = lookup.readRole(tab),
-                  case .value(let value) = lookup.readAttribute(tab, kAXValueAttribute),
-                  CFGetTypeID(value) == CFNumberGetTypeID() || CFGetTypeID(value) == CFBooleanGetTypeID(),
-                  let flag = value as? NSNumber, flag == 0 || flag == 1 else { return nil }
-            return flag.boolValue
+            guard case .value(kAXRadioButtonRole) = lookup.readRole(tab) else { return nil }
+            return radioValue(tab)
         case .unavailable: return nil
         }
+    }
+
+    private func radioValue(_ tab: AXUIElement) -> Bool? {
+        guard case .value(let value) = lookup.readAttribute(tab, kAXValueAttribute),
+              CFGetTypeID(value) == CFNumberGetTypeID() || CFGetTypeID(value) == CFBooleanGetTypeID(),
+              let flag = value as? NSNumber, flag == 0 || flag == 1 else { return nil }
+        return flag.boolValue
     }
 
     final class Observation: @unchecked Sendable {
@@ -449,6 +472,42 @@ struct CloseWindowTabs<Element: Hashable> {
             Set(previous.tabs).count == previous.tabs.count && survivors.count == tabs.count &&
             previous.tabs.contains(previous.selected) && !survivors.contains(previous.selected) &&
             survivors.contains(selected) && survivors == Set(previous.tabs).subtracting([previous.selected])
+    }
+}
+
+/// A toolbar-hosted tab strip can expose no AXTabs. Follow only the observed chrome
+/// hierarchy; never descend into a document, sidebar or the contents of a tab button.
+enum CloseToolbarTabs {
+    static func read<Element: Hashable>(toolbar: Element, children: (Element) -> [Element]?,
+                                        role: (Element) -> String?, subrole: (Element) -> String?,
+                                        belongsToWindow: (Element) -> Bool, selection: (Element) -> Bool?) -> CloseWindowTabs<Element>? {
+        guard let items = children(toolbar) else { return nil }
+        var strip: Element?
+        for item in items {
+            guard let itemRole = role(item) else { return nil }
+            guard itemRole == kAXGroupRole else { continue }
+            guard let contents = children(item) else { return nil }
+            for child in contents {
+                guard let childRole = role(child) else { return nil }
+                guard childRole == "AXOpaqueProviderGroup" else { continue }
+                guard let kind = subrole(child) else { return nil }
+                guard kind == "AXOpaqueProviderList" else { continue }
+                guard strip == nil else { return nil }
+                strip = child
+            }
+        }
+        guard let strip, let tabs = children(strip), !tabs.isEmpty, Set(tabs).count == tabs.count else { return nil }
+        var selected: Element?
+        for tab in tabs {
+            guard role(tab) == kAXRadioButtonRole, subrole(tab) == "AXTabButton",
+                  belongsToWindow(tab), let active = selection(tab) else { return nil }
+            if active {
+                guard selected == nil else { return nil }
+                selected = tab
+            }
+        }
+        guard let selected else { return nil }
+        return CloseWindowTabs(group: strip, tabs: tabs, selected: selected)
     }
 }
 
