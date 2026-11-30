@@ -58,7 +58,7 @@ if ARGV[1] == 'production'
   require File.join(repo,'Support/Acceptance/routing_source.rb')
   production.each { |p| RoutingSource.check_endpoints!(p,File.read(p)) }
   platform = copy.call(File.join(repo,'Support/Acceptance/FixtureRoutingPlatform.swift'))
-  extra = ['-D','PRODUCTION','-I',out,'-L',out,'-lGestureCore',*production,platform]
+  extra = ['-D','PRODUCTION','-D','RESTORE_CLOSE_ACCEPTANCE','-I',out,'-L',out,'-lGestureCore',*production,platform]
 end
 run_command.call(*swift,*extra,sources.fetch('Sender.swift'),'-o',path)
 finish.call(app,path)

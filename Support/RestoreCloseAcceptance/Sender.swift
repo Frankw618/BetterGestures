@@ -20,10 +20,20 @@ enum Probe {
         var target: Target?
         var sent = 0
         var denied = 0
+        var injectCommandChange = false
+        var injectedReads: [TimeInterval] = []
     }
     static let state = OSAllocatedUnfairLock(initialState: Counters())
     static let directory = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
     static var point: CGPoint? { state.withLock { $0.target?.point } }
+    static var closeModifierFlags: CGEventFlags {
+        let simulated: CGEventFlags? = state.withLock {
+            guard $0.injectCommandChange else { return nil }
+            $0.injectedReads.append(ProcessInfo.processInfo.systemUptime)
+            return $0.injectedReads.count == 1 ? [] : .maskCommand
+        }
+        return simulated ?? CGEventSource.flagsState(.combinedSessionState)
+    }
     static func known(_ pid: pid_t) -> Bool {
         guard pid > 0, let app = NSRunningApplication(processIdentifier: pid), let url = app.bundleURL?.standardizedFileURL else { return false }
         return ["Receiver", "Host", "Third"].contains {
@@ -129,7 +139,7 @@ final class Trial {
         if AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(),kAXFocusedApplicationAttribute as CFString,&focused) == .success,
            let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
             var pid: pid_t = 0
-            if AXUIElementGetPid(unsafeBitCast(focused,to:AXUIElement.self),&pid) == .success { result["systemAX"] = pid }
+            if AXUIElementGetPid(focused as! AXUIElement,&pid) == .success { result["systemAX"] = pid }
         }
         for role in ["receiver","host","third"] {
             guard let process = try? pid(role) else { continue }
@@ -179,10 +189,22 @@ final class Trial {
     func run() throws {
         guard Self.preflight() else { throw TrialFailure.failed("No AX/event-post grants; no prompt shown") }
         let prototype = name == "unprotected"
-        let same = prototype || name.hasPrefix("same-") || name == "already" || name == "fenced-late"
+        let same = prototype || name.hasPrefix("same-") || name == "already" || name.hasPrefix("fenced-")
         let sourceRole = same ? "receiver" : "host", sourceKey = same ? "one" : "two"
-        let behavior = name == "cross-profile" ? "profile" : name.contains("tab") ? "tab" : name.contains("sheet") ? "sheet" : name.contains("ignore") ? "ignore" : "close"
-        let delay = name == "fenced-late" ? 1500 : name == "rapid-cross" ? 385 : name.contains("late") ? 1000 : (prototype || same || name == "user-switch" || name == "origin-gone" ? 230 : 55)
+        let behavior: String
+        switch name {
+        case "cross-profile": behavior = "profile"
+        case "same-tab", "cross-tab": behavior = "tab"
+        case "cross-sheet": behavior = "sheet"
+        case "same-ignore", "cross-ignore", "fenced-user-selected": behavior = "ignore"
+        default: behavior = "close"
+        }
+        let delay: Int
+        if name.hasPrefix("fenced-") { delay = 1500 }
+        else if name == "rapid-cross" { delay = 385 }
+        else if name.contains("late") { delay = 1000 }
+        else if prototype || same || name == "user-switch" || name == "origin-gone" { delay = 230 }
+        else { delay = 55 }
         for role in ["host","receiver","third"] {
             try command(role, "reset", ["behavior":role == "receiver" ? behavior : "close","delay":role == "receiver" ? delay : 30])
         }
@@ -200,16 +222,26 @@ final class Trial {
         let rpid = try pid("receiver"), sourcePID = try pid(sourceRole)
         guard let x = try window("receiver",targetKey)["x"] as? Double, let y = try window("receiver",targetKey)["y"] as? Double else { throw TrialFailure.failed("Missing point") }
         let tag = Int64(0x4247523900000000) | Int64(UInt32(truncatingIfNeeded: serial))
-        Probe.state.withLock { $0 = .init(target: .init(pid:rpid,id:targetID,point:CGPoint(x:x,y:y),tag:tag)) }
+        Probe.state.withLock {
+            $0 = .init(target: .init(pid:rpid,id:targetID,point:CGPoint(x:x,y:y),tag:tag))
+            $0.injectCommandChange = name == "failed-after-activation"
+        }
+        let started = ProcessInfo.processInfo.systemUptime
         summary = ["scenario":name, "source":sourceID, "target":targetID, "tag":tag, "before":snapshot(sourceRole),
                    "hidKeysBefore":CGEventSource.counterForEventType(.hidSystemState,eventType:.keyDown),
                    "hidLeftBefore":CGEventSource.counterForEventType(.hidSystemState,eventType:.leftMouseDown)]
         if behavior == "tab" { summary["tabAXBefore"] = tabDiagnostics(rpid) }
         if prototype {
             try activate("receiver","two")
-            for down in [true, false] {
-                guard let event = CGEvent(keyboardEventSource:nil, virtualKey:13, keyDown:down) else { throw TrialFailure.failed("Key event creation failed") }
-                event.flags = .maskCommand; Probe.post(event, recipient:rpid)
+            let chord: [(CGEventType,CGKeyCode,CGEventFlags)] = [
+                (.flagsChanged,55,.maskCommand), (.keyDown,13,.maskCommand),
+                (.keyUp,13,.maskCommand), (.flagsChanged,55,[])
+            ]
+            for (type, key, flags) in chord {
+                guard let event = CGEvent(keyboardEventSource:nil, virtualKey:key, keyDown:type != .keyUp) else { throw TrialFailure.failed("Key event creation failed") }
+                event.type = type
+                event.flags = flags
+                Probe.post(event, recipient:rpid)
             }
             try wait("Unprotected target never saw the delayed key") { receipts("receiver", tag:tag).contains { $0["kind"] as? String == "queued" && $0["id"] as? UInt32 == targetID } }
             try activate("receiver","one")
@@ -236,6 +268,30 @@ final class Trial {
                 }
             }
             var outcome = prepared()
+            if name == "failed-after-activation" {
+                summary["outcome"] = outcome.receiptName
+                try check(outcome == .closeNotSent(.cancelled,.restored),"Expected cancelled chord and verified rollback")
+                let counters = Probe.state.withLock { $0 }
+                try check(counters.injectedReads.count == 2 && counters.sent == 0 && counters.denied == 0,"Injection did not prevent the full chord")
+                let becameKey = receipts("receiver",tag:0).first {
+                    $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == targetID && ($0["time"] as? Double ?? 0) >= started
+                }
+                guard let becameKey, let whenTargetActivated = becameKey["time"] as? Double else { throw TrialFailure.failed("Target never temporarily became key") }
+                try wait("Source never regained exact keyboard surface after failure") {
+                    front() == sourcePID && snapshot(sourceRole)["key"] as? UInt32 == sourceID &&
+                    receipts(sourceRole,tag:0).contains {
+                        $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == sourceID && ($0["time"] as? Double ?? 0) > whenTargetActivated
+                    }
+                }
+                try check(try window("receiver",targetKey)["visible"] as? Bool == true,"Target closed after unsent command")
+                try check(["receiver","host","third"].allSatisfy { receipts($0,tag:tag).isEmpty },"Unsent shortcut reached application")
+                summary["modifierReadTimes"] = counters.injectedReads
+                summary["temporarilyActivated"] = becameKey
+                summary["sent"] = counters.sent
+                summary["sourceAfter"] = snapshot(sourceRole)
+                summary["passed"] = true
+                return
+            }
             if name == "rapid-cross" {
                 try check(outcome == .pending,"First close unexpectedly blocked the sending queue")
                 try wait("Temporary target never owned keyboard with W queued") {
@@ -280,12 +336,26 @@ final class Trial {
                 try check(summary["independentReceivedBeforeOldAction"] as? Bool == true,"Actual handling did not overlap independent delivery")
                 Probe.state.withLock { $0 = firstCounts }
             }
+            if name == "fenced-user-selected" {
+                try check(outcome == .close(.unconfirmed) && snapshot("receiver")["key"] as? UInt32 == targetID,"Sibling was preselected before the external change")
+                let first = Probe.state.withLock { $0 }
+                try activate("receiver","one")
+                let selected = try tryFollowup("receiver","one",tag+1)
+                try check(selected.0 == .sent && selected.1 == 4,"An already-key sibling was refused")
+                try wait("Externally selected sibling did not receive T") {
+                    receipts("receiver",tag:tag+1).contains { $0["kind"] as? String == "down" && $0["id"] as? UInt32 == sourceID }
+                }
+                try check(!receipts("receiver",tag:tag).contains { $0["kind"] as? String == "handled" },"Old command had already completed")
+                summary["siblingOutcome"] = selected.0.receiptName
+                summary["siblingEvents"] = receipts("receiver",tag:tag+1)
+                Probe.state.withLock { $0 = first }
+            }
             #else
             throw TrialFailure.failed("Prototype binary supports only the unprotected experiment")
             #endif
         }
         try wait("No window handled the tagged close") { receipts("receiver",tag:tag).contains { $0["kind"] as? String == "handled" } }
-        let expectedHandler = prototype ? sourceID : targetID
+        let expectedHandler = prototype || name == "fenced-user-selected" ? sourceID : targetID
         let events = receipts("receiver",tag:tag)
         let handlers = events.filter { $0["kind"] as? String == "handled" }
         summary["handler"] = handlers
@@ -308,14 +378,14 @@ final class Trial {
             try wait("Final focus is not original/explicit takeover") { front() == finalPID && snapshot(finalRole)["key"] as? UInt32 == finalID }
         }
         let sent = Probe.state.withLock { ($0.sent,$0.denied) }
-        try check(sent.0 == (prototype ? 2 : 4) && sent.1 == 0,"Incomplete or unexpected chord")
+        try check(sent.0 == 4 && sent.1 == 0,"Incomplete or unexpected chord")
         try check(receipts("host",tag:tag).isEmpty && receipts("third",tag:tag).isEmpty,"Chord reached a different process")
         if !prototype {
             let expected: String
             switch name {
             case "already": expected = "close.alreadyFocused"
             case "cross-sheet": expected = "close.prompt"
-            case "same-ignore","same-late","fenced-late","rapid-cross": expected = "close.unconfirmed"
+            case "same-ignore","same-late","fenced-late","fenced-user-selected","rapid-cross": expected = "close.unconfirmed"
             case "user-switch": expected = "close.userChanged"
             case "origin-gone": expected = "close.originalUnavailable"
             default: expected = "close.restored"
@@ -342,8 +412,8 @@ final class Trial {
         let edges = finalEvents.filter { $0["sourcePID"] != nil }
         let types = edges.compactMap { $0["kind"] as? String }
         let command = Int(NSEvent.ModifierFlags.command.rawValue)
-        try check(types == (prototype ? ["down","up"] : ["modifier","down","up","modifier"]),"Wrong received edge sequence")
-        try check(edges.compactMap { $0["flags"] as? Int } == (prototype ? [command,command] : [command,command,command,0]),"Wrong chord modifier flags")
+        try check(types == ["modifier","down","up","modifier"],"Wrong received edge sequence")
+        try check(edges.compactMap { $0["flags"] as? Int } == [command,command,command,0],"Wrong chord modifier flags")
         try check(edges.allSatisfy { $0["sourcePID"] as? pid_t == getpid() },"Unexpected chord sender")
         summary["receiver"] = snapshot("receiver"); summary["sourceAfter"] = snapshot(sourceRole)
         summary["frontAfter"] = front(); summary["sent"] = sent.0; summary["events"] = finalEvents

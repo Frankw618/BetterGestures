@@ -36,7 +36,7 @@ func captureBeforeDeadline<Value: Sendable>(on queue: DispatchQueue, until deadl
 /// At gesture time remember the WindowServer windows covering the point, in front-to-back order.
 /// A transparent or click-through overlay can cover the point without receiving the mouse event.
 struct PendingWindowShortcut: Sendable {
-    struct Window: Equatable, Sendable {
+    struct Window: Hashable, Sendable {
         let id: CGWindowID
         let pid: pid_t
 

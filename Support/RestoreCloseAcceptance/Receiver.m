@@ -183,7 +183,10 @@ int main(int argc, char **argv) {
         behavior = @"close"; [app finishLaunching]; lifetime = now() + 180;
         [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
             usingBlock:^(NSNotification *note) {
-                if ([note.object isKindOfClass:TrialWindow.class]) lastKey = note.object;
+                if ([note.object isKindOfClass:TrialWindow.class]) {
+                    lastKey = note.object;
+                    logEvent(@"becameKey",lastKey,0);
+                }
             }];
         NSString *stateName = [role stringByAppendingString:@"-state.json"];
         NSString *requestName = [role stringByAppendingString:@"-command.json"];

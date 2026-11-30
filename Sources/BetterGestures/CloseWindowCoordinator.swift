@@ -43,7 +43,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.close-focus", qos: .userInteractive)
-    private var pending: [pid_t: Delivery] = [:]
+    private var pending: [Window: Delivery] = [:]
     private var active: Return?
     private var lastReturn: (from: pid_t, to: pid_t, time: DispatchTime)?
     private var terminationObserver: NSObjectProtocol?
@@ -55,8 +55,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             let pid = app.processIdentifier
             self?.queue.async { [weak self] in
-                guard let self, let delivery = self.pending[pid] else { return }
-                self.inspect(delivery)
+                guard let self else { return }
+                for delivery in self.pending.values.filter({ $0.target.pid == pid }) { self.inspect(delivery) }
             }
         }
     }
@@ -85,30 +85,38 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         return final.withLock { $0 }
     }
 
+    /// When another W remains unconfirmed a user may already have selected a sibling.
+    /// Sending to its proven key window is safe here, but the focus routine must not raise it.
+    private enum Selection { case canActivate, keyOnly, deferred }
+
     func performWindowAction(_ target: Window?, check: DispatchCheck,
-                             perform: () -> GestureOutcome) -> GestureOutcome {
+                             perform: (_ canActivate: Bool) -> GestureOutcome) -> GestureOutcome {
         queue.sync {
             guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
-            if let target, !permitsSelection(target, until: check.deadline) { return .closeDeferred }
+            let permission = target.map { selection(for: $0, until: check.deadline) } ?? .canActivate
+            guard permission != .deferred else { return .closeDeferred }
             if let active { finish(active, .unconfirmed) }
-            return perform()
+            return perform(permission == .canActivate)
         }
     }
 
-    private func permitsSelection(_ target: Window, until deadline: DispatchTime) -> Bool {
-        guard let old = pending[target.pid] else { return true }
-        // Recheck even when the application implements no AX notifications.
-        let env = environment(old.target, until: deadline)
-        reconcile(old, in: env)
-        if pending[target.pid] == nil { return true }
-        guard old.target == target else { return false }
-        return PointerWindow(target: target, until: deadline, canContinue: { true }).isFocused()
+    private func selection(for target: Window, until deadline: DispatchTime) -> Selection {
+        let earlier = pending.values.filter { $0.target.pid == target.pid }
+        guard !earlier.isEmpty else { return .canActivate }
+        for item in earlier {
+            guard DispatchTime.now() < deadline else { return .deferred }
+            reconcile(item, in: environment(item.target, until: deadline))
+        }
+        guard pending.keys.contains(where: { $0.pid == target.pid }) else { return .canActivate }
+        let pointer = PointerWindow(target: target, until: deadline, canContinue: { DispatchTime.now() < deadline })
+        return pointer.isFocused() ? .keyOnly : .deferred
     }
 
     private func begin(_ target: Window, _ recognition: Recognition, _ check: DispatchCheck,
                        _ completion: @escaping Completion) -> GestureOutcome {
         guard check.allowed() else { return check.outcome(false, otherwise: .cancelled) }
-        guard permitsSelection(target, until: check.deadline) else { return .closeDeferred }
+        let permission = selection(for: target, until: check.deadline)
+        guard permission != .deferred else { return .closeDeferred }
 
         let env = environment(target, until: check.deadline, while: check.current)
         let pointer = PointerWindow(target: target, until: check.deadline, canContinue: check.current)
@@ -136,7 +144,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             return live == front || live == target.pid
         }
         let ready = pointer.focus(while: check.current, permitsActivation: {
-            guard permitsInput() else { return false }
+            guard permission == .canActivate, permitsInput() else { return false }
             if !attempted, let actualOrigin { return env.focusedWindow() == actualOrigin.window }
             return true
         }, willActivate: {
@@ -155,10 +163,10 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         let delivery = Delivery(target, snapshot, input: input)
         observe(delivery, in: proof)
 
-        let flags = CGEventSource.flagsState(.combinedSessionState)
+        let flags = ShortcutRoutingPlatform.closeModifierFlags
         func readyToPost() -> Bool {
             guard permitsInput(), pointer.isFocused(), check.current() else { return check.reject(.targetChanged) }
-            return CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand) == flags.contains(.maskCommand)
+            return ShortcutRoutingPlatform.closeModifierFlags.contains(.maskCommand) == flags.contains(.maskCommand)
                 || check.reject(.cancelled)
         }
         let sent = ShortcutSender.postShortcut(.commandW, heldFlags: flags, beforeModifiers: readyToPost,
@@ -176,11 +184,11 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         }
 
         let outstanding: Delivery
-        if let earlier = pending[target.pid] {
+        if let earlier = pending[target] {
             earlier.outstanding += 1
             outstanding = earlier
         } else {
-            pending[target.pid] = delivery
+            pending[target] = delivery
             outstanding = delivery
         }
         if let previous { finish(previous, inherited == nil ? .userChanged : .unconfirmed) }
@@ -233,13 +241,12 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     /// the surviving tab group before crediting a second change or allowing a new key window.
     @discardableResult
     private func reconcile(_ delivery: Delivery, in env: Environment) -> Environment.Effect {
-        let pid = delivery.target.pid
         if env.sameProcess(as: delivery.snapshot) == false {
-            if pending[pid] === delivery { pending.removeValue(forKey: pid) }
+            if pending[delivery.target] === delivery { pending.removeValue(forKey: delivery.target) }
             return .closed
         }
         let effect = env.effect(since: delivery.snapshot)
-        guard pending[pid] === delivery else { return effect }
+        guard pending[delivery.target] === delivery else { return effect }
         // A user can close the same tab/window while our W is still queued.
         // The change remains relevant to focus ownership, but cannot unlock a new recipient.
         guard Environment.inputStamp() == delivery.input else { return effect }
@@ -253,7 +260,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         }
         delivery.outstanding -= 1
         if delivery.outstanding == 0 {
-            pending.removeValue(forKey: pid)
+            pending.removeValue(forKey: delivery.target)
         } else if !delivery.consumedWindowClosure {
             delivery.snapshot = env.targetSnapshot()
             delivery.input = Environment.inputStamp()
@@ -263,9 +270,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     }
 
     private func inspect(_ delivery: Delivery) {
-        let pid = delivery.target.pid
         let job = active.flatMap { $0.delivery === delivery ? $0 : nil }
-        guard pending[pid] === delivery || job != nil else { return }
+        guard pending[delivery.target] === delivery || job != nil else { return }
         let env = environment(delivery.target, until: .now() + .milliseconds(100))
         let effect = reconcile(delivery, in: env)
         guard let job else { return } // A late signal can release the fence, never reclaim focus.
@@ -284,7 +290,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         case .wait: return
         case .finish(let result): finish(job, result)
         case .restore:
-            if !permitsSelection(job.origin.window, until: .now() + .milliseconds(100)) {
+            if selection(for: job.origin.window, until: .now() + .milliseconds(100)) != .canActivate {
                 finish(job, .unconfirmed)
                 return
             }
@@ -330,7 +336,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         let temporarilyActivated = front == origin.window.pid && front != target.pid &&
             env.foregroundPID() == target.pid && current?.pid == target.pid
         guard current == target || temporarilyActivated else { return .userChanged }
-        guard target != origin.window, permitsSelection(origin.window, until: deadline) else { return .unconfirmed }
+        guard target != origin.window, selection(for: origin.window, until: deadline) == .canActivate else { return .unconfirmed }
         return restore(origin, from: target, current: current, input: input, context: context)
     }
 

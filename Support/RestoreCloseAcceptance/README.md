@@ -15,7 +15,7 @@ With desktop access authorized, use the saved runner from that package. The bund
 ruby "$p/source/Support/RestoreCloseAcceptance/run.rb" "$p" \
   unprotected same-window cross-window already same-tab cross-tab \
   cross-sheet same-ignore cross-ignore same-late cross-late fenced-late \
-  user-switch origin-gone cross-profile rapid-cross
+  user-switch origin-gone cross-profile rapid-cross failed-after-activation fenced-user-selected
 ```
 
 The unprotected control intentionally selects the source window before the delayed responder action. It expects the source to close and the target to remain visible. This demonstrates a real application-level race in the controlled AppKit implementation. Other rows enter production ShortcutSender.capture after gesture recognition. Positive results require an independent window handler, the expected window or tab state and observed keyboard focus. An unresolved close checks the timeout and late handling separately. fenced-late attempts a second selection in the same process and delivers a separately tagged ⌘T to Third before the earlier handler runs.
