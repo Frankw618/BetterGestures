@@ -5,17 +5,21 @@ working-tree candidate. It exercises each version's production `ShortcutSender.c
 window targeting and `postToPid` delivery, starting after recognition. It runs with a supplied
 gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately.
 
-Build and sign without opening windows:
+Prepare a new run from the repository root. These commands compile and sign the helpers.
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-36/controlled
+mkdir -p build.noindex/validation
+run_root=$(mktemp -d "$PWD/build.noindex/validation/focus.XXXXXXXX")
+prepared="$run_root/controlled"
+ruby Support/FocusAcceptance/build.rb "$prepared"
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
 `fixture/` and both production revisions into `baseline/` and `candidate/` before compiling.
 Both variants include their own `WindowFocus.swift`. The baseline GestureCore file list comes
-from its Git revision. `inputs.json` records source, fixture and executable SHA-256 values after signing
-both variants. Failed builds retain partial output and `build-error.txt`; retries use a fresh
+from its Git revision. The builder selects the baseline using the same protocol bytes it saves
+in the fixture. After signing, `inputs.json` records source, fixture and executable SHA-256 values.
+Failed builds retain partial output and `build-error.txt`; retries use a fresh
 output. Concurrent builders cannot mix sources.
 
 The fixture supplies a coordinate, restricts the resolved target to the expected window/PID,
@@ -30,9 +34,11 @@ haptic event type are used only to compile the pinned baseline.
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-36/controlled/fixture/run.zsh \
-    build.noindex/validation/build-36/controlled
+zsh "$prepared/fixture/run.zsh" "$prepared"
 ```
+
+Before opening windows, the runner verifies all four executable hashes, the actual and saved
+runner scripts, the saved protocol and report, and the helper bundle signatures.
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
 Leave keyboard/trackpad input idle. A held modifier or Caps Lock stops input generation. Both
@@ -99,6 +105,8 @@ delivery. PASS checks behavior and sample completeness; it does not override the
 or constitute real-app acceptance. Twenty warm samples are not a p99 guarantee.
 
 For direct timing comparisons, the builder accepts `33`, `34`, or `35` after the new output directory to select that pinned build. Run its saved runner in `benchmark` order (ABBA) and a separately prepared package in `benchmark-reverse` order (BAAB). Both exercise the same three routes and verify the same independent event ledger. Full functional acceptance uses the default build 31 baseline.
+
+To preview the block order and trial IDs for a prepared package without starting the helpers, run `ruby "$prepared/fixture/protocol.rb" "$prepared/inputs.json" benchmark-reverse`.
 
 Successful benchmark rows contain `stagesMS`. Both processes use the monotonic uptime clock. `captureCall` ends when the initial capture call returns; `targetResolved` measures from route entry until the original window has been locked and its stack checked. The second measurement includes the first. `targetToFirstPost` includes the fixture target guard, focus and permission checks, and event creation. `firstPostToMainPost` ends immediately before posting the main key. `mainPostToReceiver` ends on entry to the receiver's local event monitor, and `startToReceiver` covers that entire route. These intervals start after gesture recognition and end before any visual window animation.
 

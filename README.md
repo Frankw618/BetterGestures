@@ -10,11 +10,14 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 Build 36 retries an unsuccessful unnumbered window match once after activation, when focus identifies the original candidate. Queued actions stop waiting when their gesture becomes invalid. Window identity, visibility and balanced input checks still apply.
 
-Live pauses display updates when its window is fully covered or minimized and reads the latest frame when it becomes visible again. The General pane refreshes login-item status while it is displayed. Source and receipt verification, whole-app resource comparisons and the hardware trial for this candidate are recorded under `build.noindex/validation/build-36/`.
+Three-finger dragging prepares the release event before acquiring the touch lock, then checks the current press, pointer and device at delivery. Gesture recognition reuses contact arrivals to skip a redundant lift search on steady frames. Live pauses display updates when its window is fully covered or minimized and reads the latest frame when it becomes visible again. The local acceptance report is `build.noindex/validation/build-36/acceptance.md`.
 
 The signed candidate at `e63872f` passed the controlled and Finder trials. A physical three-finger drag and same-number re-drag moved the receiver window 53 and 84 points, and both TipTaps reached that window. Two cold starts per version showed similar post-close footprints (about 49 MiB) and transient peaks (about 271 MiB). Peak-time snapshots traced most of the temporary growth to graphics resources charged during window transitions.
 
 On November 29, 2026, build 36 was installed and launched from `~/Applications/BetterGestures.app`. Its signed bundle matched the verified candidate. The running executable UUID matched build 36, the rollback slot matched the previous build 33 installation, and the personal configuration and preferences were preserved. The local installation record is `build.noindex/validation/build-36/installation.json`.
+
+<details>
+<summary>Release and validation history, builds 27–35</summary>
 
 ### Previous candidate build 35
 
@@ -56,10 +59,6 @@ On macOS 27.3 the controlled receiver exposed its key window and returned `AXErr
 
 Finder Quick Look closed the sample preview from all five tested PDF and text locations on each version. The underlying Finder window stayed open each time. The test windows were removed and the original foreground application was restored. The verified build 31 was installed on November 25, 2026. Its files and modes matched the signed candidate, the rollback slot matched the prior build 30, and the personal configuration checksum was unchanged. Local records are in `build.noindex/validation/build-31/quick-look-v2/run/` and `build.noindex/validation/build-31/installation.json`.
 
-For a new acceptance run, use a checkout containing the build 31 Git commit `81af6f9` and a fresh output directory. After moving the checkout to another Mac, run `make verify` there so the Finder trial can verify the signed executable at the absolute path recorded by the build. The [controlled receiver](Support/FocusAcceptance/README.md) checks event recipients and timing. The [Finder Quick Look trial](Support/QuickLookAcceptance/README.md) checks that ⌘W closes a sample preview and leaves the Finder window behind it open.
-
-Completed controlled runs keep their original receipts and source snapshots. When a test run is retired, its four signed helper apps are archived under that build's `closeout/helpers/`. The adjacent `index.json` records their original paths and ZIP checksums.
-
 ### Previous build 30
 
 Version **1.1.16 (build 30)** targets the window selected by each gesture. Finder Quick Look can receive ⌘W anywhere in its PDF preview, including page content whose Accessibility element does not expose a containing window.
@@ -96,6 +95,8 @@ On November 20, 2026, the installed **1.1.15 (build 27)** bundle matched the ver
 - In a built-in trackpad test, the first native title-bar drag was followed by **six rapid re-drags** under the same native mouse event number. All six moved the Settings window and received a paired mouse-down and mouse-up. The application log subsequently recorded **two right and three left TipTaps** in Settings preview.
 - In the idle Live pane, average CPU dropped from **12.91% on build 26 to 0.025% on build 27**, using one CPU core as 100%. Each build had 57 one-second samples after the pane settled. The foreground app was Codex.
 - The verification and hardware records are local to this checkout, under `build.noindex/validation/build-27/`. Start with `implementation.md` for the test scope, the isolated action-receiver results and the signed installation comparison. Finder file drops, text selection and Magic Trackpad were outside this build's hands-on acceptance run.
+
+</details>
 
 > [!WARNING]
 > Raw touches come from Apple's private `MultitouchSupport.framework`. It is not public API and may break with a macOS update. The app is not sandboxed and is not meant for the App Store.
@@ -193,6 +194,19 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 | `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
 
 A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. An identical retry verifies the saved app, archive, source digest and executable before restoring the link, and skips a second notarization. Concurrent attempts to publish the same build share that result. A later build is verified before an older one can be added to the release directory. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
+
+### Acceptance runs
+
+For a new acceptance run, use a checkout containing the build 31 Git commit `81af6f9` and a fresh output directory. After moving the checkout to another Mac, run `make verify` there so the Finder trial can verify the signed executable at the absolute path recorded by the build. The [controlled receiver](Support/FocusAcceptance/README.md) checks event recipients and timing. The [Finder Quick Look trial](Support/QuickLookAcceptance/README.md) checks that ⌘W closes a sample preview and leaves the Finder window behind it open.
+
+The optional queue stress test simulates stalled capture and UI delivery in memory. To run it separately and keep its results:
+
+```sh
+stress_dir=$(mktemp -d)
+BG_ROUTING_STRESS_OUTPUT="$stress_dir/queue.json" swift test --filter measureBlockedActionBursts
+```
+
+Completed controlled runs keep their original receipts and source snapshots. When a test run is retired, its four signed helper apps are archived under that build's `closeout/helpers/`. The adjacent `index.json` records their original paths and ZIP checksums.
 
 ## Gestures
 
