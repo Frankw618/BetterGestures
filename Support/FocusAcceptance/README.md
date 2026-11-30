@@ -8,7 +8,7 @@ gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately
 Build and sign without opening windows:
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-35/controlled
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-36/controlled
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
@@ -30,8 +30,8 @@ haptic event type are used only to compile the pinned baseline.
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-35/controlled/fixture/run.zsh \
-    build.noindex/validation/build-35/controlled
+zsh build.noindex/validation/build-36/controlled/fixture/run.zsh \
+    build.noindex/validation/build-36/controlled
 ```
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.
@@ -98,7 +98,7 @@ Benchmark-only mode writes `BENCHMARK-PASS`, never the full `PASS`. Confirmed re
 delivery. PASS checks behavior and sample completeness; it does not override the timing gate
 or constitute real-app acceptance. Twenty warm samples are not a p99 guarantee.
 
-For direct timing comparisons, the builder accepts `33` or `34` after the new output directory to select that pinned build. Run its saved runner in `benchmark` order (ABBA) and a separately prepared package in `benchmark-reverse` order (BAAB). Both exercise the same three routes and verify the same independent event ledger. Full functional acceptance uses the default build 31 baseline.
+For direct timing comparisons, the builder accepts `33`, `34`, or `35` after the new output directory to select that pinned build. Run its saved runner in `benchmark` order (ABBA) and a separately prepared package in `benchmark-reverse` order (BAAB). Both exercise the same three routes and verify the same independent event ledger. Full functional acceptance uses the default build 31 baseline.
 
 Successful benchmark rows contain `stagesMS`. Both processes use the monotonic uptime clock. `captureCall` ends when the initial capture call returns; `targetResolved` measures from route entry until the original window has been locked and its stack checked. The second measurement includes the first. `targetToFirstPost` includes the fixture target guard, focus and permission checks, and event creation. `firstPostToMainPost` ends immediately before posting the main key. `mainPostToReceiver` ends on entry to the receiver's local event monitor, and `startToReceiver` covers that entire route. These intervals start after gesture recognition and end before any visual window animation.
 

@@ -155,7 +155,8 @@ failures = 0
   'performance baselines compile the pinned sources with restricted fixture bindings' => lambda do
     Dir.mktmpdir('focus-build-baselines-') do |root|
       repo = fixture(root, builder)
-      { '33' => 'b0a1bcf82573f899cc0319b45b9bb42e48d6e734', '34' => '666ec25f16d6b4a400124ef8f01208ec52e573b3' }.each do |build, revision|
+      { '33' => 'b0a1bcf82573f899cc0319b45b9bb42e48d6e734', '34' => '666ec25f16d6b4a400124ef8f01208ec52e573b3',
+        '35' => '92c4188938c35e067eadf870288197380e5b865d' }.each do |build, revision|
         output = File.join(root, build)
         trace = File.join(root, build + '.json')
         _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => build)
@@ -172,7 +173,7 @@ failures = 0
         else
           assert(Digest::SHA256.hexdigest(sender) == manifest.fetch('variants').fetch('baseline').fetch('Sources/BetterGestures/ShortcutSender.swift') &&
                  compiled.key?(File.join(output, 'fixture/FixtureRoutingPlatform.swift')) &&
-                 compiled.keys.none? { |p| File.basename(p) == 'ShortcutRoutingPlatform.swift' }, 'Build 34 needs the original source with restricted bindings')
+                 compiled.keys.none? { |p| File.basename(p) == 'ShortcutRoutingPlatform.swift' }, 'Modern baselines need the original source with restricted bindings')
         end
       end
     end

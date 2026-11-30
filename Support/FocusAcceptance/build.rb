@@ -10,7 +10,7 @@ require_relative 'protocol'
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
 baseline_build = ARGV.fetch(1, '31')
-abort 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34]' unless
+abort 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35]' unless
   (1..2).cover?(ARGV.length) && FocusAcceptanceProtocol::BASELINES.key?(baseline_build)
 output = File.expand_path(ARGV.fetch(0))
 claimed_output = false
@@ -40,7 +40,7 @@ begin
     fields = {
       'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
       'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '35',
+      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '36',
       'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
     }
     entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
@@ -66,7 +66,7 @@ begin
   fixture_platform = File.join(fixture, 'FixtureRoutingPlatform.swift')
   RoutingSource.check_endpoints!(fixture_platform, File.binread(fixture_platform))
   builds = %w[baseline candidate].map do |variant|
-    legacy_bindings = variant == 'baseline' && baseline_build != '34'
+    legacy_bindings = variant == 'baseline' && %w[31 33].include?(baseline_build)
     destination = File.join(output, variant)
     FileUtils.mkdir_p(destination)
     read_source = lambda do |relative|
