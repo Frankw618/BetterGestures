@@ -9,6 +9,36 @@ struct FrameContinuityTests {
     }
     private let trio = [1, 2, 3]
 
+    @Test(arguments: [false, true])
+    func aReplacementStillRemovesTheOldContactWhenArrivalsAreNotTracked(buttonHeld: Bool) {
+        var mappings: Set<Gesture> = [.threeFingerClick]
+        if buttonHeld { mappings.insert(.twoAnchorTipTapRight) }
+        var r = GestureRecognizer(enabledGestures: mappings)
+        _ = r.process(sample(1, 1, trio), physicalButtonHeld: buttonHeld)
+        _ = r.process(sample(2, 1.01, [2, 3, 4]), physicalButtonHeld: buttonHeld)
+        #expect(r.click(deviceID: 1) == [.recognized(.threeFingerClick)])
+    }
+
+    @Test func unchangedIDsStillProcessEveryPointIncludingDuplicateSamples() {
+        var r = GestureRecognizer(enabledGestures: [.threeFingerTap, .twoAnchorTipTapRight])
+        _ = r.process(sample(1, 1, trio))
+        var moved = sample(2, 1.04, [3, 2, 1, 1])
+        moved.touches[2].x += 0.12 // The repeated final observation returns this ID to its original position.
+        #expect(r.process(moved).isEmpty)
+        let decision = r.process(sample(3, 1.08, []))
+        guard case .rejected(.threeFingerTap, reason: .moved(let peak, limit: _))? = decision.first else {
+            Issue.record("A duplicate observation concealed its contact's movement")
+            return
+        }
+        #expect(peak > 0.11 && decision.count == 1)
+        r.enabledGestures = []
+        #expect(r.process(sample(4, 2, trio)).isEmpty)
+        #expect(r.process(sample(5, 2.03, trio)).isEmpty)
+        r.enabledGestures = [.threeFingerTap]
+        #expect(r.process(sample(6, 2.06, trio)).isEmpty)
+        #expect(r.process(sample(7, 2.09, [])) == [.recognized(.threeFingerTap)])
+    }
+
     @Test func missingMovementAndFinalLiftCannotCommitATapAndOtherPadsRemainIndependent() {
         var r = GestureRecognizer(enabledGestures: [.threeFingerTap])
         _ = r.process(sample(100, 1, trio))

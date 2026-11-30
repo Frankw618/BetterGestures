@@ -431,8 +431,10 @@ private struct DeviceState: Sendable {
             blockClickUntilLift = false
         }
         guard now.isFinite, !awaitingRawLift else { return flushDeferred(at: now) }
-        let landed = hasTipTaps && !physicalButtonHeld ? active.filter { contacts[$0.id] == nil } : []
-        let lifted = Set(contacts.keys.lazy.filter { !activeIDs.contains($0) })
+        let trackArrivals = hasTipTaps && !physicalButtonHeld
+        let landed = trackArrivals ? active.filter { contacts[$0.id] == nil } : []
+        let sameContacts = trackArrivals && landed.isEmpty && contacts.count == activeIDs.count
+        let lifted: Set<Int> = sameContacts ? [] : Set(contacts.keys.lazy.filter { !activeIDs.contains($0) })
 
         // A new press after the pairing window releases its pending single first.
         var events = sessionStart == nil && !activeIDs.isEmpty ? flush(time: now, tuning: tuning) : flushDeferred(at: now)
