@@ -13,8 +13,8 @@ struct PointerActionTests {
         var sentKeys: [CGEventType] = []
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: nil, requiresOriginalForeground: false,
                                     isCurrent: { true })
-        let outcome = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), heldFlags: { .maskCommand }, focus: { _, _ in true },
+        let outcome = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { .maskCommand }, focus: { _, _ in true },
             trusted: { true }, foreground: { reads += 1; return (nil, nil) },
             post: { sentKeys.append($0.type) })
         #expect(outcome == .sent)
@@ -55,8 +55,8 @@ struct PointerActionTests {
         var edges: [CGEventType] = []
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 99, requiresOriginalForeground: false,
                                     isCurrent: { true })
-        let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), heldFlags: { borrowed ? .maskCommand : [] }, focus: { current, _ in
+        let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { borrowed ? .maskCommand : [] }, focus: { current, _ in
                 WindowFocus.ensure(isCurrent: current, readFocus: {
                     WindowFocus.evaluate(matches: { $0.element == target.id }, systemFocus: {
                         reads += 1
@@ -81,8 +81,8 @@ struct PointerActionTests {
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 7, requiresOriginalForeground: false,
                                     isCurrent: { current.withLock { $0 } })
         var edges: [CGEventType] = []
-        let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), heldFlags: {
+        let outcome = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: {
                 if borrowed { current.withLock { $0 = false } }
                 return borrowed ? .maskCommand : []
             }, focus: { _, _ in true }, trusted: { true }, foreground: { (7, "test.app") },
@@ -100,8 +100,8 @@ struct PointerActionTests {
                                     requiresOriginalForeground: false, isCurrent: { true })
         var foreground = "receiver"
         var raised = false
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), focus: { _, permitsActivation in
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), focus: { _, permitsActivation in
                 foreground = "excluded"
                 guard permitsActivation() else { return false }
                 raised = true

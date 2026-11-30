@@ -335,8 +335,8 @@ struct WindowNoValueFocusTests {
         var posted = 0
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 41, requiresOriginalForeground: false,
                                     isCurrent: { true })
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), heldFlags: { [] }, focus: { current, _ in
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { [] }, focus: { current, _ in
                 // Exercise both the original check and the fresh one after a request to raise.
                 var polling = true
                 return WindowFocus.ensure(isCurrent: { current() && polling }, readFocus: reason.observe,

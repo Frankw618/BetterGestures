@@ -22,7 +22,8 @@ struct ActionContext: Sendable {
                 foreground: Foreground = Self.foreground) -> GestureOutcome? {
         guard isCurrent() else { return .cancelled }
         guard trusted() else { return .permissionDenied }
-        if !requiresOriginalForeground && excludedBundleIDs.isEmpty { return isCurrent() ? nil : .cancelled }
+        guard isCurrent() else { return .cancelled }
+        if !requiresOriginalForeground && excludedBundleIDs.isEmpty { return nil }
         let (pid, bundleID) = foreground()
         guard let pid else { return .targetUnavailable }
         if !excludedBundleIDs.isEmpty {
@@ -35,7 +36,7 @@ struct ActionContext: Sendable {
 }
 
 /// Keep the first concrete failure when an OS check must return a Boolean (including on the main thread).
-private struct DispatchCheck: Sendable {
+struct DispatchCheck: Sendable {
     let context: ActionContext
     let deadline: DispatchTime
     private let failure = OSAllocatedUnfairLock<GestureOutcome?>(initialState: nil)
@@ -84,40 +85,41 @@ enum ShortcutSender {
         if case .shortcut(let shortcut) = action {
             return { postPlainShortcut(shortcut, context: context, until: deadline) }
         }
-        guard let point = ShortcutRoutingPlatform.point, let windows = PendingWindowShortcut.windows(at: point) else {
+        guard let point = ShortcutRoutingPlatform.point, check.current(),
+              let windows = PendingWindowShortcut.windows(at: point), check.current() else {
             return { check.outcome(false, otherwise: .targetUnavailable) }
         }
         if case .focusedShortcut(let shortcut) = action {
-            guard !windows.isEmpty else { return { .targetUnavailable } }
-            let capture = PendingWindowShortcut.captureTarget(at: point, original: windows, until: deadline)
+            guard !windows.isEmpty else { return { check.outcome(false, otherwise: .targetUnavailable) } }
+            let capture = PendingWindowShortcut.captureTarget(at: point, original: windows, until: deadline, while: check.current)
             return {
-                guard let captured = capture() else { return check.outcome(false, otherwise: .targetUnavailable) }
+                guard let captured = capture(), check.current() else { return check.outcome(false, otherwise: .targetUnavailable) }
                 switch captured {
                 case .failure(.unavailable): return check.outcome(false, otherwise: .targetUnavailable)
                 case .failure(.changed): return check.outcome(false, otherwise: .targetChanged)
                 case .success(let target):
-                    guard ShortcutRoutingPlatform.permits(target) else { return .targetUnavailable }
-                    if let reason = windowOwnerDenial(target, excluded: context.excludedBundleIDs) { return reason }
-                    let window = PointerWindow(target: target, until: deadline)
-                    return postFocusedShortcut(shortcut, context: context, until: deadline, focus: window.focus(while:permitsActivation:),
+                    guard ShortcutRoutingPlatform.permits(target), check.current() else { return check.outcome(false, otherwise: .targetUnavailable) }
+                    if let reason = windowOwnerDenial(target, excluded: context.excludedBundleIDs) { return check.outcome(false, otherwise: reason) }
+                    guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
+                    let window = PointerWindow(target: target, until: deadline, canContinue: check.current)
+                    return postFocusedShortcut(shortcut, check: check, focus: window.focus(while:permitsActivation:),
                                                post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
                 }
             }
         }
-        let original = PointerClickTarget.capture(at: point, until: deadline)
+        let original = PointerClickTarget.capture(at: point, until: deadline, while: check.current)
         return { performCommandClick(at: point, windows: windows, original: original, check: check) }
     }
 
     /// Establish the recipient before claiming any modifiers. Once routed, only local
     /// cancellation and the original gesture deadline can interrupt the prepared chord.
-    static func postFocusedShortcut(_ shortcut: KeyShortcut, context: ActionContext, until deadline: DispatchTime,
+    static func postFocusedShortcut(_ shortcut: KeyShortcut, check: DispatchCheck,
                                     heldFlags: () -> CGEventFlags = { CGEventSource.flagsState(.combinedSessionState) },
                                     focus: (_ isCurrent: () -> Bool, _ permitsActivation: () -> Bool) -> Bool,
                                     trusted: @escaping () -> Bool = { Accessibility.isTrusted },
                                     foreground: @escaping ActionContext.Foreground = ActionContext.foreground,
                                     keyboard: (CGKeyCode) -> ModifierState = ModifierState.current,
                                     post: (CGEvent) -> Void) -> GestureOutcome {
-        let check = DispatchCheck(context, deadline)
         guard check.allowed(trusted: trusted, foreground: foreground) else {
             return check.outcome(false, otherwise: .cancelled)
         }
@@ -145,7 +147,7 @@ enum ShortcutSender {
                                     // Workspace notifications may still be queued even though the recipient changed.
                                     guard ownsModifiers else { return check.allowed(trusted: trusted, foreground: foreground) }
                                     let limit = min(deadline, .now() + .milliseconds(35))
-                                    let read = captureBeforeDeadline(on: validationQueue, until: limit) {
+                                    let read = captureBeforeDeadline(on: validationQueue, until: limit, while: check.current) {
                                         check.allowed(trusted: trusted, foreground: foreground)
                                     }
                                     guard let allowed = read() else { return check.reject(.timedOut) }
@@ -166,20 +168,21 @@ enum ShortcutSender {
 
     private static func performCommandClick(at point: CGPoint, windows: [PendingWindowShortcut.Window],
                                             original: @Sendable () -> PointerClickTarget?, check: DispatchCheck) -> GestureOutcome {
-        guard check.allowed(), let target = original() else { return check.outcome(false, otherwise: .targetUnavailable) }
+        guard check.allowed(), let target = original(), check.current() else { return check.outcome(false, otherwise: .targetUnavailable) }
         let excluded = check.context.excludedBundleIDs
         if let bundle = target.foregroundBundleID, excluded.contains(bundle) { return .excludedApplication }
         let listed = windows.first { $0.id == target.window }
-        if let reason = windowOwnerDenial(listed, excluded: excluded) { return reason }
+        if let reason = windowOwnerDenial(listed, excluded: excluded) { return check.outcome(false, otherwise: reason) }
 
         var stackVerified = false
         let canClick = {
+            guard check.current() else { return false }
             let hitDeadline = stackVerified ? min(check.deadline, .now() + .milliseconds(35)) : check.deadline
             if !stackVerified, !target.matchesStack(windows, PendingWindowShortcut.windows(at: point)) {
                 return check.reject(.targetChanged)
             }
             let recheckUnlistedStack = stackVerified && listed == nil
-            let hit = PointerClickTarget.capture(at: point, until: hitDeadline, accepting: { hit in
+            let hit = PointerClickTarget.capture(at: point, until: hitDeadline, while: check.current, accepting: { hit in
                 guard hit == target, check.allowed(foreground: { (hit.foregroundPID, hit.foregroundBundleID) }) else { return false }
                 return !recheckUnlistedStack || target.matchesStack(windows, PendingWindowShortcut.windows(at: point))
             })()

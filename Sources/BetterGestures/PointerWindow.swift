@@ -3,18 +3,32 @@ import ApplicationServices
 import Darwin
 import os
 
+/// A ready task wakes immediately. Only an outstanding task needs a periodic generation
+/// check, since cancellation can originate outside the queue that owns its DispatchGroup.
+func waitForAction(_ group: DispatchGroup, until deadline: DispatchTime, while isCurrent: () -> Bool) -> GestureOutcome? {
+    var ready = false
+    while true {
+        let now = DispatchTime.now()
+        if now >= deadline { return .timedOut }
+        if !isCurrent() { return .cancelled }
+        if ready { return nil }
+        ready = group.wait(timeout: min(deadline, now + .milliseconds(15))) == .success
+    }
+}
+
 /// A stalled system query can finish on its own queue. Its caller only waits through the action budget.
 func captureBeforeDeadline<Value: Sendable>(on queue: DispatchQueue, until deadline: DispatchTime,
+                                            while isCurrent: @escaping @Sendable () -> Bool = { true },
                                             read: @escaping @Sendable () -> Value?) -> @Sendable () -> Value? {
     let result = OSAllocatedUnfairLock<Value?>(initialState: nil)
     let done = DispatchGroup()
     queue.async(group: done) {
-        guard DispatchTime.now() < deadline else { return }
+        guard DispatchTime.now() < deadline, isCurrent() else { return }
         let value = read()
         result.withLock { $0 = value }
     }
     return {
-        guard done.wait(timeout: deadline) == .success, DispatchTime.now() < deadline else { return nil }
+        guard waitForAction(done, until: deadline, while: isCurrent) == nil else { return nil }
         return result.withLock { $0 }
     }
 }
@@ -50,22 +64,27 @@ struct PendingWindowShortcut: Sendable {
     }
 
     static func captureTarget(at point: CGPoint, original: [Window], until deadline: DispatchTime,
+                              while isCurrent: @escaping @Sendable () -> Bool = { true },
                               hit: @escaping @MainActor @Sendable (CGPoint) -> CGWindowID? = interactiveWindow(at:),
                               info: @escaping @Sendable (CGWindowListOption, CGWindowID) -> [NSDictionary]? = windowInfo)
         -> @Sendable () -> Result<Window, CaptureFailure>? {
-        captureOnMain(until: deadline) {
-            verifiedTarget(at: point, original: original, hit: hit(point), info: info)
+        captureOnMain(until: deadline, while: isCurrent) {
+            verifiedTarget(at: point, original: original, hit: hit(point),
+                           canContinue: { DispatchTime.now() < deadline && isCurrent() }, info: info)
         }
     }
 
     static func verifiedTarget(at point: CGPoint, original: [Window], hit: CGWindowID?,
+                               canContinue: () -> Bool = { true },
                                info: (CGWindowListOption, CGWindowID) -> [NSDictionary]?) -> Result<Window, CaptureFailure> {
-        guard let hit else { return .failure(.unavailable) }
+        guard let hit, canContinue() else { return .failure(.unavailable) }
         func reconcile(_ records: [NSDictionary]?) -> Result<Window, CaptureFailure> {
-            frozenTarget(original: original, hit: hit, current: records.map { windows(at: point, in: $0) })
+            guard canContinue() else { return .failure(.unavailable) }
+            return frozenTarget(original: original, hit: hit, current: records.map { windows(at: point, in: $0) })
         }
         // Windows behind the AppKit hit cannot affect the prefix captured at gesture time.
         guard let records = info([.optionOnScreenAboveWindow, .optionIncludingWindow], hit) else {
+            guard canContinue() else { return .failure(.unavailable) }
             return reconcile(info(.optionOnScreenOnly, kCGNullWindowID))
         }
         let result = reconcile(records)
@@ -76,6 +95,7 @@ struct PendingWindowShortcut: Sendable {
         guard let record = records.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == hit }),
               let visible = record[kCGWindowIsOnscreen as String] else { return .failure(.changed) }
         guard CFGetTypeID(visible as CFTypeRef) == CFBooleanGetTypeID() else {
+            guard canContinue() else { return .failure(.unavailable) }
             return reconcile(info(.optionOnScreenOnly, kCGNullWindowID))
         }
         return (visible as! Bool) ? result : .failure(.changed)
@@ -106,9 +126,10 @@ struct PendingWindowShortcut: Sendable {
     }
 
     static func captureOnMain<Value: Sendable>(until deadline: DispatchTime,
+                                               while isCurrent: @escaping @Sendable () -> Bool = { true },
                                                read: @escaping @MainActor @Sendable () -> Value?)
         -> @Sendable () -> Value? {
-        captureBeforeDeadline(on: .main, until: deadline) {
+        captureBeforeDeadline(on: .main, until: deadline, while: isCurrent) {
             MainActor.assumeIsolated { read() }
         }
     }
@@ -131,9 +152,11 @@ struct PointerClickTarget: Equatable, Sendable {
     let foregroundBundleID: String?
 
     static func capture(at point: CGPoint, until deadline: DispatchTime,
+                        while isCurrent: @escaping @Sendable () -> Bool = { true },
                         accepting: @escaping @MainActor @Sendable (Self) -> Bool = { _ in true }) -> @Sendable () -> Self? {
-        PendingWindowShortcut.captureOnMain(until: deadline) {
+        PendingWindowShortcut.captureOnMain(until: deadline, while: isCurrent) {
             let foreground = NSWorkspace.shared.frontmostApplication
+            guard DispatchTime.now() < deadline, isCurrent() else { return nil }
             let target = Self(window: PendingWindowShortcut.interactiveWindow(at: point),
                               foregroundPID: foreground?.processIdentifier, foregroundBundleID: foreground?.bundleIdentifier)
             return accepting(target) ? target : nil
@@ -225,6 +248,7 @@ struct WindowGeometry {
 /// A single gesture's AX reads and focus changes share its original dispatch deadline.
 private final class WindowLookup {
     let deadline: DispatchTime
+    let canContinue: @Sendable () -> Bool
     private var batchImplemented = true
     // Optional HIServices export. An unavailable getter never weakens the public geometry proof.
     private typealias GetWindowNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
@@ -251,11 +275,12 @@ private final class WindowLookup {
         return number
     }
 
-    init(until deadline: DispatchTime) {
+    init(until deadline: DispatchTime, canContinue: @escaping @Sendable () -> Bool) {
         self.deadline = deadline
+        self.canContinue = canContinue
     }
 
-    var isCurrent: Bool { DispatchTime.now() < deadline }
+    var isCurrent: Bool { canContinue() }
 
     private var remainingSeconds: Double {
         let now = DispatchTime.now().uptimeNanoseconds
@@ -272,6 +297,7 @@ private final class WindowLookup {
     }
 
     func prepare(_ element: AXUIElement) -> Bool {
+        guard isCurrent else { return false }
         let remaining = Float(remainingSeconds)
         guard remaining > 0 else { return false }
         if remaining >= WindowSystemQuery.messageLimit { return true }
@@ -438,16 +464,16 @@ final class PointerWindow {
     private let target: PendingWindowShortcut.Window
     private let app: AXUIElement
     private let lookup: WindowLookup
-    private lazy var geometrySurface = lookup.surface(in: app, matching: target, requiringUniqueGeometry: true)
+    private var geometryProof = WindowGeometryProof<AXUIElement>.unread
 
-    init(target: PendingWindowShortcut.Window, until deadline: DispatchTime) {
+    init(target: PendingWindowShortcut.Window, until deadline: DispatchTime, canContinue: @escaping @Sendable () -> Bool) {
         self.target = target
         app = AXUIElementCreateApplication(target.pid)
-        lookup = WindowLookup(until: deadline)
+        lookup = WindowLookup(until: deadline, canContinue: canContinue)
     }
 
     func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool) -> Bool {
-        WindowFocus.ensure(isCurrent: { lookup.isCurrent && isCurrent() }, readFocus: focusResult, activate: {
+        WindowFocus.ensure(isCurrent: isCurrent, readFocus: focusResult, activate: {
             guard let surface = lookup.surface(in: app, matching: target), let window = containingWindow(for: surface),
                   lookup.prepare(window), target.isOnScreen(), permitsActivation() else { return false }
             AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -455,14 +481,15 @@ final class PointerWindow {
             AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
             guard lookup.prepare(window), permitsActivation() else { return false }
             AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            guard lookup.isCurrent else { return false }
+            geometryProof.activationAttempted(on: surface.element)
             return true
         }, wait: lookup.waitForFocusPoll)
     }
 
     private func targetMatch(_ element: AXUIElement, requiringNumber: Bool = false) -> WindowIdentityMatch? {
         lookup.match(element, to: target, requiringNumber: requiringNumber) {
-            guard let match = geometrySurface else { return false }
-            return CFEqual(match.element, element)
+            geometryProof.matches(element) { lookup.surface(in: app, matching: target, requiringUniqueGeometry: true)?.element }
         }
     }
 

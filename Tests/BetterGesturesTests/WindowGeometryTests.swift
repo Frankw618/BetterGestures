@@ -3,6 +3,45 @@ import Testing
 @testable import BetterGestures
 
 struct WindowGeometryTests {
+    @Test(arguments: [false, true])
+    func aFailedUnnumberedProofCanRecoverOnceWhenTheActivatedSurfaceReceivesFocus(recovers: Bool) {
+        var geometry = WindowGeometryProof<Int>.unread
+        var reads = 0
+        func resolve() -> Int? { reads += 1; return reads == 1 || !recovers ? nil : 2 }
+        func matches(_ element: Int) -> Bool { geometry.matches(element, resolve: resolve) }
+        #expect(!matches(1))
+        #expect(!matches(2))
+        geometry.activationAttempted(on: 2) // The activated sheet, not the mother window raised for it.
+        #expect(!matches(1))
+        #expect(reads == 1)
+        #expect(matches(2) == recovers)
+        #expect(!matches(1))
+        geometry.activationAttempted(on: 2)
+        #expect(matches(2) == recovers)
+        #expect(reads == 2)
+    }
+
+    @Test func activationDoesNotReplaceAnAlreadyProvenUnnumberedIdentity() {
+        var geometry = WindowGeometryProof<Int>.unread
+        let first = geometry.matches(4) { 4 }
+        #expect(first)
+        geometry.activationAttempted(on: 2)
+        let other = geometry.matches(2) { Issue.record("A proven identity must stay pinned"); return 2 }
+        #expect(!other)
+        let original = geometry.matches(4) { Issue.record("The original surface is already known"); return nil }
+        #expect(original)
+    }
+
+    @Test func aDifferentAXObjectCannotInheritTheSinglePostActivationProof() {
+        var geometry = WindowGeometryProof<Int>.unread
+        let first = geometry.matches(1) { nil }
+        #expect(!first)
+        geometry.activationAttempted(on: 2)
+        let changed = geometry.matches(2) { 3 }
+        let laterSibling = geometry.matches(3) { Issue.record("The retry is exhausted"); return 3 }
+        #expect(!changed && !laterSibling)
+    }
+
     private typealias Window = PendingWindowShortcut.Window
 
     private let target = Window(id: 20, pid: 123)

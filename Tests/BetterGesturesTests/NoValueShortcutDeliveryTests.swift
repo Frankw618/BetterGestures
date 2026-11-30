@@ -67,8 +67,8 @@ struct NoValueShortcutDeliveryTests {
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
                                     requiresOriginalForeground: false, isCurrent: { true })
         var events: [CGEvent] = []
-        let result = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), heldFlags: { borrowed ? .maskCommand : [] },
+        let result = ShortcutSender.postFocusedShortcut(try KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { borrowed ? .maskCommand : [] },
             focus: { _, _ in focus.evaluate() == .matched }, trusted: { true }, foreground: { (focus.target.pid, "receiver") },
             keyboard: { _ in keyboardState(borrowed: borrowed) }, post: { events.append($0) })
 
@@ -91,8 +91,8 @@ struct NoValueShortcutDeliveryTests {
         focus.selectSibling()
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
                                     requiresOriginalForeground: false, isCurrent: { true })
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), heldFlags: { [] }, focus: { current, _ in
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { [] }, focus: { current, _ in
                 WindowFocus.ensure(isCurrent: current, readFocus: { focus.evaluate() }, activate: { false }, wait: {})
             }, trusted: { true }, foreground: { (focus.target.pid, "receiver") },
             post: { _ in Issue.record("A sibling cannot inherit the target's chord") })
@@ -108,8 +108,8 @@ struct NoValueShortcutDeliveryTests {
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid,
                                     requiresOriginalForeground: false, isCurrent: { true })
         var activations = 0
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), focus: { current, _ in
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), focus: { current, _ in
                 WindowFocus.ensure(isCurrent: current, readFocus: { focus.evaluate() }, activate: {
                     activations += 1
                     focus.keyWindow = focus.target
@@ -125,8 +125,8 @@ struct NoValueShortcutDeliveryTests {
     @Test func anExpiredGestureDoesNotReadFocusOrClaimCommand() throws {
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 7,
                                     requiresOriginalForeground: false, isCurrent: { true })
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() - .milliseconds(1), heldFlags: { [] }, focus: { _, _ in
+        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() - .milliseconds(1)), heldFlags: { [] }, focus: { _, _ in
                 Issue.record("An expired gesture must not start focus reads")
                 return false
             }, trusted: { true }, foreground: { (7, "receiver") },
@@ -139,8 +139,8 @@ struct NoValueShortcutDeliveryTests {
         focus.hideOnFocusReread = true
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: focus.target.pid, requiresOriginalForeground: false,
                                     isCurrent: { true })
-        let outcome = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(1), focus: { current, _ in
+        let outcome = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+            check: .init(context, .now() + .seconds(1)), focus: { current, _ in
                 WindowFocus.ensure(isCurrent: current, readFocus: { focus.evaluate() }, activate: {
                     Issue.record("An offscreen target cannot be raised"); return false
                 }, wait: {})

@@ -146,6 +146,30 @@ enum WindowIdentityMatch {
     case numbered, uniqueGeometry
 }
 
+enum WindowGeometryProof<Element: Equatable> {
+    case unread, missed, retryWhenFocused(Element), exhausted, confirmed(Element)
+
+    mutating func activationAttempted(on element: Element) {
+        if case .missed = self { self = .retryWhenFocused(element) }
+    }
+
+    mutating func matches(_ element: Element, resolve: () -> Element?) -> Bool {
+        switch self {
+        case .confirmed(let original): return original == element
+        case .missed, .exhausted: return false
+        case .retryWhenFocused(let activated):
+            // An old sibling (or the sheet's mother) may still have focus while AX settles.
+            guard element == activated else { return false }
+            self = .exhausted
+        case .unread: self = .missed
+        }
+        guard let original = resolve() else { return false }
+        if case .exhausted = self, original != element { return false }
+        self = .confirmed(original)
+        return original == element
+    }
+}
+
 /// A window number can prove the identity of a panel or a sheet even if the application
 /// does not enumerate it. Geometry alone retains the ordinary-window compatibility checks.
 struct WindowApplicationFocus<Element> {

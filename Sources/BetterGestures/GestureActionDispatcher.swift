@@ -79,18 +79,19 @@ final class GestureActionDispatcher: Sendable {
         let slot = ActionSlot()
         actionQueue.async { [self] in
             var completed = event
-            let ready = slot.ready.wait(timeout: deadline) == .success
+            let stopped = waitForAction(slot.ready, until: deadline, while: context.isCurrent)
             let captured = slot.state.withLock { $0 }
             let began = DispatchTime.now()
             if let start = captured.started { completed.timing.capture = GestureTiming.elapsed(start, captured.finished ?? began) }
-            if ready, let execute = captured.execute, let capturedAt = captured.finished {
+            if let capturedAt = captured.finished {
                 completed.timing.queue = GestureTiming.elapsed(capturedAt, began)
-                if began >= deadline { completed.outcome = .timedOut }
-                else if !context.isCurrent() { completed.outcome = .cancelled }
-                else {
-                    completed.outcome = execute()
-                    completed.timing.dispatch = GestureTiming.elapsed(began, .now())
-                }
+            }
+            if let stopped { completed.outcome = stopped }
+            else if began >= deadline { completed.outcome = .timedOut }
+            else if !context.isCurrent() { completed.outcome = .cancelled }
+            else if let execute = captured.execute {
+                completed.outcome = execute()
+                completed.timing.dispatch = GestureTiming.elapsed(began, .now())
             } else { completed.outcome = .timedOut }
             publish(completed, debug: debug)
         }
