@@ -99,7 +99,7 @@ final class TouchSource: @unchecked Sendable {
     }
 
     private static func hardwareDevices() -> [Device] {
-        var infos = [MTBDeviceInfo](repeating: MTBDeviceInfo(), count: 8)
+        var infos = [MTBDeviceInfo](repeating: MTBDeviceInfo(), count: Int(MTB_MAX_DEVICES))
         let count = Int(MTBGetDevices(&infos, Int32(infos.count)))
         return infos.prefix(count).map {
             Device(id: $0.deviceID, familyID: Int($0.familyID), builtIn: $0.builtIn,

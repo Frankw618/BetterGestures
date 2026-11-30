@@ -316,6 +316,8 @@ private struct Contact: Sendable {
     }
 }
 
+private struct ContactPosition: Sendable { let x, y: Double }
+
 /// tiptap candidate: tapping finger(s) landed while the resting one(s) are down, waiting for them to lift.
 private struct TipTapCandidate: Sendable {
     var anchorIDs: Set<Int>
@@ -323,13 +325,11 @@ private struct TipTapCandidate: Sendable {
     var liftedTappers: Set<Int> = []
     var startTime: Double
     /// positions of the resting fingers when the tap started.
-    var anchorStart: [Int: Point]
+    var anchorStart: [Int: ContactPosition]
     /// where the tapping fingers landed (x).
     var tapperX: [Int: Double]
     /// A distant corner excluded only from this two-anchor TipTap, from the start of its overlap.
     var palm: TouchPoint?
-
-    struct Point: Sendable { var x, y: Double }
 
     /// right if every tapping finger is right of the resting ones, left if all are left; nil in between.
     var side: Bool? {
@@ -367,10 +367,8 @@ private struct TipTapCandidate: Sendable {
 
 /// Hold measured from the positions at the moment the last finger lands.
 private struct FingerTracker: Sendable {
-    var ids: Set<Int>
-    var startTime: Double
-    var startX: [Int: Double]
-    var startY: [Int: Double]
+    let startTime: Double
+    let startPositions: [Int: ContactPosition]
     var maxMovement = 0.0
 }
 
@@ -723,17 +721,19 @@ private struct DeviceState: Sendable {
             tracker = nil
             return nil
         }
-        guard let tracker, tracker.ids == activeIDs else {
-            self.tracker = FingerTracker(ids: activeIDs, startTime: now,
-                                         startX: activeIDs.reduce(into: [:]) { $0[$1] = contacts[$1]!.x },
-                                         startY: activeIDs.reduce(into: [:]) { $0[$1] = contacts[$1]!.y })
+        guard let tracker, tracker.startPositions.count == activeIDs.count,
+              tracker.startPositions.keys.allSatisfy(activeIDs.contains) else {
+            let starts = activeIDs.reduce(into: [Int: ContactPosition]()) { positions, id in
+                let contact = contacts[id]!
+                positions[id] = ContactPosition(x: contact.x, y: contact.y)
+            }
+            self.tracker = FingerTracker(startTime: now, startPositions: starts)
             return nil
         }
-        let movement = activeIDs.reduce(0.0) { peak, id in
-            let contact = contacts[id]!
-            return max(peak, hypot(contact.x - tracker.startX[id]!, contact.y - tracker.startY[id]!))
+        let maxMovement = tracker.startPositions.reduce(tracker.maxMovement) { peak, entry in
+            let contact = contacts[entry.key]!
+            return max(peak, hypot(contact.x - entry.value.x, contact.y - entry.value.y))
         }
-        let maxMovement = max(tracker.maxMovement, movement)
         self.tracker?.maxMovement = maxMovement
         if now - tracker.startTime >= tuning.holdDuration, maxMovement <= tuning.holdMaxMovement {
             sessionConsumed = true

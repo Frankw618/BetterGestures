@@ -768,6 +768,16 @@ struct HoldTests {
         #expect(s.events == [.recognized(.fourFingerHold)])
     }
 
+    @Test func replacingOneFingerAtTheSamePositionRestartsTheHold() {
+        var s = Script(recognizer: GestureRecognizer(enabledGestures: [.threeFingerHold]))
+        let replacement = touch(4, three[2].x, three[2].y)
+        s.hold(0.3, three[0], three[1], three[2])
+        s.hold(0.3, three[0], three[1], replacement)
+        #expect(s.events.isEmpty)
+        s.hold(0.3, three[0], three[1], replacement)
+        #expect(s.events == [.recognized(.threeFingerHold)])
+    }
+
     @Test func oneHoldPerSession() {
         // lifting a finger after a 4-finger hold doesn't fire a 3-finger hold too.
         var s = Script()

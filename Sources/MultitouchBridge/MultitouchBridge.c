@@ -66,7 +66,6 @@ static void loadFramework(void) {
     });
 }
 
-#define MAX_DEVICES 8
 #define MAX_TOUCHES 32
 
 // Protect only bookkeeping. Swift recognition and action preparation run outside this lock.
@@ -78,9 +77,9 @@ static MTBFrameHandler frameHandler;
 static MTBCompleteFrame completeFrame;
 static void *frameContext;
 static CFMutableArrayRef deviceList;  // holds the MTDeviceRefs
-static MTDeviceRef devices[MAX_DEVICES];
-static MTBDeviceInfo infos[MAX_DEVICES];
-static bool active[MAX_DEVICES];
+static MTDeviceRef devices[MTB_MAX_DEVICES];
+static MTBDeviceInfo infos[MTB_MAX_DEVICES];
+static bool active[MTB_MAX_DEVICES];
 static int deviceCount;
 
 static void contactCallback(MTDeviceRef device, MTTouch *touches, int count, double timestamp, int frame) {
@@ -139,7 +138,7 @@ void MTBStop(void) {
     // with a callback waiting on the lock.
     pthread_mutex_lock(&lock);
     CFMutableArrayRef list = deviceList;
-    MTDeviceRef stopping[MAX_DEVICES];
+    MTDeviceRef stopping[MTB_MAX_DEVICES];
     int n = 0;
     for (int i = 0; i < deviceCount; i++) if (active[i]) stopping[n++] = devices[i];
     deviceList = NULL;
@@ -194,7 +193,7 @@ int MTBStart(MTBFrameHandler handler, MTBCompleteFrame complete, void *context) 
 
     pthread_mutex_lock(&lock);
     deviceList = list;
-    for (int i = 0; i < total && n < MAX_DEVICES; i++) {
+    for (int i = 0; i < total && n < MTB_MAX_DEVICES; i++) {
         MTDeviceRef d = (MTDeviceRef)CFArrayGetValueAtIndex(list, i);
         MTBDeviceInfo info = {0};
         if (!MT.getDeviceID || MT.getDeviceID(d, &info.deviceID) != 0) info.deviceID = 0;
@@ -210,7 +209,7 @@ int MTBStart(MTBFrameHandler handler, MTBCompleteFrame complete, void *context) 
     }
     // Never merge recognizers for devices with missing or duplicate IDs. Reserve
     // all genuine IDs first; ambiguous IDs must not claim clicks from either device.
-    bool synthetic[MAX_DEVICES] = {false};
+    bool synthetic[MTB_MAX_DEVICES] = {false};
     for (int i = 0; i < n; i++) {
         synthetic[i] = !infos[i].deviceID;
         for (int j = 0; j < n; j++) {

@@ -6,6 +6,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define MTB_MAX_DEVICES 8
+
 #ifdef __cplusplus
 extern "C" {
 #endif
