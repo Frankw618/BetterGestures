@@ -98,7 +98,7 @@ final class InputFilter: @unchecked Sendable {
         let press: TrackpadPress
         let reservedUp: CGEvent
         let startedAt: UInt64
-        var closingAt: TimeInterval?
+        var confirmationDeadline: TimeInterval?
         var mayResume = true
         var unconfirmed = false
         var interrupted = false
@@ -442,10 +442,10 @@ final class InputFilter: @unchecked Sendable {
     }
 
     private func handleTaggedRelease(_ event: CGEvent) -> Bool {
-        if let owned = redrag, owned.closingAt != nil,
+        if let owned = redrag, let deadline = owned.confirmationDeadline,
            event.getIntegerValueField(.eventSourceUserData) == releaseTag(owned.press),
            event.getIntegerValueField(.mouseEventNumber) == owned.tail.number {
-            retireRedrag(owned, mayResume: owned.mayResume)
+            retireRedrag(owned, mayResume: owned.mayResume && uptime() <= deadline)
             return false
         }
         guard let pending = ownership.pending,
@@ -581,7 +581,7 @@ final class InputFilter: @unchecked Sendable {
             return false
         case .leftMouseDragged where same:
             if event.timestamp < owned.tail.lastMotionTime { return true }
-            if owned.closingAt != nil { return true } // The pending up owns the boundary; never let another update move the item.
+            if owned.confirmationDeadline != nil { return true } // The pending up owns the boundary; never let another update move the item.
             guard policyAllows(owned.tail, sender: sender) else {
                 endRedrag(mayResume: false, insertBefore: insertBefore)
                 return true
@@ -615,7 +615,7 @@ final class InputFilter: @unchecked Sendable {
         if let insertBefore {
             // If an asynchronous copy is already queued, its tag will be discarded when it
             // arrives. The proxy sends exactly one up downstream before a competing native down.
-            if owned.closingAt == nil || !owned.interrupted {
+            if owned.confirmationDeadline == nil || !owned.interrupted {
                 let up = owned.reservedUp.copy() ?? owned.reservedUp
                 up.timestamp = DispatchTime.now().uptimeNanoseconds
                 insertBefore(up)
@@ -623,8 +623,8 @@ final class InputFilter: @unchecked Sendable {
             retireRedrag(owned, mayResume: owned.mayResume)
             return
         }
-        if owned.closingAt == nil {
-            owned.closingAt = ProcessInfo.processInfo.systemUptime
+        if owned.confirmationDeadline == nil {
+            owned.confirmationDeadline = uptime() + 0.5
             if mayResume, let current = makeDragReleaseEvent() {
                 owned.reservedUp.location = current.location
                 owned.reservedUp.flags = current.flags
@@ -645,9 +645,9 @@ final class InputFilter: @unchecked Sendable {
 
     func reconcileRedragOnEventThread() {
         guard let owned = redrag else { return }
-        if let closing = owned.closingAt {
+        if let deadline = owned.confirmationDeadline {
             if !policyAllows(owned.tail) { redrag?.mayResume = false }
-            if !owned.unconfirmed, ProcessInfo.processInfo.systemUptime - closing > 0.5 {
+            if !owned.unconfirmed, uptime() > deadline {
                 // Keep the reserved up available to balance a later competing down. The touch
                 // pipeline can now forget the child, and a late acknowledgment cannot rearm it.
                 redrag?.unconfirmed = true

@@ -16,7 +16,7 @@ struct StrictDragInputFilterTests {
     private struct Signals: Sendable {
         var held = false
         var rightHeld = false
-        var clockOffset: TimeInterval = 0
+        var fixedUptime: TimeInterval?
         var acceptBoundary = true
         var mayPost = true
         var captureClick = false
@@ -67,7 +67,7 @@ struct StrictDragInputFilterTests {
                    let captured = EmittedEvent(event)
                    state.withLock { $0.pairedUps.append(captured) }
                }, postAllowed: { state.withLock { $0.mayPost } },
-               uptime: { ProcessInfo.processInfo.systemUptime + state.withLock { $0.clockOffset } },
+               uptime: { state.withLock { $0.fixedUptime } ?? ProcessInfo.processInfo.systemUptime },
                hardwareButtonDown: { button in state.withLock { button == .left ? $0.held : $0.rightHeld } })
             filter.setClickDevices([100: 1, 101: 1, 200: 2])
             filter.setCaptureClicks(true)
@@ -150,6 +150,32 @@ struct StrictDragInputFilterTests {
         #expect(try f.send(.leftMouseUp))
     }
 
+    @Test(arguments: [0.499, 0.500, 0.501], [false, true])
+    func childReleaseDeadlineIsIndependentOfProbeOrder(elapsed: TimeInterval, probeFirst: Bool) throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        #expect(try !motion(f) { _ in })
+        let child = try #require(f.signals.withLock { $0.children.only })
+        let start: TimeInterval = 100
+        f.signals.withLock { $0.fixedUptime = start }
+        f.filter.releaseDragOnEventThread(child, requestedAt: start)
+        let up = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+
+        f.signals.withLock { $0.fixedUptime = start + elapsed }
+        if probeFirst { f.filter.reconcileRedragOnEventThread() }
+        #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+        f.filter.reconcileRedragOnEventThread()
+        #expect(f.filter.shouldDrop(.leftMouseUp, up))
+
+        let timely = elapsed <= 0.5
+        #expect(f.signals.withLock { $0.confirmed.filter { $0 == child }.count } == (timely ? 1 : 0))
+        #expect(f.signals.withLock { $0.retired.filter { $0 == child }.count } == (timely ? 0 : 1))
+        var inserted: [CGEventType] = []
+        let dropped = try motion(f) { inserted.append($0.type) }
+        #expect(dropped == !timely)
+        #expect(inserted == (timely ? [.leftMouseDown] : []))
+    }
+
     @Test func naturalEndOfAChildPassesExactlyOnceAndDoesNotArmAnotherChild() throws {
         let f = try releasedFixture()
         f.signals.withLock { $0.allowRedrag = true }
@@ -227,7 +253,7 @@ struct StrictDragInputFilterTests {
             case .strictOffOn: f.filter.setStrictDragEnabled(false); f.filter.setStrictDragEnabled(true)
             case .captureOff: f.filter.setCaptureClicks(false)
             case .captureOffOn: f.filter.setCaptureClicks(false); f.filter.setCaptureClicks(true)
-            case .slowDelivery: f.signals.withLock { $0.clockOffset = 1 }
+            case .slowDelivery: f.signals.withLock { $0.fixedUptime = ProcessInfo.processInfo.systemUptime + 1 }
             case .stoppedTouchSource: f.filter.setClickDevices([:], generation: 2)
             }
             if !f.filter.shouldDrop(.leftMouseUp, up) { passed += 1 }
