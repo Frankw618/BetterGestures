@@ -12,6 +12,8 @@ Build 36 retries an unsuccessful unnumbered window match once after activation, 
 
 Live pauses display updates when its window is fully covered or minimized and reads the latest frame when it becomes visible again. The General pane refreshes login-item status while it is displayed. Source and receipt verification, whole-app resource comparisons and the hardware trial for this candidate are recorded under `build.noindex/validation/build-36/`.
 
+The signed candidate at `e63872f` passed the controlled and Finder trials. A physical three-finger drag and same-number re-drag moved the receiver window 53 and 84 points, and both TipTaps reached that window. Two cold starts per version showed similar post-close footprints (about 49 MiB) and transient peaks (about 271 MiB). Peak-time snapshots traced most of the temporary growth to graphics resources charged during window transitions. The daily installation remains build 33.
+
 ### Previous candidate build 35
 
 Focused shortcuts still capture the complete on-screen stack at gesture time. After AppKit identifies the window under the pointer, the second query reads that window and the windows in front of it. The original coordinates, owner and covering-window order must still match. An offscreen or missing target cancels delivery. If the relative query is unavailable, the app checks the complete on-screen stack.
