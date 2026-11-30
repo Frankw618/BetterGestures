@@ -8,7 +8,7 @@ gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately
 Build and sign without opening windows:
 
 ```sh
-ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-33/controlled
+ruby Support/FocusAcceptance/build.rb build.noindex/validation/build-34/controlled
 ```
 
 Use a new output directory. The builder claims it atomically, snapshots every fixture file into
@@ -23,14 +23,15 @@ counts actual production reads of the application's AXWindows attribute, and tag
 before posting to the validated Receiver bundle/PID. A rejected target or event fails its trial.
 All global post endpoints reject input. Focus
 resolution, activation, identity, deadlines and modifier handling use production code. There is
-no direct-post probe bypassing these gates. `FixtureTypes.swift` supplies only an unused haptic
-extension's event type.
+no direct-post probe bypassing these gates. The candidate compiles the production routing sources
+byte-for-byte with the fixture's restricted system binding. The build 31 adapter and its original
+haptic event type are used only to compile the pinned baseline.
 
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
-zsh build.noindex/validation/build-33/controlled/fixture/run.zsh \
-    build.noindex/validation/build-33/controlled
+zsh build.noindex/validation/build-34/controlled/fixture/run.zsh \
+    build.noindex/validation/build-34/controlled
 ```
 
 The run opens Host and Receiver, changes their focus, and leaves the physical pointer alone.

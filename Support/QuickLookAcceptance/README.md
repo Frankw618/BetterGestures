@@ -12,7 +12,7 @@ This trial compares the build 31 routing code at commit `81af6f9677eec061e9a7d8a
 From the repository root, run the following command with a fresh evidence directory.
 
 ```sh
-ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-33/quick-look
+ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-34/quick-look
 ```
 
 The builder snapshots the production sources, fixture, shared sender restrictions, original digests, compiler input digests and executable SHA-256 for each version. The candidate manifest identifies the checkout commit and the digest of the actual working-tree inputs. Each copy of the two samples comes from the system Bash and Vim documentation. The manifest records their source paths and SHA-256 digests. Compilation requires Xcode with Swift 6, Ruby and Git. The builder exclusively creates its output directory and preserves a partial build on failure.
@@ -35,7 +35,7 @@ The default evidence directory is `$prepared/run`. A pass requires one productio
 
 After each variant starts using Finder, its helper attempts to close the verified sample panel and browser, restore the original foreground app, and write a cleanup record. An unverified panel or browser stays open. If a trial and its cleanup both fail, the record preserves the trial error and the cleanup errors. A failed baseline stops the run before the candidate starts.
 
-The trial calls the production `ShortcutSender.capture` entry point. It substitutes a measured coordinate for the mouse location, restricts the target and event sinks to the verified Finder sample, and counts calls at two production entry points. The snapshots retain the original and transformed source digests for review. The Quick Look region's AX role, top-level relationship and window relationship are observed independently. Finder's actual panel closure is the user-visible delivery check. Dispatch times include the fixture's extra identity checks. Use the controlled receiver for timing comparisons. A physical TipTap is a separate acceptance step.
+Both versions call the production `ShortcutSender.capture` entry point. The candidate compiles its routing sources byte-for-byte and links `FixtureRoutingPlatform.swift` to supply the measured coordinate, restrict event posting to the verified sample, and observe the production hit and focus queries. Its manifest retains the app's system binding for comparison. The pinned build 31 uses the archived Ruby adapter and its original event type. The Quick Look region's AX role and window relationships are observed independently. Finder's actual panel closure is the user-visible delivery check. Dispatch times include the fixture's extra identity checks. Use the controlled receiver for timing comparisons. A physical TipTap is a separate acceptance step.
 
 To replay the compiled pair with the same signed verification inputs, supply a new directory as the third argument. Successful and failed runs both retain their evidence. The runner refuses an existing destination.
 

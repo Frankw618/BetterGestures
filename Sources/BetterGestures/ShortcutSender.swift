@@ -84,7 +84,7 @@ enum ShortcutSender {
         if case .shortcut(let shortcut) = action {
             return { postPlainShortcut(shortcut, context: context, until: deadline) }
         }
-        guard let point = CGEvent(source: nil)?.location, let windows = PendingWindowShortcut.windows(at: point) else {
+        guard let point = ShortcutRoutingPlatform.point, let windows = PendingWindowShortcut.windows(at: point) else {
             return { check.outcome(false, otherwise: .targetUnavailable) }
         }
         if case .focusedShortcut(let shortcut) = action {
@@ -96,11 +96,11 @@ enum ShortcutSender {
                 case .failure(.unavailable): return check.outcome(false, otherwise: .targetUnavailable)
                 case .failure(.changed): return check.outcome(false, otherwise: .targetChanged)
                 case .success(let target):
-                    guard target.pid > 0 else { return .targetUnavailable }
+                    guard ShortcutRoutingPlatform.permits(target) else { return .targetUnavailable }
                     if let reason = windowOwnerDenial(target, excluded: context.excludedBundleIDs) { return reason }
                     let window = PointerWindow(target: target, until: deadline)
                     return postFocusedShortcut(shortcut, context: context, until: deadline, focus: window.focus(while:permitsActivation:),
-                                               post: { $0.postToPid(target.pid) })
+                                               post: { ShortcutRoutingPlatform.post($0, recipient: target.pid) })
                 }
             }
         }
@@ -137,7 +137,7 @@ enum ShortcutSender {
                                   foreground: @escaping @Sendable () -> (pid_t?, String?) = ActionContext.foreground,
                                   keyboard: (CGKeyCode) -> ModifierState = ModifierState.current,
                                   validationQueue: DispatchQueue = recipientChecks,
-                                  postEvent: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) -> GestureOutcome {
+                                  postEvent: (CGEvent) -> Void = ShortcutRoutingPlatform.postGlobal) -> GestureOutcome {
         let check = DispatchCheck(context, deadline)
         let sent = postShortcut(shortcut, heldFlags: heldFlags,
                                 beforeModifiers: { check.allowed(trusted: trusted, foreground: foreground) },
@@ -228,7 +228,7 @@ enum ShortcutSender {
                                  pause: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:),
                                  keyboard: (CGKeyCode) -> ModifierState = ModifierState.current,
                                  now: () -> CGEventTimestamp = { DispatchTime.now().uptimeNanoseconds },
-                                 post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) -> Bool {
+                                 post: (CGEvent) -> Void = ShortcutRoutingPlatform.postGlobal) -> Bool {
         func emit(_ event: CGEvent) {
             event.timestamp = now()
             post(event)

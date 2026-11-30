@@ -123,6 +123,8 @@ enum Probe {
     static var point: CGPoint? { state.withLock { $0.target?.point } }
     static func recordHit() { state.withLock { $0.hitCount += 1 } }
     static func recordFocus() { state.withLock { $0.focusCount += 1 } }
+    // The controlled receiver checks AXWindows reads; Finder checks hit and focus reads.
+    static func recordWindowListRead() {}
     static func permits(_ w: PendingWindowShortcut.Window) -> Bool {
         guard let t = state.withLock({ $0.target }), w.id == t.panel, w.pid == t.pid else {
             return false

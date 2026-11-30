@@ -5,7 +5,6 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'securerandom'
-require_relative '../Acceptance/routing_source'
 
 abort 'usage: ruby Support/QuickLookAcceptance/build.rb NEW_OUTPUT_DIRECTORY' unless ARGV.length == 1
 repo = File.realpath(File.join(__dir__, '../..'))
@@ -20,7 +19,7 @@ def git(repo, *args)
   text
 end
 
-def trial_source(path, source)
+def build31_source(path, source)
   case File.basename(path)
   when 'PointerWindow.swift'
     signature = '@MainActor static func interactiveWindow(at point: CGPoint) -> CGWindowID? {'
@@ -42,13 +41,18 @@ fixture = File.join(output, 'fixture')
 Dir.mkdir(fixture)
 fixture_hashes = {}
 tools = %w[FinderTrial.swift build.rb run.rb README.md].map { |n| "Support/QuickLookAcceptance/#{n}" }
-(tools + ['Support/Acceptance/routing_source.rb']).each do |relative|
+legacy_adapter = 'Support/Acceptance/routing_source.rb'
+fixture_binding = 'Support/Acceptance/FixtureRoutingPlatform.swift'
+system_binding = 'Sources/BetterGestures/ShortcutRoutingPlatform.swift'
+(tools + [legacy_adapter, fixture_binding]).each do |relative|
   bytes = File.binread(File.join(repo, relative))
   dest = File.join(fixture, relative)
   FileUtils.mkdir_p(File.dirname(dest))
   File.binwrite(dest, bytes)
   fixture_hashes[relative] = Digest::SHA256.hexdigest(bytes)
 end
+require File.join(fixture, legacy_adapter)
+RoutingSource.check_endpoints!(fixture_binding, File.binread(File.join(fixture, fixture_binding)))
 
 sample_folder = "BetterGestures Quick Look #{SecureRandom.hex(6)}"
 samples = File.join(output, sample_folder)
@@ -77,31 +81,45 @@ builds = %w[baseline candidate].map do |variant|
   Dir.mkdir(folder)
   inputs = {}
   mirrors = {}
-  (core + source_files + ['Support/FocusAcceptance/FixtureTypes.swift']).each do |relative|
+  routing_files = source_files.dup
+  routing_files << 'Support/FocusAcceptance/FixtureTypes.swift' if variant == 'baseline'
+  (core + routing_files).each do |relative|
     original = read_source.call(relative)
     inputs[relative] = Digest::SHA256.hexdigest(original)
-    compiled = trial_source(relative, original)
+    compiled = if variant == 'baseline'
+      build31_source(relative, original)
+    else
+      RoutingSource.check_endpoints!(relative, original)
+      original
+    end
     path = File.join(folder, relative)
     FileUtils.mkdir_p(File.dirname(path))
     File.binwrite(path, compiled)
     mirrors[relative] = Digest::SHA256.hexdigest(compiled)
+  end
+  compiler_inputs = routing_files.map { |path| File.join(folder, path) }
+  if variant == 'candidate'
+    platform = read_source.call(system_binding)
+    File.binwrite(File.join(folder, system_binding), platform)
+    inputs[system_binding] = Digest::SHA256.hexdigest(platform)
+    compiler_inputs << File.join(fixture, fixture_binding)
   end
   source_hash = Digest::SHA256.hexdigest(JSON.generate(inputs.sort.to_h))
   data = { 'variant' => variant, 'source' => variant == 'baseline' ? 'git' : 'working-tree',
            'revision' => variant == 'baseline' ? baseline : repository_head, 'sourceInputSHA256' => source_hash,
            'repository' => repo, 'evidenceDirectory' => output, 'originalInputs' => inputs,
            'compiledSources' => mirrors, 'fixture' => fixture_hashes, 'sampleFolder' => sample_folder, 'samples' => sample_hashes }
-  [folder, variant, core, data]
+  [folder, variant, core, compiler_inputs, data]
 end
 
-builds.each do |folder, variant, core, manifest|
+builds.each do |folder, variant, core, compiler_inputs, manifest|
   flags = ['-O', '-whole-module-optimization', '-swift-version', '6', '-module-cache-path', File.join(output, 'module-cache')]
   compile(*flags, '-emit-library', '-static', '-emit-module', '-module-name', 'GestureCore',
           '-emit-module-path', File.join(folder, 'GestureCore.swiftmodule'), *core.map { |n| File.join(folder, n) },
           '-o', File.join(folder, 'libGestureCore.a'))
   executable = File.join(folder, 'FinderTrial')
-  compile(*flags, '-I', folder, '-L', folder, '-lGestureCore', *source_files.map { |n| File.join(folder, n) },
-          File.join(folder, 'Support/FocusAcceptance/FixtureTypes.swift'), File.join(fixture, 'Support/QuickLookAcceptance/FinderTrial.swift'), '-o', executable)
+  compile(*flags, '-I', folder, '-L', folder, '-lGestureCore', *compiler_inputs,
+          File.join(fixture, 'Support/QuickLookAcceptance/FinderTrial.swift'), '-o', executable)
   manifest['executableSHA256'] = Digest::SHA256.file(executable).hexdigest
   File.write(File.join(output, "#{variant}-inputs.json"), JSON.pretty_generate(manifest) + "\n")
 end

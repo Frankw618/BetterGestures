@@ -37,7 +37,7 @@ begin
     fields = {
       'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
       'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '33',
+      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '34',
       'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
     }
     entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
@@ -54,11 +54,14 @@ begin
     File.binwrite(File.join(fixture, File.basename(file)), bytes)
     manifest['fixture'][File.basename(file)] = Digest::SHA256.hexdigest(bytes)
   end
-  routing_bytes = File.binread(File.join(support, '../Acceptance/routing_source.rb'))
-  routing_copy = File.join(fixture, 'routing_source.rb')
-  File.binwrite(routing_copy, routing_bytes)
-  manifest['fixture']['routing_source.rb'] = Digest::SHA256.hexdigest(routing_bytes)
-  require routing_copy
+  %w[routing_source.rb FixtureRoutingPlatform.swift].each do |name|
+    bytes = File.binread(File.join(support, '../Acceptance', name))
+    File.binwrite(File.join(fixture, name), bytes)
+    manifest['fixture'][name] = Digest::SHA256.hexdigest(bytes)
+  end
+  require File.join(fixture, 'routing_source.rb')
+  fixture_platform = File.join(fixture, 'FixtureRoutingPlatform.swift')
+  RoutingSource.check_endpoints!(fixture_platform, File.binread(fixture_platform))
   builds = %w[baseline candidate].map do |variant|
     destination = File.join(output, variant)
     FileUtils.mkdir_p(destination)
@@ -93,17 +96,29 @@ begin
       relative = "Sources/BetterGestures/#{name}.swift"
       contents = read_source.call(relative)
       inputs[relative] = Digest::SHA256.hexdigest(contents)
-      if name == 'ShortcutSender'
-        contents = RoutingSource.restrict_sender(contents)
-      elsif name == 'PointerWindow'
-        read = 'attribute(app, kAXWindowsAttribute)'
-        raise 'Uncounted AXWindows access' unless contents.scan('kAXWindowsAttribute').length == 1
-        contents = RoutingSource.replace_once(contents, read, 'Probe.readWindowList({ ' + read + ' })')
+      if variant == 'baseline'
+        contents = RoutingSource.restrict_sender(contents) if name == 'ShortcutSender'
+        contents = RoutingSource.count_baseline_window_list(contents) if name == 'PointerWindow'
       end
       RoutingSource.check_endpoints!(relative, contents)
       target = File.join(destination, name + '.swift')
       File.write(target, contents)
       target
+    end
+    if variant == 'baseline'
+      relative = 'Support/FocusAcceptance/FixtureTypes.swift'
+      contents = read_source.call(relative)
+      inputs[relative] = Digest::SHA256.hexdigest(contents)
+      RoutingSource.check_endpoints!(relative, contents)
+      shim = File.join(destination, 'FixtureTypes.swift')
+      File.binwrite(shim, contents)
+      sources << shim
+    else
+      relative = 'Sources/BetterGestures/ShortcutRoutingPlatform.swift'
+      contents = read_source.call(relative)
+      inputs[relative] = Digest::SHA256.hexdigest(contents)
+      File.binwrite(File.join(destination, 'ShortcutRoutingPlatform.swift'), contents)
+      sources << fixture_platform
     end
     manifest['variants'][variant] = inputs
     { variant: variant, destination: destination, core: core, sources: sources }
@@ -128,7 +143,7 @@ begin
     app = File.join(output, "#{variant.capitalize}Sender.app")
     bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender")
     run(*compiler, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
-        File.join(fixture, 'FixtureTypes.swift'), File.join(fixture, 'Sender.swift'),
+        File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)
   end

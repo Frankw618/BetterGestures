@@ -6,6 +6,12 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
+### Candidate build 34
+
+Version **1.1.16 (build 34)** uses a single 500 ms deadline for the mouse-up acknowledgment that ends a rapid three-finger re-drag. An acknowledgment at the deadline can still permit another re-drag. A later one settles the button once and ends the sequence, whichever callback runs first.
+
+The controlled receiver and Finder Quick Look trials compile the candidate's gesture and window routing sources unchanged. The trial supplies its own system binding for the pointer coordinate, permitted target and event delivery. The original build 31 sources and adapter remain available for the comparison. See the [controlled receiver](Support/FocusAcceptance/README.md) and [Finder trial](Support/QuickLookAcceptance/README.md) for the acceptance commands.
+
 ### Installed build 33
 
 On November 29, 2026, the verified build 33 was installed and launched from `~/Applications/BetterGestures.app`. The installed bundle matched the signed candidate, and the rollback slot matched the build 31 bundle that had been running before the update. The personal configuration checksum was unchanged. The local installation record is `build.noindex/validation/build-33/installation.json`.
@@ -156,7 +162,7 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 | Command | Effect |
 |---|---|
 | `make test` | Run the regression tests |
-| `make test-tools` | Check the controlled receiver builder and runner with inert compiler, signer and app-launch stubs; opens no windows |
+| `make test-tools` | Check both acceptance builders and the controlled runner with inert compiler, signer and app-launch substitutes |
 | `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
 | `make verify` | Test and sign a local candidate, then verify that its inputs stayed identical throughout the run |
 | `make app` | Build and sign the local app bundle |

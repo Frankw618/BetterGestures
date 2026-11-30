@@ -52,6 +52,7 @@ test:
 test-tools:
 	zsh Tests/FocusAcceptance/runner-tests.zsh
 	ruby Tests/FocusAcceptance/build-tests.rb
+	ruby Tests/QuickLookAcceptance/build-tests.rb
 
 test-packaging: test-tools
 	zsh Tests/Packaging/package-update-tests.zsh

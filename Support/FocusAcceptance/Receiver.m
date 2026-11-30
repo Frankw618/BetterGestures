@@ -152,7 +152,7 @@ static void setup(NSDictionary *value) {
     clearWindows();
     NSString *scenario = value[@"scenario"];
     NSWindow *target = normalWindow;
-    NSView *pointView = normalWindow.contentView;
+    NSView *pointView;
     normalWindow.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 150)];
     if (panelScenario(scenario)) {
         target = panel;

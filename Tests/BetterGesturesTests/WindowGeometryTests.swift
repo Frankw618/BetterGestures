@@ -33,8 +33,9 @@ struct WindowGeometryTests {
     }
 
     private func uniqueAXIndex(for target: Window, in windows: [WindowGeometry], axFrames: [CGRect?]) -> Int? {
-        WindowGeometry.uniqueAXWindow(for: target, in: windows, canContinue: { true },
-                                      axWindows: { Array(axFrames.indices) }, frameOf: { axFrames[$0] })
+        WindowGeometry.surface(for: target, requiringUniqueGeometry: true, canContinue: { true },
+                               geometry: { windows }, axSurfaces: { .candidates(Array(axFrames.indices)) },
+                               frameOf: { axFrames[$0] }, validate: { .init(element: $0, kind: .window) })?.element
     }
 
     @Test func selectsTheExactAXWindowEvenIfAnotherWindowIsFirst() {
@@ -87,21 +88,54 @@ struct WindowGeometryTests {
     @Test func ambiguousWindowServerFramesSkipTheAXWindowList() {
         let windows = [WindowGeometry(window: target, frame: frame), WindowGeometry(window: sibling, frame: frame)]
         var listReads = 0
-        let match = WindowGeometry.uniqueAXWindow(for: target, in: windows, canContinue: { true },
-                                                  axWindows: { listReads += 1; return [0] }, frameOf: { _ in frame })
+        let match = WindowGeometry.surface(for: target, requiringUniqueGeometry: true, canContinue: { true },
+            geometry: { windows }, axSurfaces: { listReads += 1; return .candidates([0]) },
+            frameOf: { _ in frame }, validate: { .init(element: $0, kind: .window) })
         #expect(match == nil)
         #expect(listReads == 0)
+    }
+
+    @Test func unnumberedLookupRechecksGeometryAfterEnumeratingAXWindows() {
+        let stable = [WindowGeometry(window: target, frame: frame)]
+        let moved = [WindowGeometry(window: target, frame: otherFrame)]
+        let ambiguous = stable + [WindowGeometry(window: sibling, frame: frame)]
+        for later in [stable, moved, ambiguous, []] {
+            var calls: [String] = []
+            let finalAXFrame = later.first?.frame ?? frame
+            let match = WindowGeometry.surface(for: target, requiringUniqueGeometry: true, canContinue: { true },
+                geometry: {
+                    let first = calls.isEmpty
+                    calls.append("CG")
+                    return first ? stable : later
+                },
+                axSurfaces: { calls.append("AXWindows"); return .candidates([1]) },
+                frameOf: { _ in calls.append("AXFrame"); return finalAXFrame },
+                validate: { calls.append("identity"); return .init(element: $0, kind: .window) })
+            let unique = later.count == 1
+            #expect((match != nil) == unique)
+            #expect(calls == (unique ? ["CG", "AXWindows", "CG", "AXFrame", "identity"] : ["CG", "AXWindows", "CG"]))
+        }
+    }
+
+    @Test func numberedActivationLookupSkipsGeometryEvenIfThereAreSameFrameSiblings() {
+        let match = WindowGeometry.surface(for: target, requiringUniqueGeometry: false, canContinue: { true },
+            geometry: { Issue.record("A numbered target does not need geometry"); return [] },
+            axSurfaces: { .numbered(WindowSurface(element: 1, kind: .sheet)) },
+            frameOf: { _ in Issue.record("Unexpected frame read"); return nil },
+            validate: { _ in Issue.record("Unexpected geometry match"); return nil })
+        #expect(match?.element == 1)
+        #expect(match?.kind == .sheet)
     }
 
     @Test func stopsReadingCandidatesAsSoonAsAMatchBecomesImpossible() {
         let windows = [WindowGeometry(window: target, frame: frame)]
         for frames: [CGRect?] in [[nil, frame, otherFrame], [frame, frame, otherFrame]] {
             var read: [Int] = []
-            let match = WindowGeometry.uniqueAXWindow(for: target, in: windows, canContinue: { true },
-                                                      axWindows: { Array(frames.indices) }, frameOf: {
+            let match = WindowGeometry.surface(for: target, requiringUniqueGeometry: true, canContinue: { true },
+                                               geometry: { windows }, axSurfaces: { .candidates(Array(frames.indices)) }, frameOf: {
                 read.append($0)
                 return frames[$0]
-            })
+            }, validate: { .init(element: $0, kind: .window) })
             #expect(match == nil)
             let expectedReads = frames[0] == nil ? [0] : [0, 1]
             #expect(read == expectedReads)
@@ -114,11 +148,11 @@ struct WindowGeometryTests {
         // the completed read cannot authorize an expired shortcut.
         for frames in [[frame, otherFrame], [frame]] {
             var read: [Int] = []
-            let match = WindowGeometry.uniqueAXWindow(for: target, in: windows, canContinue: { read.isEmpty },
-                                                      axWindows: { Array(frames.indices) }, frameOf: {
+            let match = WindowGeometry.surface(for: target, requiringUniqueGeometry: true, canContinue: { read.isEmpty },
+                                               geometry: { windows }, axSurfaces: { .candidates(Array(frames.indices)) }, frameOf: {
                 read.append($0)
                 return frames[$0]
-            })
+            }, validate: { .init(element: $0, kind: .window) })
             #expect(match == nil)
             #expect(read == [0])
         }

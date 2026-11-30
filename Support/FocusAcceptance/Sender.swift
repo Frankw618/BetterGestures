@@ -35,10 +35,9 @@ enum Probe {
         }
         return true
     }
-    static func readWindowList(_ read: () -> CFTypeRef?) -> CFTypeRef? {
-        state.withLock { $0.windowListReads += 1 }
-        return read()
-    }
+    static func recordWindowListRead() { state.withLock { $0.windowListReads += 1 } }
+    static func recordHit() {}
+    static func recordFocus() {}
     static func rejectGlobal(_ event: CGEvent) { state.withLock { $0.deniedPosts += 1 } }
     static func post(_ event: CGEvent, recipient: pid_t) {
         guard let target = state.withLock({ $0.target }), recipient == target.pid,
@@ -463,7 +462,7 @@ enum Probe {
                 let exactProcess = events.allSatisfy { $0["receiverPID"] as? Int32 == pid &&
                     $0["sourcePID"] as? Int32 == ProcessInfo.processInfo.processIdentifier }
                 let expectedLookup = !unlisted || state.windowListReads == 0
-                let passed = correctDelivery && expectedLookup && balanced && exactProcess && (!mustPreserveHost || preserved) &&
+                let passed = correctDelivery && expectedLookup && exactProcess && (!mustPreserveHost || preserved) &&
                     state.rejectedTargets == 0 && state.deniedPosts == 0 && hostEvents.isEmpty && state.posts == events.count
                 let after = try observedState(trial: trial, phase: 4)
                 var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,

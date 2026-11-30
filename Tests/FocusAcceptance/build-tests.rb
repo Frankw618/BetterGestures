@@ -14,7 +14,8 @@ loader = <<~'RUBY'
   require 'digest'
   require 'open3'
   repo = ENV.fetch('BG_TEST_REPO')
-  originals = Dir[File.join(repo, 'Sources/**/*.swift')].to_h { |p| [p.delete_prefix(repo + '/'), File.binread(p)] }
+  real_repo = ENV.fetch('BG_TEST_REAL_REPO')
+  original_capture = Open3.method(:capture2)
   $test_calls = []
   $test_mutated = false
   if ENV['BG_TEST_RACE'] == '1'
@@ -44,10 +45,11 @@ loader = <<~'RUBY'
       $test_calls << { 'arguments' => arguments, 'inputs' => inputs }
       if ENV['BG_TEST_MUTATE'] == '1' && !$test_mutated && arguments[1] == 'clang'
         $test_mutated = true
-        %w[Receiver.m Sender.swift FixtureTypes.swift run.zsh report.rb].each do |name|
+        %w[Receiver.m Sender.swift run.zsh report.rb].each do |name|
           File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Support/FocusAcceptance', name), "// changed during compile: #{name}\n")
         end
         File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Sources/GestureCore/Example.swift'), "// changed core\n")
+        File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Support/Acceptance/FixtureRoutingPlatform.swift'), "// changed bindings\n")
       end
       File.write(ENV.fetch('BG_TEST_TRACE'), JSON.generate($test_calls))
       return false if ENV['BG_TEST_FAIL'] == '1' && arguments[1] == 'clang'
@@ -55,18 +57,11 @@ loader = <<~'RUBY'
       true
     end
   end
-  status = Object.new
-  def status.success? = true
   Open3.define_singleton_method(:capture2) do |*arguments|
-    raise "Unexpected capture: #{arguments.inspect}" unless arguments.first == 'git'
-    case arguments[3]
-    when 'show'
-      [originals.fetch(arguments[4].split(':', 2).last), status]
-    when 'ls-tree'
-      [originals.keys.grep(%r{\ASources/GestureCore/.*\.swift\z}).sort.join("\n") + "\n", status]
-    else
-      raise "Unexpected git command: #{arguments.inspect}"
+    unless arguments.take(2) == ['git', '-C'] && File.identical?(arguments[2], repo) && %w[show ls-tree].include?(arguments[3])
+      raise "Unexpected capture: #{arguments.inspect}"
     end
+    original_capture.call('git', '-C', real_repo, *arguments.drop(3))
   end
   ARGV.replace([ENV.fetch('BG_TEST_OUTPUT')])
   $PROGRAM_NAME = File.join(repo, 'Support/FocusAcceptance/build.rb')
@@ -83,26 +78,21 @@ def fixture(root, builder)
   FileUtils.mkdir_p([support, File.join(repo, 'Sources/GestureCore'), File.join(repo, 'Sources/BetterGestures')])
   FileUtils.cp(builder, File.join(support, 'build.rb'))
   FileUtils.mkdir_p(File.join(repo, 'Support/Acceptance'))
-  FileUtils.cp(File.expand_path('../Acceptance/routing_source.rb', File.dirname(builder)), File.join(repo, 'Support/Acceptance'))
-  %w[Receiver.m Sender.swift FixtureTypes.swift run.zsh report.rb README.md].each do |name|
+  %w[routing_source.rb FixtureRoutingPlatform.swift].each do |name|
+    FileUtils.cp(File.expand_path("../Acceptance/#{name}", File.dirname(builder)), File.join(repo, 'Support/Acceptance'))
+  end
+  %w[Receiver.m Sender.swift run.zsh report.rb README.md].each do |name|
     File.write(File.join(support, name), "// original #{name}\n")
   end
   File.write(File.join(repo, 'Sources/GestureCore/Example.swift'), "// original core\n")
-  %w[GestureOutcome WindowFocus].each do |name|
+  %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform].each do |name|
     File.write(File.join(repo, 'Sources/BetterGestures', name + '.swift'), "// original #{name}\n")
   end
-  File.write(File.join(repo, 'Sources/BetterGestures/PointerWindow.swift'), "attribute(app, kAXWindowsAttribute)\n")
-  File.write(File.join(repo, 'Sources/BetterGestures/ShortcutSender.swift'), <<~'SWIFT')
-    let point = CGEvent(source: nil)?.location
-    case .success(let target):
-    $0.postToPid(target.pid)
-    $0.post(tap: .cghidEventTap)
-  SWIFT
   repo
 end
 
 def invoke(loader, repo, output, trace, extra = {})
-  env = { 'SIGN_IDENTITY' => 'inert-test-identity', 'BG_TEST_REPO' => repo,
+  env = { 'SIGN_IDENTITY' => 'inert-test-identity', 'BG_TEST_REPO' => repo, 'BG_TEST_REAL_REPO' => File.expand_path('../..', __dir__),
           'BG_TEST_OUTPUT' => output, 'BG_TEST_TRACE' => trace }.merge(extra)
   Open3.capture3(env, RbConfig.ruby, '-e', loader)
 end
@@ -117,8 +107,7 @@ failures = 0
       out, err, status = invoke(loader, repo, output, trace, 'BG_TEST_MUTATE' => '1')
       assert(status.success?, "Builder failed: #{out}\n#{err}")
       calls = JSON.parse(File.read(trace))
-      fixture_inputs = calls.flat_map { |call| call.fetch('inputs').to_a }.select { |path, _| %w[Receiver.m Sender.swift FixtureTypes.swift].include?(File.basename(path)) }
-      assert(fixture_inputs.all? { |_, bytes| bytes.start_with?('// original ') }, 'A compiler consumed a live fixture edit')
+      fixture_inputs = calls.flat_map { |call| call.fetch('inputs').to_a }.select { |path, _| %w[Receiver.m Sender.swift FixtureRoutingPlatform.swift].include?(File.basename(path)) }
       assert(File.binread(File.join(output, 'candidate/GestureCore/Example.swift')) == "// original core\n", 'Candidate sources were captured after compilation started')
       manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
       assert(manifest['baseline'] == '81af6f9677eec061e9a7d8a78a90bdef77f52f2c', 'Fixture no longer pins the build 31 baseline')
@@ -127,12 +116,28 @@ failures = 0
       %w[baseline candidate].each do |variant|
         assert(manifest.fetch('variants').fetch(variant).key?('Sources/BetterGestures/WindowFocus.swift'), "Missing #{variant} focus implementation")
         assert(File.file?(File.join(output, variant, 'WindowFocus.swift')), "Missing compiled #{variant} focus source")
-        sender = File.read(File.join(output, variant, 'ShortcutSender.swift'))
-        assert(sender.include?('guard Probe.permits(target)') && sender.include?('Probe.post(') && sender.include?('Probe.rejectGlobal('),
-               "Missing target restriction or event sink in #{variant}")
-        assert(File.read(File.join(output, variant, 'PointerWindow.swift')).include?('Probe.readWindowList({ attribute(app, kAXWindowsAttribute) })'),
-               "Missing window-list observation in #{variant}")
       end
+      baseline_sender = File.read(File.join(output, 'baseline/ShortcutSender.swift'))
+      assert(baseline_sender.include?('guard Probe.permits(target)') && baseline_sender.include?('Probe.post(') &&
+             baseline_sender.include?('Probe.rejectGlobal('), 'Missing historical event restrictions')
+      assert(File.read(File.join(output, 'baseline/PointerWindow.swift')).include?('Probe.recordWindowListRead()'),
+             'Missing historical window-list observation')
+      candidate_build = calls.find { |call| call.fetch('arguments').include?(File.join(output, 'CandidateSender.app/Contents/MacOS/sender')) }
+      compiler_inputs = candidate_build.fetch('inputs')
+      assert(compiler_inputs.key?(File.join(output, 'fixture/FixtureRoutingPlatform.swift')), 'Candidate does not use restricted bindings')
+      assert(compiler_inputs.keys.none? { |p| %w[ShortcutRoutingPlatform.swift FixtureTypes.swift].include?(File.basename(p)) },
+             'Candidate compiled the live bindings or the historical shim')
+      %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform].each do |name|
+        snapshot = File.join(output, 'candidate', name + '.swift')
+        bytes = File.binread(File.join(repo, 'Sources/BetterGestures', name + '.swift'))
+        assert(File.binread(snapshot) == bytes, "Candidate source differs from production: #{name}")
+        assert(manifest['variants']['candidate']["Sources/BetterGestures/#{name}.swift"] == Digest::SHA256.hexdigest(bytes),
+               "Candidate source digest differs: #{name}")
+      end
+      baseline_shim = File.join(output, 'baseline/FixtureTypes.swift')
+      assert(calls.any? { |call| call.fetch('inputs').key?(baseline_shim) } &&
+             Digest::SHA256.file(baseline_shim).hexdigest == manifest['variants']['baseline']['Support/FocusAcceptance/FixtureTypes.swift'],
+             'Historical shim not compiled from the baseline')
       manifest.fetch('fixture').each do |name, digest|
         snapshot = File.join(output, 'fixture', name)
         assert(File.file?(snapshot) && Digest::SHA256.file(snapshot).hexdigest == digest, "Missing or mismatched fixture snapshot: #{name}")
@@ -140,9 +145,20 @@ failures = 0
       fixture_inputs.each do |path, bytes|
         assert(path.start_with?(File.join(output, 'fixture') + '/'), "Compiler used a live input: #{path}")
         assert(Digest::SHA256.hexdigest(bytes) == manifest.fetch('fixture').fetch(File.basename(path)), 'Compiled bytes differ from manifest')
+        assert(!bytes.include?('// changed'), 'A compiler consumed a live fixture edit')
       end
       assert(File.binread(File.join(output, 'fixture/run.zsh')) == "// original run.zsh\n", 'Matching replay runner was not retained')
       assert(File.binread(File.join(output, 'fixture/report.rb')) == "// original report.rb\n", 'Matching report validator was not retained')
+    end
+  end,
+  'an unbound posting endpoint is rejected before compilation' => lambda do
+    Dir.mktmpdir('focus-build-sinks-') do |root|
+      repo = fixture(root, builder)
+      File.open(File.join(repo, 'Sources/BetterGestures/WindowFocus.swift'), 'a') { |file| file.puts('event.postToPid(123)') }
+      trace = File.join(root, 'trace.json')
+      _, err, status = invoke(loader, repo, File.join(root, 'output'), trace)
+      assert(!status.success? && err.include?('Unrestricted event-post endpoint') && !File.exist?(trace),
+             'Builder accepted an unrestricted candidate sink')
     end
   end,
   'concurrent builders cannot share an output directory' => lambda do
