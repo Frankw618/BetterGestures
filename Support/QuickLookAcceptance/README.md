@@ -12,7 +12,7 @@ This trial compares the build 31 routing code at commit `81af6f9677eec061e9a7d8a
 From the repository root, run the following command with a fresh evidence directory.
 
 ```sh
-ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-35/quick-look
+ruby Support/QuickLookAcceptance/build.rb build.noindex/validation/build-36/quick-look
 ```
 
 The builder snapshots the production sources, fixture, shared sender restrictions, original digests, compiler input digests and executable SHA-256 for each version. The candidate manifest identifies the checkout commit and the digest of the actual working-tree inputs. Each copy of the two samples comes from the system Bash and Vim documentation. The manifest records their source paths and SHA-256 digests. Compilation requires Xcode with Swift 6, Ruby and Git. The builder exclusively creates its output directory and preserves a partial build on failure.

@@ -6,7 +6,13 @@ Build from the `personal/multitouch-mappings` branch. Settings includes 75 short
 
 ## Current personal build
 
-### Candidate build 35
+### Candidate build 36
+
+Build 36 retries an unsuccessful unnumbered window match once after activation, when focus identifies the original candidate. Queued actions stop waiting when their gesture becomes invalid. Window identity, visibility and balanced input checks still apply.
+
+Live pauses display updates when its window is fully covered or minimized and reads the latest frame when it becomes visible again. The General pane refreshes login-item status while it is displayed. Source and receipt verification, whole-app resource comparisons and the hardware trial for this candidate are recorded under `build.noindex/validation/build-36/`.
+
+### Previous candidate build 35
 
 Focused shortcuts still capture the complete on-screen stack at gesture time. After AppKit identifies the window under the pointer, the second query reads that window and the windows in front of it. The original coordinates, owner and covering-window order must still match. An offscreen or missing target cancels delivery. If the relative query is unavailable, the app checks the complete on-screen stack.
 
