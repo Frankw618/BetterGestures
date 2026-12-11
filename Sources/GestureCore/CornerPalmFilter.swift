@@ -132,7 +132,12 @@ public struct CornerPalmFilter: Sendable {
                     // independent articulation among the other fingers, or a palm that landed later
                     // than an established three-finger group and then stayed still.
                     let retained = pressed.count { $0.id != edge.id && wasPressed($0) }
-                    let addedFingertip = retained >= 2 && retained == previous.count - 1 && pressed.count > previous.count
+                    // A fourth contact landing beside three possible resting fingers is also
+                    // a three-anchor TipTap. Its own arrival cannot establish the old edge's
+                    // identity. Let the recognizer see all four unless it was confirmed earlier.
+                    let ambiguousFourth = previous.count == 3 && pressed.count == 4
+                    let addedFingertip = !ambiguousFourth && retained >= 2
+                        && retained == previous.count - 1 && pressed.count > previous.count
                     let groupRemains = !establishedFingers.isEmpty &&
                         establishedFingers.isSubset(of: frame.pressedIDs)
                     if now - candidate.restingSince >= 0.1, (addedFingertip || groupRemains),
@@ -148,11 +153,18 @@ public struct CornerPalmFilter: Sendable {
             }
 
             session = .ordinary
-            if pressed.count == 1, let edge = pressed.first, CornerPalmFilter.isEdge(edge),
-               !previous.contains(where: { $0.id == edge.id || CornerPalmFilter.isSameEdgePosition($0, edge) }) {
-                session = .solitary(Candidate(edge, at: now), previouslyOverlapping: false)
-                // Only a new solitary edge with no surviving or colocated predecessor splits sessions.
-                return (frame, previous.isEmpty ? .none : .previousContactsLifted)
+            if pressed.count == 1, let edge = pressed.first, CornerPalmFilter.isEdge(edge) {
+                if wasPressed(edge) {
+                    // Both anchors may lift through a two-contact frame where side/bottom
+                    // isolation cannot be proven. Start a fresh solitary rest interval for the
+                    // surviving ID. A later inward group must still corroborate it.
+                    session = .solitary(Candidate(edge, at: now), previouslyOverlapping: true)
+                    return (frame, .none)
+                }
+                if !previous.contains(where: { CornerPalmFilter.isSameEdgePosition($0, edge) }) {
+                    session = .solitary(Candidate(edge, at: now), previouslyOverlapping: false)
+                    return (frame, previous.isEmpty ? .none : .previousContactsLifted)
+                }
             }
             if pressed.count >= 2, let edge = CornerPalmFilter.isolatedEdgeContact(in: pressed) {
                 let joinsEstablishedGroup = !wasPressed(edge) && previous.count >= 3 && now - groupSince >= 0.1 &&
@@ -215,7 +227,7 @@ public struct CornerPalmFilter: Sendable {
         return edge.y <= 0.06 && dy >= 0.30 || (edge.x <= 0.06 || edge.x >= 0.94) && dx >= 0.30
     }
 
-    static func isolatedEdgeContact(in points: [TouchPoint]) -> TouchPoint? {
+    public static func isolatedEdgeContact(in points: [TouchPoint]) -> TouchPoint? {
         var isolated: TouchPoint?
         for point in points where isEdge(point) {
             let diagonalCorner = isBottomCorner(x: point.x, y: point.y) && points.allSatisfy {

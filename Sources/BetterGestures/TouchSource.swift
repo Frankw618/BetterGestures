@@ -2,35 +2,36 @@ import Foundation
 import GestureCore
 import MultitouchBridge
 
+struct TrackpadDevice: Sendable, Identifiable, Equatable {
+    var id: UInt64
+    var familyID: Int
+    var builtIn: Bool
+    var hasUniqueHardwareID = true
+    /// mm
+    var width: Double
+    var height: Double
+
+    var name: String { builtIn ? String(localized: "Dahili trackpad") : "Magic Trackpad" }
+
+    /// Sensor geometry is optional. Keep the Live preview visible when a driver omits it.
+    var previewAspectRatio: Double { width > 0 && height > 0 ? width / height : 1.5 }
+}
+
 /// passes every frame from every connected trackpad to `handler`.
 /// Recognition runs in frame order. Its optional follow-up runs after the next frame can enter.
 final class TouchSource: @unchecked Sendable {
     typealias FrameWork = @Sendable () -> Void
-    struct Device: Sendable, Identifiable, Equatable {
-        var id: UInt64
-        var familyID: Int
-        var builtIn: Bool
-        var hasUniqueHardwareID = true
-        /// mm
-        var width: Double
-        var height: Double
-
-        var name: String { builtIn ? String(localized: "Dahili trackpad") : "Magic Trackpad" }
-
-        /// Sensor geometry is optional. Keep the Live preview visible when a driver omits it.
-        var previewAspectRatio: Double { width > 0 && height > 0 ? width / height : 1.5 }
-    }
 
     private let prepare: @Sendable (TouchFrame) -> FrameWork?
     private let beginDrain: () -> Void
     private let reset: () -> Void
-    private let startDevices: (TouchSource) -> [Device]
+    private let startDevices: (TouchSource) -> [TrackpadDevice]
     private let stopDevices: () -> Void
     private(set) var isListening = false
 
     init(prepare: @escaping @Sendable (TouchFrame) -> FrameWork?, beginDrain: @escaping () -> Void,
          reset: @escaping () -> Void,
-         startDevices: @escaping (TouchSource) -> [Device] = TouchSource.startHardware,
+         startDevices: @escaping (TouchSource) -> [TrackpadDevice] = TouchSource.startHardware,
          stopDevices: @escaping () -> Void = MTBStop) {
         self.prepare = prepare
         self.beginDrain = beginDrain
@@ -55,7 +56,7 @@ final class TouchSource: @unchecked Sendable {
 
     /// call from the main thread. if already listening, rescans the device list.
     @discardableResult
-    func start() -> [Device] {
+    func start() -> [TrackpadDevice] {
         if isListening { stop() }
         let devices = startDevices(self)
         // An empty scan still needs hotplug notifications to retry.
@@ -71,7 +72,7 @@ final class TouchSource: @unchecked Sendable {
         isListening = false
     }
 
-    private static func startHardware(_ source: TouchSource) -> [Device] {
+    private static func startHardware(_ source: TouchSource) -> [TrackpadDevice] {
         let context = Unmanaged.passUnretained(source).toOpaque()
         MTBStart({ context, deviceID, builtIn, touches, count, timestamp, frame in
             let source = Unmanaged<TouchSource>.fromOpaque(context!).takeUnretainedValue()
@@ -93,16 +94,16 @@ final class TouchSource: @unchecked Sendable {
 
     var hasFailedDevices: Bool { MTBFailedDeviceCount() > 0 }
 
-    func retryFailedDevices() -> [Device] {
+    func retryFailedDevices() -> [TrackpadDevice] {
         MTBRetryFailedDevices()
         return Self.hardwareDevices()
     }
 
-    private static func hardwareDevices() -> [Device] {
+    private static func hardwareDevices() -> [TrackpadDevice] {
         var infos = [MTBDeviceInfo](repeating: MTBDeviceInfo(), count: Int(MTB_MAX_DEVICES))
         let count = Int(MTBGetDevices(&infos, Int32(infos.count)))
         return infos.prefix(count).map {
-            Device(id: $0.deviceID, familyID: Int($0.familyID), builtIn: $0.builtIn,
+            TrackpadDevice(id: $0.deviceID, familyID: Int($0.familyID), builtIn: $0.builtIn,
                    hasUniqueHardwareID: $0.hasUniqueHardwareID, width: Double($0.surfaceWidth) / 100, height: Double($0.surfaceHeight) / 100)
         }
     }

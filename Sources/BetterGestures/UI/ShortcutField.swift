@@ -18,7 +18,7 @@ final class ShortcutRecorder {
 
     init(keyWindow: @escaping () -> Int? = { NSApp.keyWindow?.windowNumber },
          installMonitor: @escaping (@escaping EventHandler) -> Any? = {
-             NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged], handler: $0)
+             NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown], handler: $0)
          },
          removeMonitor: @escaping (Any) -> Void = NSEvent.removeMonitor) {
         self.keyWindow = keyWindow
@@ -26,7 +26,8 @@ final class ShortcutRecorder {
         self.removeMonitor = removeMonitor
     }
 
-    func start(for target: Gesture, commit: @escaping (KeyShortcut) -> Void) {
+    func start(for target: Gesture, containsClick: @escaping @MainActor @Sendable (NSPoint) -> Bool = { _ in false },
+               commit: @escaping (KeyShortcut) -> Void) {
         cancel()
         guard let window = keyWindow() else { return }
         generation += 1
@@ -34,12 +35,21 @@ final class ShortcutRecorder {
         gesture = target
         self.commit = commit
         monitor = installMonitor { [weak self] event in
-            let (type, code, flags, eventWindow) = (event.type, event.keyCode, event.modifierFlags, event.windowNumber)
+            let eventWindow = event.windowNumber
+            let type = event.type
+            let click = type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown
+            let point = click ? event.locationInWindow : .zero
+            let code = click ? 0 : event.keyCode
+            let flags = event.modifierFlags
             let consumed = MainActor.assumeIsolated {
                 guard let self, self.generation == recording, self.gesture == target else { return false }
                 guard self.keyWindow() == window, eventWindow == window else {
                     self.cancel()
                     return false
+                }
+                if click {
+                    if !containsClick(point) { self.cancel() }
+                    return false // the click still belongs to its original control
                 }
                 return self.handle(type: type, keyCode: code, flags: flags)
             }
@@ -63,10 +73,6 @@ final class ShortcutRecorder {
             heldModifiers = modifiers
             return false
         }
-        if keyCode == 53, modifiers.isEmpty {
-            cancel()
-            return true
-        }
         if KeyShortcut.hardwareSetsFunctionFlag(keyCode: keyCode) { modifiers.remove(.function) }
         let finish = commit
         cancel()
@@ -85,7 +91,33 @@ final class ShortcutRecorder {
     }
 }
 
-/// shortcut box that starts recording when clicked. records the physical key; ⎋ cancels.
+/// NSWindow keeps a button focused after a click on empty space. Measure the field in the
+/// window's coordinates so that click cancels recording before a later key can be consumed.
+@MainActor private final class RecordingRegion {
+    weak var view: NSView?
+
+    func contains(_ point: NSPoint) -> Bool {
+        guard let view, view.window != nil else { return false }
+        return view.bounds.contains(view.convert(point, from: nil))
+    }
+}
+
+private struct FieldBackground: NSViewRepresentable {
+    let region: RecordingRegion
+
+    final class Marker: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Marker {
+        let view = Marker()
+        region.view = view
+        return view
+    }
+    func updateNSView(_ view: Marker, context: Context) {}
+}
+
+/// A recording consumes the next physical key, including Escape.
 private struct ShortcutField: View {
     let gesture: Gesture
     let action: GestureAction?
@@ -93,6 +125,7 @@ private struct ShortcutField: View {
 
     @Environment(ShortcutRecorder.self) private var recorder
     @FocusState private var fieldFocused: Bool
+    @State private var region = RecordingRegion()
     private var isRecording: Bool { recorder.gesture == gesture }
 
     var body: some View {
@@ -102,7 +135,7 @@ private struct ShortcutField: View {
                     recorder.cancel()
                 } else {
                     fieldFocused = true
-                    recorder.start(for: gesture) { onChange($0) }
+                    recorder.start(for: gesture, containsClick: region.contains) { onChange($0) }
                 }
             } label: {
                 Text(label)
@@ -114,9 +147,14 @@ private struct ShortcutField: View {
             }
             .buttonStyle(.plain)
             .focused($fieldFocused)
+            .accessibilityIdentifier("record-\(gesture.rawValue)")
             .accessibilityLabel(isRecording ? "Kısayol kaydediliyor" : "Kısayol: \(label)")
-            .help(isRecording ? "Kısayola basın · ⎋ iptal" : "Kısayol kaydetmek için tıklayın")
-            if action != nil, !isRecording {
+            .help(isRecording ? "Tuşlara basın…" : "Kısayol kaydetmek için tıklayın")
+            if isRecording {
+                Button("İptal") { recorder.cancel(for: gesture) }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("cancel-recording-\(gesture.rawValue)")
+            } else if action != nil {
                 Button {
                     onChange(nil)
                 } label: {
@@ -126,6 +164,7 @@ private struct ShortcutField: View {
                 .foregroundStyle(.tertiary)
                 .help("Kısayolu kaldır")
                 .accessibilityLabel("Kısayolu kaldır")
+                .accessibilityIdentifier("clear-\(gesture.rawValue)")
             }
         }
         .padding(.horizontal, 10)
@@ -139,6 +178,7 @@ private struct ShortcutField: View {
                 .strokeBorder(isRecording ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: isRecording ? 1.5 : 1)
                 .allowsHitTesting(false)
         )
+        .background(FieldBackground(region: region))
         .onDisappear { recorder.cancel(for: gesture) }
         .onChange(of: fieldFocused) { _, focused in
             if !focused { recorder.cancel(for: gesture) }
@@ -158,7 +198,14 @@ private struct ShortcutField: View {
 struct GestureActionEditor: View {
     let gesture: Gesture
     let action: GestureAction?
+    var isInactive = false
+    var conflict: String? = nil
     let onChange: (GestureAction?) -> Void
+
+    private var notice: String? {
+        if let conflict { return conflict }
+        return isInactive ? String(localized: "Üç parmakla basılı tutma atandığı için duraklatıldı.") : nil
+    }
 
     private var shortcut: KeyShortcut? {
         switch action {
@@ -173,19 +220,25 @@ struct GestureActionEditor: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .trailing, spacing: 2) {
-                if let preset = ShortcutPreset.matching(shortcut) {
-                    Text(preset.name).font(.callout)
-                }
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 8) {
                 if focusesWindow {
-                    Text("İmlecin altındaki pencere").font(.caption)
+                    Image(systemName: "scope")
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("İmlecin altındaki pencere")
+                        .help("İmlecin altındaki pencere")
                 }
+                ShortcutField(gesture: gesture, action: action, onChange: setShortcut)
+                menu
             }
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            ShortcutField(gesture: gesture, action: action, onChange: setShortcut)
-            menu
+            if let notice {
+                Label(notice, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("binding-notice-\(gesture.rawValue)")
+            }
         }
     }
 
@@ -202,28 +255,11 @@ struct GestureActionEditor: View {
                     set: { onChange($0 ? .focusedShortcut(shortcut) : .shortcut(shortcut)) }
                 ))
             }
-            Divider()
-            ForEach(ShortcutPreset.groups) { group in
-                Menu(group.title) {
-                    ForEach(group.presets) { preset in
-                        if let shortcut = preset.shortcut {
-                            Button {
-                                setShortcut(shortcut)
-                            } label: {
-                                Text(verbatim: "\(preset.name)   \(KeyGlyphs.display(shortcut))")
-                            }
-                        }
-                    }
-                }
-            }
-            if action != nil {
-                Divider()
-                Button("Kısayolu kaldır", role: .destructive) { onChange(nil) }
-            }
         } label: {
             Image(systemName: "list.bullet")
         }
         .accessibilityLabel("Hazır işlemler")
+        .accessibilityIdentifier("actions-\(gesture.rawValue)")
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()

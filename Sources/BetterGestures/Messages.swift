@@ -28,6 +28,7 @@ private extension CloseFocusResult {
     var label: String {
         switch self {
         case .restored: String(localized: "İlk pencereye dönüldü")
+        case .targetStillVisible: String(localized: "Hedef pencere açık ve odakta bırakıldı")
         case .alreadyFocused: String(localized: "Hedef zaten odaktaydı")
         case .originUnavailable: String(localized: "İlk pencere belirlenemedi")
         case .prompt: String(localized: "İletişim kutusu odakta bırakıldı")
@@ -115,7 +116,8 @@ extension RejectionReason {
         case .tooLong(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .duration)
             return String(localized: "süre \(a) > \(b)")
-        case .tappersOnBothSides: return String(localized: "dokunan parmaklar sabitlerin iki yanında")
+        case .tapBetweenAnchors: return String(localized: "dokunuş sabit parmakların arasında")
+        case .ambiguousPalm: return String(localized: "avuç içi teması ayırt edilemedi")
         case .moved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
             return String(localized: "kayma \(a) > \(b)")
@@ -130,6 +132,8 @@ extension GestureConfig.Warning {
             String(localized: "Bilinmeyen jest: \(name)")
         case .invalidShortcut(let gesture, let error):
             "\(gesture): \(error.text)"
+        case .threeAnchorTipTapsPaused:
+            String(localized: "Üç parmakla basılı tutma etkinken üç sabit parmaklı TipTap atamaları duraklatılır.")
         }
     }
 }

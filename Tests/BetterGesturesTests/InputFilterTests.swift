@@ -317,7 +317,7 @@ struct InputFilterTests {
         #expect(!filter.shouldDrop(.leftMouseUp, event))
         filter.setCaptureClicks(true)
         let generated = try clickEvent()
-        generated.setIntegerValueField(.eventSourceUserData, value: ShortcutSender.commandClickEventTag)
+        generated.setIntegerValueField(.eventSourceUserData, value: CommandClickSender.eventTag)
         #expect(!filter.shouldDrop(.leftMouseDown, generated))
         #expect(!filter.shouldDrop(.leftMouseUp, generated))
         #expect(filter.shouldDrop(.rightMouseUp, event))

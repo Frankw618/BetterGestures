@@ -1,51 +1,5 @@
 import ApplicationServices
 
-/// Keep absent focus, unsupported APIs and failed reads distinct so each proof has a narrow entry.
-enum WindowReadFailure: Error, Equatable {
-    case unsupported, noValue, timedOut, invalidValue
-    case axError(Int32)
-
-    init(_ error: AXError) {
-        switch error {
-        case .attributeUnsupported, .notImplemented: self = .unsupported
-        case .noValue: self = .noValue
-        default: self = .axError(error.rawValue)
-        }
-    }
-}
-
-enum WindowRead<Value> {
-    case value(Value)
-    case unavailable(WindowReadFailure)
-}
-
-extension WindowRead where Value == CFTypeRef {
-    static func attribute(error: AXError, value: CFTypeRef?) -> Self {
-        guard error == .success else { return .unavailable(.init(error)) }
-        guard let value else { return .unavailable(.invalidValue) }
-        return .value(value)
-    }
-
-    var boolean: WindowRead<Bool> {
-        switch self {
-        case .value(let value):
-            guard CFGetTypeID(value) == CFBooleanGetTypeID() else { return .unavailable(.invalidValue) }
-            let boolean = value as! CFBoolean
-            return .value(CFBooleanGetValue(boolean))
-        case .unavailable(let reason): return .unavailable(reason)
-        }
-    }
-
-    var string: WindowRead<String> {
-        switch self {
-        case .value(let value):
-            guard CFGetTypeID(value) == CFStringGetTypeID() else { return .unavailable(.invalidValue) }
-            return .value(value as! String)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
-    }
-}
-
 enum WindowSurfaceKind {
     case window, sheet, drawer
 
@@ -79,38 +33,55 @@ struct WindowSurfaceResolver<Element: Equatable> {
     }
 
     func surface(containing element: Element) -> WindowRead<WindowSurface<Element>> {
+        let initialRole: String
         switch read({ role(element) }) {
         case .value(let role):
+            initialRole = role
             if let kind = WindowSurfaceKind(role: role) {
                 return .value(.init(element: element, kind: kind))
             }
         case .unavailable(let reason): return .unavailable(reason)
         }
+        let reportedGroup: Element?
         switch read({ elementAttribute(element, kAXTopLevelUIElementAttribute) }) {
-        case .value(let top): return checkedSurface(top)
-        case .unavailable(.unsupported), .unavailable(.noValue): break
+        case .value(let top):
+            switch read({ role(top) }) {
+            case .value(let role):
+                if let kind = WindowSurfaceKind(role: role) { return .value(.init(element: top, kind: kind)) }
+                guard role == kAXGroupRole, !isGroupBoundary(initialRole) else { return .unavailable(.invalidValue) }
+                reportedGroup = top
+            case .unavailable(let reason): return .unavailable(reason)
+            }
+        case .unavailable(.unsupported), .unavailable(.noValue): reportedGroup = nil
         case .unavailable(let reason): return .unavailable(reason)
         }
+
         // AXWindow skips past sheets and drawers. Follow AXParent to the nearest surface.
         var node = element
-        var visited = [element]
+        var ancestors = [element]
         for _ in 0..<32 {
             switch read({ elementAttribute(node, kAXParentAttribute) }) {
             case .value(let parent):
-                guard !visited.contains(parent) else { return .unavailable(.invalidValue) }
+                guard !ancestors.contains(parent) else { return .unavailable(.invalidValue) }
                 switch read({ role(parent) }) {
                 case .value(let role):
                     if let kind = WindowSurfaceKind(role: role) {
+                        // A fullscreen toolbar may report an intermediate group as its top level.
+                        // Prove that exact group belongs to this responder before reaching its surface.
+                        if let reportedGroup, !ancestors.contains(reportedGroup) { return .unavailable(.invalidValue) }
                         return .value(.init(element: parent, kind: kind))
+                    }
+                    if reportedGroup != nil && isGroupBoundary(role) {
+                        return .unavailable(.invalidValue)
                     }
                 case .unavailable(let reason): return .unavailable(reason)
                 }
-                visited.append(parent)
+                ancestors.append(parent)
                 node = parent
-            case .unavailable(.unsupported), .unavailable(.noValue):
+            case .unavailable(let reason) where reportedGroup == nil && (reason == .unsupported || reason == .noValue):
                 // Some apps expose only the reverse edge of this relationship.
                 switch read({ elementAttribute(element, kAXWindowAttribute) }) {
-                case .value(let window): return checkedSurface(window, directChild: node)
+                case .value(let window): return checkedWindow(window, directChild: node)
                 case .unavailable(let reason): return .unavailable(reason)
                 }
             case .unavailable(let reason): return .unavailable(reason)
@@ -119,19 +90,22 @@ struct WindowSurfaceResolver<Element: Equatable> {
         return .unavailable(.invalidValue)
     }
 
-    private func checkedSurface(_ element: Element, directChild: Element? = nil) -> WindowRead<WindowSurface<Element>> {
+    private func isGroupBoundary(_ role: String) -> Bool {
+        switch role {
+        case kAXApplicationRole, kAXSystemWideRole, kAXMenuRole, kAXMenuBarRole, kAXPopoverRole, kAXHelpTagRole: true
+        default: false
+        }
+    }
+
+    private func checkedWindow(_ element: Element, directChild: Element) -> WindowRead<WindowSurface<Element>> {
         switch read({ role(element) }) {
         case .value(let role):
-            guard let kind = WindowSurfaceKind(role: role) else { return .unavailable(.invalidValue) }
-            if let directChild {
-                guard kind == .window else { return .unavailable(.invalidValue) }
-                switch read({ hasDirectChild(element, directChild) }) {
-                case .value(true): break
-                case .value(false): return .unavailable(.invalidValue)
-                case .unavailable(let reason): return .unavailable(reason)
-                }
+            guard role == kAXWindowRole else { return .unavailable(.invalidValue) }
+            switch read({ hasDirectChild(element, directChild) }) {
+            case .value(true): return .value(.init(element: element, kind: .window))
+            case .value(false): return .unavailable(.invalidValue)
+            case .unavailable(let reason): return .unavailable(reason)
             }
-            return .value(.init(element: element, kind: kind))
         case .unavailable(let reason): return .unavailable(reason)
         }
     }
@@ -291,23 +265,5 @@ enum WindowFocus {
             }
         }
         return false
-    }
-}
-
-enum WindowSystemQuery {
-    static let messageLimit: Float = 0.15
-
-    /// Setting the timeout on a system-wide AX element changes the process default. Restore
-    /// the regular bound even on a failed/late read, especially after a short remaining gesture deadline.
-    static func read<Value>(remainingSeconds: Double, setTimeout: (Float) -> Bool,
-                            isCurrent: () -> Bool, read: () -> WindowRead<Value>) -> WindowRead<Value> {
-        let timeout = min(messageLimit, Float(remainingSeconds))
-        guard timeout > 0, isCurrent() else { return .unavailable(.timedOut) }
-        guard setTimeout(timeout) else { return .unavailable(.axError(AXError.cannotComplete.rawValue)) }
-        // A nested attribute read may shorten the system element's timeout as the remaining
-        // budget crosses 150 ms. Always restore, even if this scope started at the normal limit.
-        defer { _ = setTimeout(messageLimit) }
-        let result = read()
-        return isCurrent() ? result : .unavailable(.timedOut)
     }
 }

@@ -4,13 +4,14 @@ set -o pipefail
 cd "${0:A:h:h}"
 output=${APP_BUILD_DIR:-build.noindex}
 output=${output:A}
+xcrun swift Support/publish-app.swift --check-destination "$output/BetterGestures.app"
 build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
 mkdir -p "$output/validation/build-$build"
 run=$(mktemp -d "$output/validation/build-$build/verify.XXXXXXXX")
 print "Verifying build $build in $run"
 
 inputs() {
-    { printf '%s\0' LICENSE Makefile Package.swift; find Sources Tests Support -type f ! -name .DS_Store -print0; } |
+    { printf '%s\0' LICENSE Makefile Package.swift; find Sources Tests Support Userscripts -type f ! -name .DS_Store -print0; } |
         LC_ALL=C sort -z | xargs -0 shasum -a 256 --
 }
 

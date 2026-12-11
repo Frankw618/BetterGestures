@@ -11,8 +11,9 @@ PROFILE=${NOTARY_PROFILE:-BetterGestures}
 
 cd "$ROOT"
 OUTPUT=${APP_BUILD_DIR:-$ROOT/build.noindex}
-mkdir -p "$OUTPUT"
 OUTPUT=${OUTPUT:A}
+xcrun swift "$ROOT/Support/publish-app.swift" --check-destination "$OUTPUT/BetterGestures.app"
+mkdir -p "$OUTPUT"
 work=$(mktemp -d "$OUTPUT/.release.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 buildInputs() {

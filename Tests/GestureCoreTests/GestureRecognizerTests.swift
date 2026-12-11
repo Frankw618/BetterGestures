@@ -24,11 +24,6 @@ private struct Script {
     /// every finger lifts (empty frame).
     mutating func liftAll() { frame([]) }
 
-    /// releases the pending single tap as if `after` seconds passed without a frame.
-    mutating func flush(after: Double) {
-        events += recognizer.flush(deviceID: device, time: time + after)
-    }
-
     var recognized: [Gesture] {
         events.compactMap { if case .recognized(let g) = $0 { g } else { nil } }
     }
@@ -50,10 +45,12 @@ struct CornerTipTapTests {
     let left = touch(3, 0.26, 0.55), right = touch(4, 0.65, 0.56)
     let corner = touch(7, 0.98, 0.05)
 
-    enum Arrival: CaseIterable { case withAnchors, afterAnchors, withTapper, duringTap }
+    enum Arrival: CaseIterable { case beforeAnchors, afterAnchors, withTapper, duringTap }
     @Test(arguments: Arrival.allCases, [false, true])
     func firstTapAndAlternatingRepeatsWorkInBothCorners(arrival: Arrival, mirror: Bool) {
-        var r = GestureRecognizer()
+        var r = GestureRecognizer(enabledGestures: [.twoAnchorTipTapLeft, .twoAnchorTipTapRight])
+        var filter = CornerPalmFilter()
+        var confirmedPalm: Int?
         var events: [RecognitionEvent] = []
         @discardableResult
         func send(_ time: Double, _ points: [TouchPoint]) -> TouchFrame {
@@ -62,11 +59,19 @@ struct CornerTipTapTests {
                 if mirror { p.x = 1 - p.x }
                 return p
             }
-            let frame = TouchFrame(timestamp: time, deviceID: 1, builtIn: true, touches: contacts)
+            let raw = TouchFrame(timestamp: time + 1, deviceID: 1, builtIn: true, touches: contacts)
+            let (frame, transition) = filter.process(raw)
+            switch transition {
+            case .confirmedSolitaryPalm(let id): r.discardSolitaryPalm(id, on: 1)
+            case .confirmedOverlappingPalm(let id): r.discardOverlappingPalm(id, on: 1)
+            default: break
+            }
+            confirmedPalm = frame.ignoredPalmID
             events += r.process(frame)
             return r.tipTapFrame(for: frame)
         }
-        send(0, arrival == .withAnchors ? anchors + [corner] : anchors)
+        if arrival == .beforeAnchors { send(-0.2, [corner]) }
+        send(0, arrival == .beforeAnchors ? anchors + [corner] : anchors)
         if arrival == .afterAnchors { send(0.20, anchors + [corner]) }
         if arrival == .duringTap { send(0.24, anchors + [left]) }
         let active = send(0.26, anchors + [left, corner])
@@ -77,7 +82,7 @@ struct CornerTipTapTests {
         let next = send(0.28, anchors + [right, corner])
         #expect(next.ignoredPalmID == corner.id)
         let released = send(0.31, anchors + [corner])
-        #expect(released.ignoredPalmID == nil)
+        #expect(released.ignoredPalmID == confirmedPalm)
         send(0.32, [])
         let expected: [Gesture] = mirror ? [.twoAnchorTipTapRight, .twoAnchorTipTapLeft]
             : [.twoAnchorTipTapLeft, .twoAnchorTipTapRight]
@@ -409,7 +414,7 @@ struct TipTapTests {
     }
 
     @Test func lateThirdFingerCancels() {
-        // if the second tapping finger lands after the pair window, the tiptap is cancelled.
+        // The extra finger lands before the earlier tapper has settled as a second anchor.
         var s = Script()
         s.hold(0.3, anchor)
         s.hold(0.1, anchor, touch(2, 0.7, 0.5))
@@ -613,7 +618,7 @@ struct TipTapVariantTests {
         s.frame([a, b, touch(3, 0.55, 0.6)])
         s.frame([a, b])
         s.liftAll()
-        #expect(s.events == [.rejected(.twoAnchorTipTapRight, reason: .tappersOnBothSides)])
+        #expect(s.events == [.rejected(.twoAnchorTipTapRight, reason: .tapBetweenAnchors)])
 
         s.frame([a])
         s.frame([a, b])
@@ -693,21 +698,12 @@ struct TipTapVariantTests {
         #expect(s.events == [.recognized(.twoAnchorTipTapRight)])
     }
 
-    @Test func twoFingersTapTogether() {
-        var s = Script()
-        s.hold(0.3, left)
-        s.hold(0.1, left, touch(2, 0.6, 0.5), touch(3, 0.7, 0.5))
-        s.hold(0.1, left)
-        #expect(s.recognized == [.twoFingerTipTapRight])
-    }
-
-    @Test func twoFingersLandingOneFrameApart() {
-        var s = Script()
-        s.hold(0.3, left)
-        s.frame([left, touch(2, 0.2, 0.5)])
-        s.hold(0.1, left, touch(2, 0.2, 0.5), touch(3, 0.1, 0.5))
-        s.hold(0.1, left)
-        #expect(s.recognized == [.twoFingerTipTapLeft])
+    @Test func twoSimultaneousTappersDoNotIssueATipTap() {
+        var s = Script(recognizer: GestureRecognizer(enabledGestures: [.tipTapLeft, .tipTapRight]))
+        s.hold(0.18, left)
+        s.frame([left, touch(2, 0.6, 0.5), touch(3, 0.7, 0.5)])
+        s.frame([left])
+        #expect(s.events.isEmpty)
     }
 
     @Test func twoTappersThatNeverOverlapRemainIndependentTipTaps() {
@@ -721,14 +717,7 @@ struct TipTapVariantTests {
         #expect(s.events == [.recognized(.tipTapRight), .recognized(.tipTapRight)])
     }
 
-    @Test func tappersOnBothSidesAreRejected() {
-        var s = Script()
-        s.hold(0.3, left)
-        s.hold(0.1, left, touch(2, 0.2, 0.5), touch(3, 0.7, 0.5))
-        s.hold(0.1, left)
-        #expect(s.recognized.isEmpty)
-        #expect(s.rejected.count == 1)
-    }
+
 }
 
 struct HoldTests {
@@ -925,7 +914,7 @@ struct AssignedGesturesTests {
         s.frame(anchors + [touch(3, 0.57, 0.5)])
         s.frame(anchors)
         s.liftAll()
-        #expect(s.events == [.rejected(.twoAnchorTipTapLeft, reason: .tappersOnBothSides)])
+        #expect(s.events == [.rejected(.twoAnchorTipTapLeft, reason: .tapBetweenAnchors)])
     }
 
     @Test func scrollingAnchorsBlockAccidentalCommandClickForAssignedTipTap() {
@@ -939,138 +928,29 @@ struct AssignedGesturesTests {
         #expect(s.events.isEmpty)
     }
 
-    @Test func isolatedOneFingerTapperCannotConsumeButMayCompleteAnAssignedPair() {
-        var s = Script(recognizer: GestureRecognizer(enabledGestures: [.twoFingerTipTapRight]))
-        let anchor = anchors[0]
-        s.hold(0.18, anchor)
-        s.frame([anchor, right])
-        s.frame([anchor])
-        #expect(s.events.isEmpty)
-        s.frame([anchor, right])
-        s.frame([anchor, right, anchors[1]])
-        s.frame([anchor])
-        #expect(s.events == [.recognized(.twoFingerTipTapRight)])
-    }
-
-    @Test func aDoubleOnlyBindingSilentlyExpiresOrRecognizesTheSecondTap() {
-        var s = Script(recognizer: GestureRecognizer(enabledGestures: [.threeFingerDoubleTap]))
-        let fingers = anchors + [right]
-        s.frame(fingers)
-        s.liftAll()
-        s.flush(after: 0.5)
-        #expect(s.events.isEmpty && s.recognizer.pendingDeadlines().isEmpty)
-        s.time += 1
-        s.frame(fingers)
-        s.liftAll()
-        s.time += 0.06
-        s.frame(fingers)
-        s.liftAll()
-        #expect(s.events == [.recognized(.threeFingerDoubleTap)])
+    @Test(arguments: [3, 4, 5])
+    func quickRepeatedSingleTapsFireImmediatelyOnEachLift(fingers: Int) {
+        let gesture = Gesture.matching(.tap(fingers))!
+        var s = Script(recognizer: GestureRecognizer(enabledGestures: [gesture]))
+        let points = (1...fingers).map { touch($0, Double($0) * 0.12, 0.5) }
+        for count in 1...3 {
+            s.frame(points)
+            s.liftAll()
+            #expect(s.recognized == Array(repeating: gesture, count: count))
+        }
     }
 }
 
-struct DoubleTapTests {
-    let three = [touch(1, 0.3, 0.5), touch(2, 0.5, 0.55), touch(3, 0.7, 0.5)]
-
-    fileprivate func script() -> Script {
-        var s = Script()
-        s.recognizer.enabledGestures.insert(.threeFingerDoubleTap)
-        return s
-    }
-
-    @Test func twoQuickTapsAreADoubleTap() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        #expect(s.events.isEmpty)  // waiting for the second tap
-        s.time += 0.1
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        #expect(s.events == [.recognized(.threeFingerDoubleTap)])
-    }
-
-    @Test func singleTapIsReleasedAfterWindow() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        #expect(!s.recognizer.pendingDeadlines().isEmpty)
-        s.flush(after: 0.1)
-        #expect(s.events.isEmpty)
-        s.flush(after: 0.3)
-        #expect(s.events == [.recognized(.threeFingerTap)])
-        #expect(s.recognizer.pendingDeadlines().isEmpty)
-    }
-
-    @Test func slowSecondTapGivesTwoSingles() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        s.time += 0.5
-        s.hold(0.1, three[0], three[1], three[2])
-        #expect(s.recognized == [.threeFingerTap])  // the first one is released as the second starts
-        s.liftAll()
-        s.flush(after: 0.3)
-        #expect(s.recognized == [.threeFingerTap, .threeFingerTap])
-    }
-
-    @Test func flushWaitsForSecondTapInProgress() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        s.time += 0.1
-        s.hold(0.1, three[0], three[1], three[2])
-        s.flush(after: 0.3)  // second tap still in progress
-        #expect(s.events.isEmpty)
-        s.liftAll()
-        #expect(s.events == [.recognized(.threeFingerDoubleTap)])
-    }
-
-    @Test func otherGestureReleasesPendingTap() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        s.time += 0.1
-        s.hold(0.1, fourFingers[0], fourFingers[1], fourFingers[2], fourFingers[3])
-        s.liftAll()
-        #expect(s.recognized == [.threeFingerTap, .fourFingerTap])
-    }
-
-    @Test func fiveFingerDoubleTap() {
-        let five = fourFingers + [touch(5, 0.5, 0.1)]
-        var s = Script()
-        s.recognizer.enabledGestures.insert(.fiveFingerDoubleTap)
-        s.hold(0.1, five[0], five[1], five[2], five[3], five[4])
-        s.liftAll()
-        s.time += 0.1
-        s.hold(0.1, five[0], five[1], five[2], five[3], five[4])
-        s.liftAll()
-        #expect(s.events == [.recognized(.fiveFingerDoubleTap)])
-    }
-
-    @Test func movingSecondTouchReleasesPendingTapAtOnce() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        s.time += 0.1
-        s.frame([touch(9, 0.5, 0.5)])
-        #expect(s.recognizer.pendingDeadlines().isEmpty)  // no timer while a session is in progress
-        s.frame([touch(9, 0.6, 0.5)])  // moving the cursor
-        #expect(s.recognized == [.threeFingerTap])  // before the finger lifts
-    }
-
-    @Test func clickReleasesPendingTapFirst() {
-        var s = script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        s.time += 0.1
-        s.frame(three)
-        #expect(s.recognizer.click(deviceID: s.device) == [.recognized(.threeFingerTap), .recognized(.threeFingerClick)])
-    }
-
-    @Test func notAwaitedMeansNoDelay() {
-        var s = Script()
-        s.hold(0.1, three[0], three[1], three[2])
-        s.liftAll()
-        #expect(s.recognized == [.threeFingerTap])
+@Test func holdingIsRecomputedAfterChangingTheMapping() {
+    var script = Script()
+    let a = TouchPoint(id: 1, phase: .touching, x: 0.25, y: 0.5)
+    let b = TouchPoint(id: 2, phase: .touching, x: 0.45, y: 0.5)
+    let c = TouchPoint(id: 3, phase: .touching, x: 0.65, y: 0.5)
+    for enabled in [false, true, false] {
+        script.recognizer.enabledGestures = enabled ? [.threeFingerHold] : [.threeFingerTap]
+        script.events.removeAll()
+        script.hold(0.8, a, b, c)
+        script.liftAll()
+        #expect(script.recognized == (enabled ? [.threeFingerHold] : []))
     }
 }

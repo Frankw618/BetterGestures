@@ -45,6 +45,7 @@ logs:
 
 test:
 	swift test
+	node --test Tests/Userscripts/bilibili-recommendation-command-click.test.mjs
 	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
 	    xcrun clang -fblocks -I Sources/MultitouchBridge/include Tests/MultitouchBridge/bridge-tests.c \
 	        -framework CoreFoundation -framework IOKit -o "$$fixture/bridge-tests"; "$$fixture/bridge-tests"
@@ -53,6 +54,7 @@ test-tools:
 	zsh Tests/FocusAcceptance/runner-tests.zsh
 	ruby Tests/FocusAcceptance/build-tests.rb
 	ruby Tests/QuickLookAcceptance/build-tests.rb
+	ruby Tests/RestoreCloseAcceptance/runner-tests.rb
 
 test-packaging: test-tools
 	zsh Tests/Packaging/package-update-tests.zsh

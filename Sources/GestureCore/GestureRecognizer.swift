@@ -18,8 +18,10 @@ public enum RejectionReason: Sendable, Equatable {
     case tapperMoved(Double, limit: Double)
     /// the tap or tiptap took too long.
     case tooLong(Double, limit: Double)
-    /// tapping fingers are on both sides of the resting fingers; direction is unclear.
-    case tappersOnBothSides
+    /// The tapping finger did not land outside the resting fingers.
+    case tapBetweenAnchors
+    /// Four contacts could represent either three anchors or two anchors and an unconfirmed palm.
+    case ambiguousPalm
     /// a finger moved too far during a tap.
     case moved(Double, limit: Double)
 }
@@ -30,9 +32,6 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
     public var tapMaxDuration = 0.35
     /// 3/4/5-finger tap: max distance any finger moves from where it landed.
     public var tapMaxMovement = 0.03
-    /// double tap: max gap between the end of the first tap and the start of the second.
-    /// if a double tap is mapped, the single tap is delayed by this much.
-    public var doubleTapWindow = 0.25
     /// hold: how long the fingers have to stay still to trigger.
     public var holdDuration = 0.5
     /// hold: max movement of any finger.
@@ -50,19 +49,16 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
     public var tipTapMaxDuration = 0.30
     /// tiptap: max movement of the tapping finger(s).
     public var tipTapMaxMovement = 0.03
-    /// two-finger tiptap: the second tapping finger has to land at most this long after the first.
-    public var tipTapPairWindow = 0.08
-
     public init() {}
 
     public enum Field: String, CodingKey, CaseIterable, Sendable {
-        case tapMaxDuration, tapMaxMovement, doubleTapWindow, holdDuration, holdMaxMovement
-        case tipTapAnchorMinHold, tipTapAnchorMaxMovement, tipTapMaxDuration, tipTapMaxMovement, tipTapPairWindow
+        case tapMaxDuration, tapMaxMovement, holdDuration, holdMaxMovement
+        case tipTapAnchorMinHold, tipTapAnchorMaxMovement, tipTapMaxDuration, tipTapMaxMovement
 
         public enum Unit { case duration, distance }
         public var unit: Unit {
             switch self {
-            case .tapMaxDuration, .doubleTapWindow, .holdDuration, .tipTapAnchorMinHold, .tipTapMaxDuration, .tipTapPairWindow: .duration
+            case .tapMaxDuration, .holdDuration, .tipTapAnchorMinHold, .tipTapMaxDuration: .duration
             case .tapMaxMovement, .holdMaxMovement, .tipTapAnchorMaxMovement, .tipTapMaxMovement: .distance
             }
         }
@@ -71,11 +67,9 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
         public var sliderRange: ClosedRange<Double> {
             switch self {
             case .tapMaxDuration: 0.1...1
-            case .doubleTapWindow: 0.1...0.6
             case .holdDuration: 0.2...1.5
             case .tipTapAnchorMinHold: 0...0.5
             case .tipTapMaxDuration: 0.1...0.8
-            case .tipTapPairWindow: 0.02...0.2
             case .tapMaxMovement, .holdMaxMovement, .tipTapAnchorMaxMovement, .tipTapMaxMovement: 0.005...0.1
             }
         }
@@ -84,21 +78,19 @@ public struct RecognizerTuning: Sendable, Equatable, Codable {
             switch self {
             case .tapMaxDuration: \.tapMaxDuration
             case .tapMaxMovement: \.tapMaxMovement
-            case .doubleTapWindow: \.doubleTapWindow
             case .holdDuration: \.holdDuration
             case .holdMaxMovement: \.holdMaxMovement
             case .tipTapAnchorMinHold: \.tipTapAnchorMinHold
             case .tipTapAnchorMaxMovement: \.tipTapAnchorMaxMovement
             case .tipTapMaxDuration: \.tipTapMaxDuration
             case .tipTapMaxMovement: \.tipTapMaxMovement
-            case .tipTapPairWindow: \.tipTapPairWindow
             }
         }
 
         public func accepts(_ value: Double) -> Bool {
             guard value.isFinite, value >= 0 else { return false }
             if unit == .duration {
-                // Leave one second of headroom for clock conversion and the flush timer's tolerance.
+                // Preserve the existing upper bound for durations read from configuration.
                 return (value + 1) * 1_000_000_000 < Double(Int64.max)
             }
             return true
@@ -138,23 +130,31 @@ public struct GestureRecognizer: Sendable {
     public var enabledGestures: Set<Gesture> {
         didSet {
             if enabledGestures != oldValue {
-                hasTipTaps = Self.includesTipTaps(enabledGestures)
+                tracksHolds = !Gesture.holds.isDisjoint(with: enabledGestures)
+                tracksTipTapContacts = Self.needsTipTapContacts(enabledGestures)
+                heldThreeAnchorGestures = enabledGestures.intersection(Gesture.threeAnchorTipTaps)
                 reset()
             }
         }
     }
-    private var hasTipTaps: Bool
+    private var heldThreeAnchorGestures: Set<Gesture>
+    private var tracksHolds: Bool
+    private var tracksTipTapContacts: Bool
     private var devices: [UInt64: DeviceState] = [:]
 
     public init(tuning: RecognizerTuning = RecognizerTuning(),
-                enabledGestures: Set<Gesture> = Set(Gesture.allCases).subtracting(Gesture.doubleTaps)) {
+                enabledGestures: Set<Gesture> = Set(Gesture.allCases)) {
         self.tuning = tuning
         self.enabledGestures = enabledGestures
-        hasTipTaps = Self.includesTipTaps(enabledGestures)
+        tracksHolds = !Gesture.holds.isDisjoint(with: enabledGestures)
+        tracksTipTapContacts = Self.needsTipTapContacts(enabledGestures)
+        heldThreeAnchorGestures = enabledGestures.intersection(Gesture.threeAnchorTipTaps)
     }
 
-    private static func includesTipTaps(_ gestures: Set<Gesture>) -> Bool {
-        gestures.contains { if case .tipTap = $0.kind { true } else { false } }
+    private static func needsTipTapContacts(_ gestures: Set<Gesture>) -> Bool {
+        // Four-finger single taps must distinguish a clear three-anchor TipTap even
+        // when no TipTap action is assigned.
+        gestures.contains(.fourFingerTap) || gestures.contains { if case .tipTap = $0.kind { true } else { false } }
     }
 
     public mutating func reset(preservingContactsOn retained: Set<UInt64> = []) {
@@ -178,19 +178,11 @@ public struct GestureRecognizer: Sendable {
         }
     }
 
-    /// A lifted tap waiting for a second tap cannot move with the user to another app.
-    public mutating func discardPendingTaps() {
-        for id in devices.keys {
-            devices[id]?.pendingTap = nil
-            devices[id]?.deferredSingles.removeAll()
-        }
-    }
-
     /// The filter confirmed that the previous solitary contact was a palm. Its time and
-    /// movement do not belong to the new fingertips. An earlier genuine tap can still pair.
+    /// movement do not belong to the new fingertips.
     public mutating func discardSolitaryPalm(_ contactID: Int, on deviceID: UInt64) {
         guard let state = devices[deviceID], state.contacts.count == 1, state.contacts[contactID] != nil else { return }
-        devices[deviceID] = DeviceState(pendingTap: state.pendingTap, deferredSingles: state.deferredSingles)
+        devices[deviceID] = DeviceState()
     }
 
     /// The edge rested alone before the first fingertip arrived. A later fingertip supplied the
@@ -198,7 +190,7 @@ public struct GestureRecognizer: Sendable {
     public mutating func confirmPreexistingPalm(_ palm: Int, firstFinger: Int, on deviceID: UInt64) {
         guard var state = devices[deviceID], state.contacts.count == 2, state.contacts[palm] != nil,
               let first = state.contacts[firstFinger], state.sessionMaxFingers == 2,
-              !state.sessionConsumed, !state.rejectedThreeFingerTipTap else {
+              !state.sessionConsumed, state.suppressedTapCounts.isEmpty else {
             discardOverlappingPalm(palm, on: deviceID)
             return
         }
@@ -216,7 +208,7 @@ public struct GestureRecognizer: Sendable {
     public mutating func discardOverlappingPalm(_ contactID: Int, on deviceID: UInt64) {
         guard var state = devices[deviceID], state.contacts.removeValue(forKey: contactID) != nil else { return }
         if state.contacts.isEmpty {
-            devices[deviceID] = DeviceState(pendingTap: state.pendingTap, deferredSingles: state.deferredSingles)
+            devices[deviceID] = DeviceState()
             return
         }
         if var candidate = state.tipTap, candidate.palm?.id == contactID {
@@ -231,10 +223,16 @@ public struct GestureRecognizer: Sendable {
         devices[deviceID] = state
     }
 
-    public mutating func process(_ frame: TouchFrame, physicalButtonHeld: Bool = false) -> [RecognitionEvent] {
+    /// The caller may allow only mapped three-anchor TipTaps during a stationary, owned left press.
+    /// A press with unknown ownership or a moving drag keeps the ordinary button suppression.
+    public mutating func process(_ frame: TouchFrame, physicalButtonHeld: Bool = false,
+                                 permitsStationaryThreeAnchorTap: Bool = false) -> [RecognitionEvent] {
         guard !enabledGestures.isEmpty else { return [] }
+        let heldTipTap = physicalButtonHeld && permitsStationaryThreeAnchorTap && !heldThreeAnchorGestures.isEmpty
         return devices[frame.deviceID, default: DeviceState()].process(
-            frame, tuning: tuning, enabled: enabledGestures, hasTipTaps: hasTipTaps, physicalButtonHeld: physicalButtonHeld
+            frame, tuning: tuning, enabled: heldTipTap ? heldThreeAnchorGestures : enabledGestures,
+            tracksTipTapContacts: tracksTipTapContacts, tracksHolds: tracksHolds,
+            physicalButtonHeld: physicalButtonHeld, heldTipTap: heldTipTap
         )
     }
 
@@ -246,19 +244,8 @@ public struct GestureRecognizer: Sendable {
         return frame.ignoringPalm(palm.id)
     }
 
-    /// when a pending single tap expires (device clock) if the second tap never came. the trackpad
-    /// stops sending frames once fingers lift, so `flush` has to be called at that time.
-    /// no timer while a session is in progress: that session's frames settle the pending tap.
-    public func pendingDeadlines() -> [UInt64: Double] {
-        devices.compactMapValues { state in
-            let pair = state.sessionStart == nil ? state.pendingTap.map { $0.end + tuning.doubleTapWindow } : nil
-            guard let single = state.deferredSingles.first?.deadline else { return pair }
-            return pair.map { min($0, single) } ?? single
-        }
-    }
-
     /// A physical press cancels the current candidate. Only a mapped physical click produces a click event.
-    /// A pending single tap can precede it. Once the physical button is released, a fresh fingertip
+    /// Once the physical button is released, a fresh fingertip
     /// may start another TipTap while the anchors remain down.
     public mutating func click(deviceID: UInt64) -> [RecognitionEvent] {
         devices[deviceID]?.click(enabled: enabledGestures) ?? []
@@ -268,11 +255,6 @@ public struct GestureRecognizer: Sendable {
     /// that overlaps the drag, without recognizing a second click.
     public mutating func physicalDrag(deviceID: UInt64) {
         devices[deviceID]?.cancelForButton()
-    }
-
-    /// reports a pending single tap whose time is up. `time` is on the device clock.
-    public mutating func flush(deviceID: UInt64, time: Double) -> [RecognitionEvent] {
-        devices[deviceID]?.flush(time: time, tuning: tuning) ?? []
     }
 }
 
@@ -318,50 +300,35 @@ private struct Contact: Sendable {
 
 private struct ContactPosition: Sendable { let x, y: Double }
 
-/// tiptap candidate: tapping finger(s) landed while the resting one(s) are down, waiting for them to lift.
+/// Resting positions and the identity of the one finger whose lift can complete the tap.
 private struct TipTapCandidate: Sendable {
-    var anchorIDs: Set<Int>
-    var tapperIDs: Set<Int>
-    var liftedTappers: Set<Int> = []
-    var startTime: Double
-    /// positions of the resting fingers when the tap started.
-    var anchorStart: [Int: ContactPosition]
-    /// where the tapping fingers landed (x).
-    var tapperX: [Int: Double]
-    /// A distant corner excluded only from this two-anchor TipTap, from the start of its overlap.
+    let anchorStart: [Int: ContactPosition]
+    let tapper: TouchPoint
+    let startTime: Double
+    /// An isolated edge contact excluded only for this two-anchor attempt.
     var palm: TouchPoint?
 
-    /// right if every tapping finger is right of the resting ones, left if all are left; nil in between.
+    var fingerCount: Int { anchorStart.count + 1 }
     var side: Bool? {
-        let anchors = anchorStart.values.map(\.x)
-        let tappers = tapperX.values
-        if tappers.allSatisfy({ $0 > anchors.max()! }) { return true }
-        if tappers.allSatisfy({ $0 < anchors.min()! }) { return false }
+        if anchorStart.values.allSatisfy({ tapper.x > $0.x }) { return true }
+        if anchorStart.values.allSatisfy({ tapper.x < $0.x }) { return false }
         return nil
     }
 
-    /// A between-anchors or split touch can only be rejected. Attribute its diagnostic to
-    /// an assigned direction, preferring the nearer one when both are available.
-    func mappedGesture(in enabled: Set<Gesture>, tappers: Int? = nil) -> Gesture? {
-        let direction = side
-        let right = direction ?? (tapperX.values.reduce(0, +) / Double(tapperX.count)
-            >= anchorStart.values.map(\.x).reduce(0, +) / Double(anchorStart.count))
-        let count = tappers ?? tapperIDs.count
-        if let gesture = Self.gesture(anchors: anchorIDs.count, tappers: count, right: right), enabled.contains(gesture) {
-            return gesture
+    /// A tap inside the anchors can only produce a diagnostic. Attribute it to an assigned side.
+    func mappedGesture(in enabled: Set<Gesture>) -> Gesture? {
+        let layout: Gesture.TipTapLayout
+        switch anchorStart.count {
+        case 1: layout = .oneAnchor
+        case 2: layout = .twoAnchors
+        case 3: layout = .threeAnchors
+        default: return nil
         }
-        guard direction == nil, let other = Self.gesture(anchors: anchorIDs.count, tappers: count, right: !right),
-              enabled.contains(other) else { return nil }
+        let side = side
+        let right = side ?? (tapper.x >= anchorStart.values.map(\.x).reduce(0, +) / Double(anchorStart.count))
+        if let gesture = Gesture.matching(.tipTap(layout, right: right)), enabled.contains(gesture) { return gesture }
+        guard side == nil, let other = Gesture.matching(.tipTap(layout, right: !right)), enabled.contains(other) else { return nil }
         return other
-    }
-
-    static func gesture(anchors: Int, tappers: Int, right: Bool) -> Gesture? {
-        switch (anchors, tappers) {
-        case (2, 1): Gesture.matching(.tipTap(.twoAnchors, right: right))
-        case (1, 2): Gesture.matching(.tipTap(.twoTappers, right: right))
-        case (1, 1): Gesture.matching(.tipTap(.oneAnchor, right: right))
-        default: nil
-        }
     }
 }
 
@@ -372,28 +339,14 @@ private struct FingerTracker: Sendable {
     var maxMovement = 0.0
 }
 
-/// a single tap held back for a possible double tap.
-private struct PendingTap: Sendable {
-    var gesture: Gesture
-    /// when the first tap ended.
-    var end: Double
-    var fingers: Int
-    /// A double-only mapping silently expires if the second tap never arrives.
-    var singleEvent: RecognitionEvent?
-}
-
-/// The first tap was complete before a damaged second stroke. Its original delivery time survives.
-private struct DeferredSingle: Sendable {
-    let deadline: Double
-    let event: RecognitionEvent
-}
-
 private struct DeviceState: Sendable {
     var contacts: [Int: Contact] = [:]
     var tipTap: TipTapCandidate?
+    var wasTrackingHeldTipTaps = false
+    /// A completed, unambiguous two-anchor tap established the edge's role. Keep it
+    /// only while those same anchors and that same stationary, isolated edge remain.
+    var restingPalm: (edge: TouchPoint, anchors: Set<Int>)?
     var tracker: FingerTracker?
-    var pendingTap: PendingTap?
-    var deferredSingles: [DeferredSingle] = []
     var previousFrameID = 0
     var previousFrameTime = 0.0
     var previousRawPress = false
@@ -406,11 +359,11 @@ private struct DeviceState: Sendable {
     var sessionMaxMovement = 0.0
     /// a non-tap gesture was decided in this session (TipTap or hold).
     var sessionConsumed = false
-    /// A rejected three-contact TipTap must not turn into a three-finger tap on lift.
-    var rejectedThreeFingerTipTap = false
+    /// Counts already attributed to a different gesture must not become ordinary taps on lift.
+    var suppressedTapCounts: Set<Int> = []
 
     mutating func process(_ frame: TouchFrame, tuning: RecognizerTuning, enabled: Set<Gesture>,
-                          hasTipTaps: Bool, physicalButtonHeld: Bool) -> [RecognitionEvent] {
+                          tracksTipTapContacts: Bool, tracksHolds: Bool, physicalButtonHeld: Bool, heldTipTap: Bool) -> [RecognitionEvent] {
         let now = frame.timestamp
         let active = frame.pressedTouches
         let activeIDs = frame.pressedIDs
@@ -423,36 +376,40 @@ private struct DeviceState: Sendable {
         let clockChanged = frame.breaksClock(after: previousFrameTime)
         let gap = previousRawPress && frame.skipsFrames(after: previousFrameID)
         if gap || clockChanged || (frame.hasUncertainPalm && !awaitingRawLift) {
-            interrupt(frame, tuning: tuning, clockChanged: clockChanged)
+            interrupt(frame, clockChanged: clockChanged)
         }
         if !frame.hasRawPress {
             if awaitingRawLift { sessionConsumed = false }
             awaitingRawLift = false
             blockClickUntilLift = false
         }
-        guard now.isFinite, !awaitingRawLift else { return flushDeferred(at: now) }
-        let trackArrivals = hasTipTaps && !physicalButtonHeld
+        guard now.isFinite, !awaitingRawLift else { return [] }
+        if wasTrackingHeldTipTaps != heldTipTap {
+            // The same tapper cannot start under one button policy and fire under another.
+            // Keep contact identities so an already-down fourth finger is never a new arrival.
+            cancelForButton()
+            wasTrackingHeldTipTaps = heldTipTap
+        }
+        let trackArrivals = tracksTipTapContacts && (!physicalButtonHeld || heldTipTap)
         let landed = trackArrivals ? active.filter { contacts[$0.id] == nil } : []
         let sameContacts = trackArrivals && landed.isEmpty && contacts.count == activeIDs.count
         let lifted: Set<Int> = sameContacts ? [] : Set(contacts.keys.lazy.filter { !activeIDs.contains($0) })
 
-        // A new press after the pairing window releases its pending single first.
-        var events = sessionStart == nil && !activeIDs.isEmpty ? flush(time: now, tuning: tuning) : flushDeferred(at: now)
-        let gestureEventsStart = events.count
-
+        var events: [RecognitionEvent] = []
         for t in active {
             let displacement = contacts[t.id, default: Contact(time: now, x: t.x, y: t.y)].move(
                 x: t.x, y: t.y, time: now, anchorTolerance: tuning.tipTapAnchorMaxMovement)
             sessionMaxMovement = max(sessionMaxMovement, displacement)
         }
 
-        if physicalButtonHeld {
+        if physicalButtonHeld, !contacts.isEmpty { sessionConsumed = true }
+        if physicalButtonHeld && !heldTipTap {
             cancelForButton()
-        } else if hasTipTaps, let event = processTipTap(frame, activeIDs: activeIDs, landed: landed, lifted: lifted,
-                                                      tuning: tuning, enabled: enabled) {
+        } else if tracksTipTapContacts, let event = processTipTap(frame, activeIDs: activeIDs, landed: landed, lifted: lifted,
+                                                                 tuning: tuning, enabled: enabled) {
             events.append(event)
         }
-        if let event = advanceHold(activeIDs: activeIDs, now: now, tuning: tuning, enabled: enabled) {
+        if tracksHolds, !physicalButtonHeld, let event = advanceHold(activeIDs: activeIDs, now: now, tuning: tuning, enabled: enabled) {
             events.append(event)
         }
 
@@ -461,50 +418,35 @@ private struct DeviceState: Sendable {
             sessionMaxFingers = max(sessionMaxFingers, activeIDs.count)
         }
 
-        // if this session can't turn into the same tap anymore, release the pending single tap now:
-        // don't make it wait for the session to end, and let it come before this frame's gesture.
-        if let pending = pendingTap, let start = sessionStart, !activeIDs.isEmpty,
-           !canEndAsTap(fingers: pending.fingers) || sessionMaxFingers > pending.fingers || now - start > tuning.tapMaxDuration
-            || sessionMaxMovement > tuning.tapMaxMovement {
-            pendingTap = nil
-            if let event = pending.singleEvent { events.insert(event, at: gestureEventsStart) }
-        }
-
         for id in lifted { contacts[id] = nil }
 
         if activeIDs.isEmpty, let start = sessionStart {
-            let tap = sessionConsumed ? nil : tapResult(duration: now - start, tuning: tuning, enabled: enabled)
-            events += resolveTap(tap, sessionStart: start, now: now, tuning: tuning, enabled: enabled)
+            if !sessionConsumed, let tap = tapResult(duration: now - start, tuning: tuning, enabled: enabled) {
+                events.append(tap)
+            }
             sessionStart = nil
             sessionMaxFingers = 0
             sessionMaxMovement = 0
             sessionConsumed = false
-            rejectedThreeFingerTipTap = false
+            suppressedTapCounts.removeAll()
         }
         return events
     }
 
-    private mutating func interrupt(_ frame: TouchFrame, tuning: RecognizerTuning, clockChanged: Bool) {
-        if clockChanged {
-            // A new device clock cannot date an action from the previous epoch.
-            deferredSingles.removeAll()
-        } else if let pending = pendingTap, let event = pending.singleEvent {
-            let single = DeferredSingle(deadline: pending.end + tuning.doubleTapWindow, event: event)
-            // Changing the pair window can give a later single an earlier deadline.
-            let index = deferredSingles.firstIndex { $0.deadline > single.deadline } ?? deferredSingles.endIndex
-            deferredSingles.insert(single, at: index)
-        }
+    private mutating func interrupt(_ frame: TouchFrame, clockChanged: Bool) {
         let suspectPalm = awaitingRawLift || frame.hasUncertainPalm || previousPalm || contacts.values.contains(where: \.wasTipTapPalm)
         let restarted = previousRawPress && (clockChanged || frame.restartsSequence(after: previousFrameID))
         let waitForLift = frame.hasRawPress && (suspectPalm || restarted || !frame.timestamp.isFinite)
         let suppress = frame.hasRawPress && (previousRawPress || waitForLift)
         // Ordinary surviving contacts can become fresh anchors after settling; an uncertain
         // palm or an epoch change requires a real all-up before any identities can be reused.
-        self = DeviceState(deferredSingles: deferredSingles, awaitingRawLift: waitForLift,
+        self = DeviceState(awaitingRawLift: waitForLift,
                            blockClickUntilLift: suppress, sessionConsumed: suppress)
     }
 
     mutating func cancelForButton() {
+        tracker = nil
+        restingPalm = nil
         tipTap = nil
         if !contacts.isEmpty { sessionConsumed = true }
     }
@@ -512,33 +454,9 @@ private struct DeviceState: Sendable {
     mutating func click(enabled: Set<Gesture>) -> [RecognitionEvent] {
         // Even an unassigned native button press owns this touch sequence until release.
         cancelForButton()
-        var events: [RecognitionEvent] = []
-        if let pending = pendingTap {
-            pendingTap = nil
-            if let event = pending.singleEvent { events.append(event) }
-        }
-        if !blockClickUntilLift, !awaitingRawLift, let gesture = Gesture.matching(.click(contacts.count)), enabled.contains(gesture) {
-            events.append(.recognized(gesture))
-        }
-        return events
-    }
-
-    mutating func flush(time: Double, tuning: RecognizerTuning) -> [RecognitionEvent] {
-        var events = flushDeferred(at: time)
-        // a session that started inside the window may still be a double tap; wait for it to end.
-        guard let pending = pendingTap, time - pending.end > tuning.doubleTapWindow, sessionStart == nil
-        else { return events }
-        pendingTap = nil
-        if let single = pending.singleEvent { events.append(single) }
-        return events
-    }
-
-    private mutating func flushDeferred(at time: Double) -> [RecognitionEvent] {
-        guard let first = deferredSingles.first, time >= first.deadline else { return [] }
-        let count = deferredSingles.prefix { time >= $0.deadline }.count
-        let events = deferredSingles.prefix(count).map(\.event)
-        deferredSingles.removeFirst(count)
-        return events
+        guard !blockClickUntilLift, !awaitingRawLift, let gesture = Gesture.matching(.click(contacts.count)),
+              enabled.contains(gesture) else { return [] }
+        return [.recognized(gesture)]
     }
 
     // MARK: - tiptap
@@ -546,39 +464,83 @@ private struct DeviceState: Sendable {
     private mutating func processTipTap(
         _ frame: TouchFrame, activeIDs: Set<Int>, landed: [TouchPoint], lifted: Set<Int>, tuning: RecognizerTuning, enabled: Set<Gesture>
     ) -> RecognitionEvent? {
+        guard tipTap != nil || restingPalm != nil || !landed.isEmpty else { return nil }
         let now = frame.timestamp
         var arrivals = newTipTapArrivals(landed, replacing: lifted, in: frame)
-        var next: TipTapCandidate?
+        if let proof = restingPalm, frame.ignoredPalmID != nil || !proof.anchors.isSubset(of: activeIDs)
+            || !CornerPalmFilter.remainsIsolated(proof.edge, in: frame.pressedTouches) {
+            restingPalm = nil
+        }
+        // A tap can finish in the very frame its successor lands. Validate its actual
+        // lift before using its palm identification to classify the new arrival.
+        var completed: RecognitionEvent?
+        if let current = tipTap, lifted.contains(current.tapper.id) {
+            completed = advanceTipTap(frame, activeIDs: activeIDs, landed: arrivals, lifted: lifted, tuning: tuning, enabled: enabled)
+        }
+        var next = makeTipTap(landed: arrivals, activeIDs: activeIDs, now: now, tuning: tuning, enabled: enabled)
+        var ambiguity: RecognitionEvent?
 
-        if frame.builtIn, frame.ignoredPalmID == nil, activeIDs.count == 4, !landed.isEmpty,
-           let corner = CornerPalmFilter.isolatedEdgeContact(in: frame.pressedTouches) {
-            let fingers = activeIDs.subtracting([corner.id])
-            let newFingers = landed.filter { $0.id != corner.id }
-            if newFingers.isEmpty, let c = tipTap, c.anchorIDs.count == 2, c.tapperIDs.count == 1,
-               c.side != nil, c.anchorIDs.union(c.tapperIDs) == fingers, c.palm == nil {
-                // An already-formed two-anchor tap gained a fourth, isolated contact.
-                tipTap?.palm = corner
-                arrivals = []
-            } else if newFingers.count == 1,
-                      var candidate = makeTipTap(landed: newFingers, activeIDs: fingers, now: now, tuning: tuning, enabled: enabled),
-                      candidate.side != nil {
-                candidate.palm = corner
-                next = candidate
-                // The corner may already have been provisionally assigned a finger role.
-                // Prefer the newly unambiguous tap; settle any actual lifted tapper normally.
-                if let c = tipTap, c.palm == nil, c.tapperIDs.isDisjoint(with: lifted),
-                   c.anchorIDs.contains(corner.id) || c.tapperIDs.contains(corner.id) {
-                    tipTap = nil
+        if frame.builtIn, frame.ignoredPalmID == nil, activeIDs.count == 4, !arrivals.isEmpty,
+           let edge = CornerPalmFilter.isolatedEdgeContact(in: frame.pressedTouches) {
+            let fingers = activeIDs.subtracting([edge.id])
+            let tapping = arrivals.filter { $0.id != edge.id }
+            let existing = tipTap
+            let edgeJoinedTap = existing.map { current in
+                tapping.isEmpty && current.fingerCount == 3 && current.side != nil && current.palm == nil
+                    && fingers.contains(current.tapper.id) && current.anchorStart.keys.allSatisfy(fingers.contains)
+            } ?? false
+            let projected = makeTipTap(landed: tapping, activeIDs: fingers, now: now, tuning: tuning, enabled: enabled)
+            if edgeJoinedTap || projected?.side != nil {
+                // At this instant the same contact sequence can also describe three resting fingers.
+                // Unconfirmed edge geometry alone cannot select a different shortcut.
+                let samePalm = restingPalm.map { proof in
+                    edge.id == proof.edge.id && projected.map { proof.anchors == Set($0.anchorStart.keys) } == true
+                } ?? false
+                if let raw = next, !samePalm {
+                    suppressedTapCounts.insert(4)
+                    if let mapped = raw.mappedGesture(in: enabled) ?? projected?.mappedGesture(in: enabled)
+                        ?? existing?.mappedGesture(in: enabled) {
+                        ambiguity = .rejected(mapped, reason: .ambiguousPalm)
+                    }
+                    if let existing, !lifted.contains(existing.tapper.id) { tipTap = nil }
+                    next = nil
+                    arrivals = []
+                } else if edgeJoinedTap {
+                    suppressedTapCounts.insert(4)
+                    tipTap?.palm = edge
+                    contacts[edge.id]?.wasTipTapPalm = true
+                    next = nil
+                    arrivals = []
+                } else {
+                    next = projected
+                    next?.palm = edge
+                    if let existing, !lifted.contains(existing.tapper.id),
+                       existing.anchorStart[edge.id] != nil || existing.tapper.id == edge.id {
+                        tipTap = nil
+                    }
                 }
             }
-            if tipTap?.palm?.id == corner.id || next != nil { contacts[corner.id]?.wasTipTapPalm = true }
         }
 
-        let event = advanceTipTap(frame, activeIDs: activeIDs, landed: arrivals, lifted: lifted, tuning: tuning, enabled: enabled)
-        if tipTap == nil, !arrivals.isEmpty || next != nil {
-            tipTap = next ?? makeTipTap(landed: arrivals, activeIDs: activeIDs, now: now, tuning: tuning, enabled: enabled)
+        // A finger initially mistaken for the tapper can become another anchor once it rests.
+        // Establish the new roles on the new arrival; no earlier candidate has fired.
+        if let old = tipTap, old.palm == nil, let next, next.anchorStart[old.tapper.id] != nil,
+           old.anchorStart.keys.allSatisfy({ next.anchorStart[$0] != nil }) {
+            tipTap = nil
         }
-        return event
+        let event = advanceTipTap(frame, activeIDs: activeIDs, landed: arrivals, lifted: lifted, tuning: tuning, enabled: enabled)
+        // An unassigned three-anchor TipTap or a palm-projected tap cannot become a four-finger tap.
+        if let next, next.fingerCount == 4 || next.palm != nil { suppressedTapCounts.insert(4) }
+        if tipTap == nil, let next {
+            // The arrival of a late edge can be ambiguous even when the original two-anchor
+            // direction is unassigned. Keep its physical roles until the tapper lifts.
+            let trackForPalm = frame.builtIn && next.fingerCount == 3 && next.side != nil
+            if trackForPalm || next.mappedGesture(in: enabled) != nil {
+                tipTap = next
+                if let palm = next.palm { contacts[palm.id]?.wasTipTapPalm = true }
+            }
+        }
+        return completed ?? event ?? ambiguity
     }
 
     /// An adjacent, co-located ID replacement of a known palm cannot initiate an opposite tap.
@@ -602,44 +564,23 @@ private struct DeviceState: Sendable {
     private mutating func advanceTipTap(
         _ frame: TouchFrame, activeIDs: Set<Int>, landed: [TouchPoint], lifted rawLifted: Set<Int>, tuning: RecognizerTuning, enabled: Set<Gesture>
     ) -> RecognitionEvent? {
-        guard var c = tipTap else { return nil }
+        guard let c = tipTap else { return nil }
         let now = frame.timestamp
         var lifted = rawLifted
         if let palm = c.palm, !CornerPalmFilter.remainsIsolated(palm, in: frame.pressedTouches) {
-            // A stable corner and the sole tapper may lift together, leaving both original anchors.
-            guard landed.isEmpty, activeIDs == c.anchorIDs, lifted == c.tapperIDs.union([palm.id]) else {
-                return reject(c, enabled: enabled, .cornerContactChanged)
-            }
+            // A stable corner and the tapper may lift together, leaving both original anchors.
+            guard landed.isEmpty, activeIDs.count == c.anchorStart.count, c.anchorStart.keys.allSatisfy(activeIDs.contains),
+                  lifted == [c.tapper.id, palm.id] else { return reject(c, enabled: enabled, .cornerContactChanged) }
             lifted.remove(palm.id)
         }
 
-        // If all original tappers have lifted, settle their tap before starting the
-        // newly landed one. Pairing requires both tappers to be present in one frame.
-        if !landed.isEmpty, c.tapperIDs.contains(where: { !c.liftedTappers.contains($0) && !lifted.contains($0) }) {
-            // with a single resting finger, a second tapping finger may land right after the first.
-            let canPair = c.anchorIDs.count == 1 && c.tapperIDs.count == 1 && landed.count == 1
-                && c.liftedTappers.isEmpty && now - c.startTime <= tuning.tipTapPairWindow
-            guard canPair else {
-                // A third finger joined the two existing contacts too late to pair.
-                // A lift and replacement in the same frame does not establish this overlap.
-                if landed.count == 1 && lifted.isEmpty, c.mappedGesture(in: enabled) != nil { rejectedThreeFingerTipTap = true }
-                return reject(c, enabled: enabled, .extraFingerLanded)
-            }
-            var pair = c
-            pair.tapperIDs.insert(landed[0].id)
-            pair.tapperX[landed[0].id] = landed[0].x
-            guard pair.mappedGesture(in: enabled) != nil else {
-                // A distinct third finger invalidates an already assigned one-finger TipTap.
-                if c.mappedGesture(in: enabled) != nil { rejectedThreeFingerTipTap = true }
-                return reject(c, enabled: enabled, .extraFingerLanded)
-            }
-            c = pair
+        if !landed.isEmpty, !lifted.contains(c.tapper.id) {
+            if lifted.isEmpty, c.mappedGesture(in: enabled) != nil { suppressedTapCounts.insert(activeIDs.count) }
+            return reject(c, enabled: enabled, .extraFingerLanded)
         }
-        if !lifted.isDisjoint(with: c.anchorIDs) {
-            // One of two anchors can leave with the sole tapper on the same hardware frame.
-            // The other original anchor must remain, without a replacement landing.
-            guard c.anchorIDs.count == 2, c.tapperIDs.count == 1, landed.isEmpty,
-                  lifted.count == 2, c.tapperIDs.isSubset(of: lifted) else {
+        if c.anchorStart.keys.contains(where: lifted.contains) {
+            // The measured shared-lift tolerance applies to two anchors, with one still down.
+            guard c.anchorStart.count == 2, landed.isEmpty, lifted.count == 2, lifted.contains(c.tapper.id) else {
                 return reject(c, enabled: enabled, .anchorLifted)
             }
         }
@@ -653,29 +594,28 @@ private struct DeviceState: Sendable {
         if anchorMovement > tuning.tipTapAnchorMaxMovement {
             // One supporting contact can briefly shift as the tapper lifts. All earlier
             // frames passed the normal limit, and the other original anchor must still be steady.
-            let isolatedLiftOff = c.anchorIDs.count == 2 && c.tapperIDs.count == 1 && landed.isEmpty
-                && lifted == c.tapperIDs && hasSteadyAnchor
+            let isolatedLiftOff = c.anchorStart.count == 2 && landed.isEmpty
+                && lifted == [c.tapper.id] && hasSteadyAnchor
             let limit = isolatedLiftOff ? tuning.tipTapAnchorLiftOffLimit : tuning.tipTapAnchorMaxMovement
             if anchorMovement > limit { return reject(c, enabled: enabled, .anchorMoved(anchorMovement, limit: limit)) }
         }
-        let tapperMovement = c.tapperIDs.reduce(0.0) { max($0, contacts[$1]?.maxDisplacement ?? 0) }
+        let tapperMovement = contacts[c.tapper.id]?.maxDisplacement ?? 0
         if tapperMovement > tuning.tipTapMaxMovement {
             return reject(c, enabled: enabled, .tapperMoved(tapperMovement, limit: tuning.tipTapMaxMovement))
         }
 
-        c.liftedTappers.formUnion(lifted.intersection(c.tapperIDs))
-        guard c.liftedTappers == c.tapperIDs else {
-            tipTap = c  // tapping finger(s) still down
-            return nil
-        }
+        guard lifted.contains(c.tapper.id) else { return nil }
         let duration = now - c.startTime
         if duration > tuning.tipTapMaxDuration {
             return reject(c, enabled: enabled, .tooLong(duration, limit: tuning.tipTapMaxDuration))
         }
         guard c.side != nil else {
-            return reject(c, enabled: enabled, .tappersOnBothSides)
+            return reject(c, enabled: enabled, .tapBetweenAnchors)
         }
         tipTap = nil
+        if let palm = c.palm, activeIDs.contains(palm.id), c.anchorStart.keys.allSatisfy(activeIDs.contains) {
+            restingPalm = (palm, Set(c.anchorStart.keys))
+        }
         guard let gesture = c.mappedGesture(in: enabled) else { return nil }
         sessionConsumed = true
         return .recognized(gesture)
@@ -684,32 +624,25 @@ private struct DeviceState: Sendable {
     private mutating func reject(_ c: TipTapCandidate, enabled: Set<Gesture>, _ reason: RejectionReason) -> RecognitionEvent? {
         tipTap = nil
         guard let gesture = c.mappedGesture(in: enabled) else { return nil }
-        if c.anchorIDs.count + c.tapperIDs.count == 3 { rejectedThreeFingerTipTap = true }
+        if c.fingerCount >= 3 { suppressedTapCounts.insert(c.fingerCount) }
+        if c.palm != nil { suppressedTapCounts.insert(c.fingerCount + 1) }
         return .rejected(gesture, reason: reason)
     }
 
-    /// starts a tiptap candidate when new finger(s) land while one or two fingers have been down long
-    /// enough. if the resting ones weren't down long enough, quietly skip: that happens on every
-    /// multi-finger scroll.
+    /// Build the physical interpretation before looking up the action. An unassigned shape
+    /// must not become a different shortcut just because that other shortcut is assigned.
     private mutating func makeTipTap(
         landed: [TouchPoint], activeIDs: Set<Int>, now: Double, tuning: RecognizerTuning, enabled: Set<Gesture>
     ) -> TipTapCandidate? {
-        let tapperIDs = Set(landed.map(\.id))
-        let anchorIDs = activeIDs.subtracting(tapperIDs)
-        guard !landed.isEmpty, (1...2).contains(anchorIDs.count), anchorIDs.count + landed.count <= 3,
-              anchorIDs.allSatisfy({ now - contacts[$0]!.landTime >= tuning.tipTapAnchorMinHold })
-        else { return nil }
+        guard landed.count == 1, let tapper = landed.first, (2...4).contains(activeIDs.count) else { return nil }
+        let anchors = activeIDs.subtracting([tapper.id])
+        guard anchors.allSatisfy({ now - contacts[$0]!.landTime >= tuning.tipTapAnchorMinHold }) else { return nil }
         let candidate = TipTapCandidate(
-            anchorIDs: anchorIDs, tapperIDs: tapperIDs, startTime: now,
-            anchorStart: anchorIDs.reduce(into: [:]) { $0[$1] = .init(x: contacts[$1]!.x, y: contacts[$1]!.y) },
-            tapperX: landed.reduce(into: [:]) { $0[$1.id] = $1.x }
+            anchorStart: anchors.reduce(into: [:]) { $0[$1] = .init(x: contacts[$1]!.x, y: contacts[$1]!.y) },
+            tapper: tapper, startTime: now
         )
-        // One arriving tapper can still turn into a mapped two-tapper chord within the pair window.
-        let canFormPair = anchorIDs.count == 1 && landed.count == 1
-            && candidate.mappedGesture(in: enabled, tappers: 2) != nil
-        guard candidate.mappedGesture(in: enabled) != nil || canFormPair else { return nil }
-        guard anchorIDs.allSatisfy({ now - contacts[$0]!.restingSince >= tuning.tipTapAnchorMinHold }) else {
-            if activeIDs.count == 3 { rejectedThreeFingerTipTap = true }
+        guard anchors.allSatisfy({ now - contacts[$0]!.restingSince >= tuning.tipTapAnchorMinHold }) else {
+            if candidate.mappedGesture(in: enabled) != nil { suppressedTapCounts.insert(candidate.fingerCount) }
             return nil
         }
         return candidate
@@ -745,46 +678,14 @@ private struct DeviceState: Sendable {
         return nil
     }
 
-    // MARK: - tap and double tap
-
-    private func canEndAsTap(fingers: Int) -> Bool {
-        !sessionConsumed && !(fingers == 3 && rejectedThreeFingerTipTap)
-    }
-
-    /// at the end of a session: was it a short, still tap with 3, 4 or 5 fingers?
     private func tapResult(duration: Double, tuning: RecognizerTuning, enabled: Set<Gesture>) -> RecognitionEvent? {
-        guard let gesture = Gesture.matching(.tap(sessionMaxFingers)) else { return nil }
-        let diagnostic = enabled.contains(gesture) ? gesture : gesture.doubleTap
-        guard let diagnostic, enabled.contains(diagnostic) else { return nil }
+        guard let gesture = Gesture.matching(.tap(sessionMaxFingers)), enabled.contains(gesture) else { return nil }
         if duration > tuning.tapMaxDuration {
-            return .rejected(diagnostic, reason: .tooLong(duration, limit: tuning.tapMaxDuration))
+            return .rejected(gesture, reason: .tooLong(duration, limit: tuning.tapMaxDuration))
         }
         if sessionMaxMovement > tuning.tapMaxMovement {
-            return .rejected(diagnostic, reason: .moved(sessionMaxMovement, limit: tuning.tapMaxMovement))
+            return .rejected(gesture, reason: .moved(sessionMaxMovement, limit: tuning.tapMaxMovement))
         }
-        // Keep duration/movement diagnostics even when a rejected TipTap rules out delivery.
-        return canEndAsTap(fingers: sessionMaxFingers) ? .recognized(gesture) : nil
-    }
-
-    /// end of session: pairs the tap with a pending single tap (double tap), or holds it back if needed.
-    private mutating func resolveTap(
-        _ tap: RecognitionEvent?, sessionStart: Double, now: Double, tuning: RecognizerTuning, enabled: Set<Gesture>
-    ) -> [RecognitionEvent] {
-        var events: [RecognitionEvent] = []
-        if let pending = pendingTap {
-            pendingTap = nil
-            if case .recognized(let gesture)? = tap, gesture == pending.gesture,
-               sessionStart - pending.end <= tuning.doubleTapWindow, let double = gesture.doubleTap {
-                return [.recognized(double)]
-            }
-            if let event = pending.singleEvent { events.append(event) }
-        }
-        if case .recognized(let gesture)? = tap, let double = gesture.doubleTap, enabled.contains(double) {
-            pendingTap = PendingTap(gesture: gesture, end: now, fingers: sessionMaxFingers,
-                                    singleEvent: enabled.contains(gesture) ? tap : nil)
-            return events
-        }
-        if let tap { events.append(tap) }
-        return events
+        return suppressedTapCounts.contains(sessionMaxFingers) ? nil : .recognized(gesture)
     }
 }

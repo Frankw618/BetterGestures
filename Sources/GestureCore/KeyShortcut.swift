@@ -24,10 +24,10 @@ public struct KeyShortcut: Sendable, Equatable, CustomStringConvertible {
         case multipleKeys(String)
     }
 
-    public var modifiers: Modifiers
-    public var keyCode: UInt16
+    public let modifiers: Modifiers
+    public let keyCode: UInt16
     /// the original text, for logs and menus.
-    public var text: String
+    public let text: String
 
     public init(modifiers: Modifiers, keyCode: UInt16, text: String) {
         self.modifiers = modifiers

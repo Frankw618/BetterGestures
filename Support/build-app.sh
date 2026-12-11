@@ -34,8 +34,9 @@ else
 fi
 
 cd "$ROOT"
-mkdir -p "$OUTPUT"
 OUTPUT=${OUTPUT:A}
+xcrun swift "$ROOT/Support/publish-app.swift" --check-destination "$OUTPUT/BetterGestures.app"
+mkdir -p "$OUTPUT"
 swift build -c "$CONFIG" $ARCH_FLAGS
 BIN_DIR=$(swift build -c "$CONFIG" $ARCH_FLAGS --show-bin-path)
 

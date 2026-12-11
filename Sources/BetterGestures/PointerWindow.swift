@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import Darwin
 import os
 
 /// A ready task wakes immediately. Only an outstanding task needs a periodic generation
@@ -47,7 +46,14 @@ struct PendingWindowShortcut: Sendable {
         }) -> Bool {
             guard let record = info(id)?.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id })
             else { return false }
-            return record[kCGWindowOwnerPID as String] as? pid_t == pid && record[kCGWindowIsOnscreen as String] as? Bool == true
+            return record[kCGWindowOwnerPID as String] as? pid_t == pid && Self.visibility(in: record) == true
+        }
+
+        /// Quartz omits this key for offscreen windows. Numeric values cannot prove visibility.
+        static func visibility(in record: NSDictionary) -> Bool? {
+            guard let raw = record[kCGWindowIsOnscreen as String] else { return false }
+            guard CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID() else { return nil }
+            return (raw as! Bool)
         }
     }
 
@@ -65,11 +71,15 @@ struct PendingWindowShortcut: Sendable {
 
     static func captureTarget(at point: CGPoint, original: [Window], until deadline: DispatchTime,
                               while isCurrent: @escaping @Sendable () -> Bool = { true },
+                              trace: RouteTrace? = nil,
                               hit: @escaping @MainActor @Sendable (CGPoint) -> CGWindowID? = interactiveWindow(at:),
                               info: @escaping @Sendable (CGWindowListOption, CGWindowID) -> [NSDictionary]? = windowInfo)
         -> @Sendable () -> Result<Window, CaptureFailure>? {
         captureOnMain(until: deadline, while: isCurrent) {
-            verifiedTarget(at: point, original: original, hit: hit(point),
+            trace?.mark("hit.begin")
+            let window = hit(point)
+            trace?.mark(window == nil ? "hit.none" : "hit.end")
+            return verifiedTarget(at: point, original: original, hit: window,
                            canContinue: { DispatchTime.now() < deadline && isCurrent() }, info: info)
         }
     }
@@ -92,13 +102,12 @@ struct PendingWindowShortcut: Sendable {
         // Including a relative window can also return an offscreen window. Core Graphics
         // documents an absent kCGWindowIsOnscreen as offscreen. A malformed value has no
         // visibility meaning; only then use the old on-screen inventory after a matching prefix.
-        guard let record = records.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == hit }),
-              let visible = record[kCGWindowIsOnscreen as String] else { return .failure(.changed) }
-        guard CFGetTypeID(visible as CFTypeRef) == CFBooleanGetTypeID() else {
+        guard let record = records.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == hit }) else { return .failure(.changed) }
+        guard let visible = Window.visibility(in: record) else {
             guard canContinue() else { return .failure(.unavailable) }
             return reconcile(info(.optionOnScreenOnly, kCGNullWindowID))
         }
-        return (visible as! Bool) ? result : .failure(.changed)
+        return visible ? result : .failure(.changed)
     }
 
     static func sameStack(_ original: [Window], _ current: [Window], through index: Int?) -> Bool {
@@ -110,19 +119,43 @@ struct PendingWindowShortcut: Sendable {
         windowInfo(.optionOnScreenOnly, kCGNullWindowID).map { windows(at: point, in: $0) }
     }
 
+    /// A detached toolbar and its host must both have existed when the gesture was recognized.
+    /// The host's content bounds need not cover the toolbar (for example in full screen).
+    struct Inventory: Sendable {
+        private(set) var covering: [Window] = []
+        private(set) var visible = Set<Window>()
+
+        init(at point: CGPoint, records: [NSDictionary]) {
+            for record in records {
+                guard let window = listedWindow(record) else { continue }
+                visible.insert(window)
+                if covers(point, record: record) { covering.append(window) }
+            }
+        }
+    }
+
+    static func inventory(at point: CGPoint) -> Inventory? {
+        windowInfo(.optionOnScreenOnly, kCGNullWindowID).map { Inventory(at: point, records: $0) }
+    }
+
     private static func windowInfo(_ options: CGWindowListOption, _ relativeTo: CGWindowID) -> [NSDictionary]? {
         CGWindowListCopyWindowInfo(options, relativeTo) as? [NSDictionary]
     }
 
     private static func windows(at point: CGPoint, in records: [NSDictionary]) -> [Window] {
-        // IDs, owners and bounds are public metadata. No pixels, titles or screen capture.
-        records.compactMap { record in
-            guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds), frame.contains(point),
-                  let id = record[kCGWindowNumber as String] as? CGWindowID,
-                  let pid = record[kCGWindowOwnerPID as String] as? pid_t else { return nil }
-            return Window(id: id, pid: pid)
-        }
+        records.compactMap { covers(point, record: $0) ? listedWindow($0) : nil }
+    }
+
+    private static func listedWindow(_ record: NSDictionary) -> Window? {
+        guard let id = record[kCGWindowNumber as String] as? CGWindowID,
+              let pid = record[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+        return Window(id: id, pid: pid)
+    }
+
+    private static func covers(_ point: CGPoint, record: NSDictionary) -> Bool {
+        guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+        return frame.contains(point)
     }
 
     static func captureOnMain<Value: Sendable>(until deadline: DispatchTime,
@@ -144,22 +177,169 @@ struct PendingWindowShortcut: Sendable {
     }
 }
 
-/// A background window is a legitimate mouse target. Remember its identity separately from the
-/// foreground app, which receives the global Command transitions.
+/// An auxiliary toolbar can have its own WindowServer number while its AX controls
+/// are children of a different, numbered document window. Keep both identities and
+/// the original stack; a newly exposed window cannot take over a queued gesture.
+struct ToolbarWindowBinding: Sendable {
+    typealias Window = PendingWindowShortcut.Window
+    static let log = Logger(subsystem: "dev.ozberk.BetterGestures", category: "toolbar-routing")
+    let host: Window
+    private let hit: Window
+    private let point: CGPoint
+    private let original: [Window]
+
+    static func capture(hit: Window, at point: CGPoint, original: [Window], until deadline: DispatchTime,
+                        while isCurrent: @escaping @Sendable () -> Bool) -> Self? {
+        guard original.contains(hit), hit.pid > 0, isCurrent(), DispatchTime.now() < deadline else { return nil }
+        let lookup = WindowLookup(until: deadline, canContinue: isCurrent)
+        guard let host = lookup.toolbarHost(at: point, for: hit),
+              let binding = Self(hit: hit, host: host, point: point, original: original),
+              binding.matchesStack(PendingWindowShortcut.windows(at: point)), isCurrent(),
+              DispatchTime.now() < deadline else { return nil }
+        return binding
+    }
+
+    init?(hit: Window, host: Window, point: CGPoint, original: [Window]) {
+        guard hit.pid == host.pid, hit != host, let hitIndex = original.firstIndex(of: hit) else { return nil }
+        // A detached toolbar can extend beyond its document's frame.
+        let hostIndex = original.firstIndex(of: host)
+        if let hostIndex, hostIndex <= hitIndex { return nil }
+        self.hit = hit
+        self.host = host
+        self.point = point
+        self.original = Array(original[...(hostIndex ?? hitIndex)])
+    }
+
+    func matchesStack(_ current: [Window]?) -> Bool {
+        current?.starts(with: original) == true
+    }
+
+    func stillBound(hitNumber: CGWindowID?, readHost: () -> Window?, readStack: () -> [Window]?) -> Bool {
+        let reason: String
+        if hitNumber != hit.id { reason = "pointerHitChanged" }
+        else if readHost() != host { reason = "hostUnconfirmed" }
+        else if !matchesStack(readStack()) { reason = "windowStackChanged" }
+        else { return true }
+        Self.log.notice("refused toolbar pid=\(hit.pid) hit=\(hit.id) host=\(host.id) stage=\(reason, privacy: .public)")
+        return false
+    }
+
+    func isCurrent(until deadline: DispatchTime, while isCurrent: @escaping @Sendable () -> Bool) -> Bool {
+        guard isCurrent(), DispatchTime.now() < deadline else { return false }
+        let number: CGWindowID?
+        if Thread.isMainThread {
+            number = MainActor.assumeIsolated { PendingWindowShortcut.interactiveWindow(at: point) }
+        } else {
+            number = PendingWindowShortcut.captureOnMain(until: deadline, while: isCurrent) {
+                PendingWindowShortcut.interactiveWindow(at: point)
+            }()
+        }
+        guard isCurrent() else { return false }
+        let lookup = WindowLookup(until: deadline, canContinue: isCurrent)
+        return stillBound(hitNumber: number, readHost: { lookup.toolbarHost(at: point, for: hit) },
+                          readStack: { PendingWindowShortcut.windows(at: point) }) && isCurrent() && DispatchTime.now() < deadline
+    }
+}
+
+/// Starting with the actual AX hit, walk only its parent edges. A toolbar in a
+/// webpage, sheet, popover or standalone panel cannot identify another window.
+struct ToolbarHostResolver<Element: Equatable> {
+    typealias Window = PendingWindowShortcut.Window
+    let owner: (Element) -> pid_t?
+    let role: (Element) -> WindowRead<String>
+    let number: (Element) -> WindowRead<CGWindowID>
+    let parent: (Element) -> WindowRead<Element>
+    let topLevel: (Element) -> WindowRead<Element>
+    let children: (Element) -> WindowRead<[Element]>
+    let isDocumentWindow: (Element) -> Bool
+    let excludesDirectSurface: () -> Bool
+    let canContinue: () -> Bool
+
+    func host(containing element: Element, for hit: Window, via declaredGroup: Element? = nil) -> Window? {
+        var visited = [Element]()
+        var numbers = Set<CGWindowID>()
+        var sawToolbar = false
+        var node = element
+        for _ in 0..<32 {
+            guard canContinue(), !visited.contains(node), owner(node) == hit.pid,
+                  case .value(let role) = role(node) else { return nil }
+            let id = number(node)
+            switch role {
+            case kAXWindowRole:
+                guard declaredGroup.map(visited.contains) != false,
+                      numbers.contains(hit.id), case .value(let host) = id,
+                      host != hit.id, numbers.isSubset(of: [hit.id, host]),
+                      isDocumentWindow(node), canContinue() else { return nil }
+                if sawToolbar {
+                    switch topLevel(element) {
+                    case .value(let top):
+                        if top != node {
+                            guard visited.contains(top), case .value(kAXGroupRole) = self.role(top),
+                                  declaredGroup == nil || declaredGroup == top else { return nil }
+                        }
+                    case .unavailable(.noValue), .unavailable(.unsupported): break
+                    case .unavailable: return nil
+                    }
+                } else {
+                    guard let declaredGroup, let index = visited.firstIndex(of: declaredGroup),
+                          declaresToolbar(for: element, group: declaredGroup, hit: hit),
+                          stillConnected(Array(visited[index...]) + [node]) else { return nil }
+                }
+                guard canContinue(), excludesDirectSurface(), canContinue() else { return nil }
+                return Window(id: host, pid: hit.pid)
+            case kAXToolbarRole: sawToolbar = true
+            case kAXSheetRole, kAXDrawerRole, kAXPopoverRole, kAXMenuRole, kAXMenuBarRole, kAXHelpTagRole,
+                 kAXApplicationRole, "AXWebArea":
+                return nil
+            default: break
+            }
+            switch id {
+            case .value(let number): numbers.insert(number)
+            case .unavailable(.noValue), .unavailable(.unsupported): break
+            case .unavailable: return nil
+            }
+            visited.append(node)
+            guard canContinue(), case .value(let next) = parent(node) else { return nil }
+            node = next
+        }
+        return nil
+    }
+
+    // A native tab strip may sit alongside the toolbar. Only inspect direct
+    // children of its own declared AXWindow/AXTopLevelUIElement container.
+    private func declaresToolbar(for element: Element, group: Element, hit: Window) -> Bool {
+        guard canContinue(), case .value(group) = topLevel(element), case .value(hit.id) = number(group),
+              case .value(let items) = children(group) else { return false }
+        for child in items.prefix(32) {
+            guard canContinue() else { return false }
+            if case .value(kAXToolbarRole) = role(child), owner(child) == hit.pid,
+               case .value(hit.id) = number(child), case .value(group) = parent(child) { return true }
+        }
+        return false
+    }
+
+    private func stillConnected(_ path: [Element]) -> Bool {
+        for (child, expected) in zip(path, path.dropFirst()) {
+            guard canContinue(), case .value(expected) = parent(child) else { return false }
+        }
+        return canContinue()
+    }
+}
+
+/// A background window is a legitimate mouse target. Track its identity separately from
+/// the foreground application used to validate the queued action.
 struct PointerClickTarget: Equatable, Sendable {
     let window: CGWindowID?
     let foregroundPID: pid_t?
     let foregroundBundleID: String?
 
     static func capture(at point: CGPoint, until deadline: DispatchTime,
-                        while isCurrent: @escaping @Sendable () -> Bool = { true },
-                        accepting: @escaping @MainActor @Sendable (Self) -> Bool = { _ in true }) -> @Sendable () -> Self? {
+                        while isCurrent: @escaping @Sendable () -> Bool = { true }) -> @Sendable () -> Self? {
         PendingWindowShortcut.captureOnMain(until: deadline, while: isCurrent) {
             let foreground = NSWorkspace.shared.frontmostApplication
             guard DispatchTime.now() < deadline, isCurrent() else { return nil }
-            let target = Self(window: PendingWindowShortcut.interactiveWindow(at: point),
-                              foregroundPID: foreground?.processIdentifier, foregroundBundleID: foreground?.bundleIdentifier)
-            return accepting(target) ? target : nil
+            return Self(window: PendingWindowShortcut.interactiveWindow(at: point),
+                        foregroundPID: foreground?.processIdentifier, foregroundBundleID: foreground?.bundleIdentifier)
         }
     }
 
@@ -206,12 +386,13 @@ struct WindowGeometry {
     /// Only unnumbered lookups need the initial CG check. Enumerating AX windows and their
     /// children may take time; validate the frame again before matching the candidate frames.
     static func surface<Element>(for target: PendingWindowShortcut.Window, requiringUniqueGeometry: Bool,
+                                 initialGeometry: [Self]? = nil,
                                  canContinue: () -> Bool, geometry: () -> [Self]?,
                                  axSurfaces: () -> Surfaces<Element>?, frameOf: (Element) -> CGRect?,
                                  validate: (Element) -> WindowSurface<Element>?) -> WindowSurface<Element>? {
         guard canContinue() else { return nil }
         if requiringUniqueGeometry {
-            guard let records = geometry(), uniqueFrame(for: target, in: records) != nil else { return nil }
+            guard let records = initialGeometry ?? geometry(), uniqueFrame(for: target, in: records) != nil else { return nil }
         }
         guard canContinue(), let surfaces = axSurfaces(), canContinue() else { return nil }
         switch surfaces {
@@ -245,257 +426,6 @@ struct WindowGeometry {
     }
 }
 
-/// A single gesture's AX reads and focus changes share its original dispatch deadline.
-final class WindowLookup {
-    let deadline: DispatchTime
-    let canContinue: @Sendable () -> Bool
-    private var batchImplemented = true
-    // Optional HIServices export. An unavailable getter never weakens the public geometry proof.
-    private typealias GetWindowNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
-    private static let getWindowNumber: GetWindowNumber? = {
-        guard let image = dlopen(nil, RTLD_LAZY) else { return nil }
-        defer { dlclose(image) }
-        guard let symbol = dlsym(image, "_AXUIElementGetWindow") else { return nil }
-        return unsafeBitCast(symbol, to: GetWindowNumber.self)
-    }()
-
-    func match(_ window: AXUIElement, to target: PendingWindowShortcut.Window, requiringNumber: Bool = false,
-               geometryMatches: () -> Bool) -> WindowIdentityMatch? {
-        guard let owner = owner(of: window), owner == target.pid else { return nil }
-        let number = windowNumber(of: window)
-        guard isCurrent else { return nil }
-        return WindowGeometry.match(target, ownerPID: owner, windowNumber: number, requiringNumber: requiringNumber,
-                                    geometryMatches: geometryMatches)
-    }
-
-    private func windowNumber(of element: AXUIElement) -> CGWindowID? {
-        var number = kCGNullWindowID
-        guard prepare(element), Self.getWindowNumber?(element, &number) == .success,
-              number != kCGNullWindowID else { return nil }
-        return number
-    }
-
-    init(until deadline: DispatchTime, canContinue: @escaping @Sendable () -> Bool) {
-        self.deadline = deadline
-        self.canContinue = canContinue
-    }
-
-    var isCurrent: Bool { canContinue() }
-
-    private var remainingSeconds: Double {
-        let now = DispatchTime.now().uptimeNanoseconds
-        let end = deadline.uptimeNanoseconds
-        return end > now ? Double(end - now) / 1_000_000_000 : 0
-    }
-
-    func systemFocusedElement() -> WindowRead<AXUIElement> {
-        ShortcutRoutingPlatform.recordFocus()
-        let system = AXUIElementCreateSystemWide()
-        return WindowSystemQuery.read(remainingSeconds: remainingSeconds,
-            setTimeout: { AXUIElementSetMessagingTimeout(system, $0) == .success },
-            isCurrent: { self.isCurrent }, read: { readElement(system, kAXFocusedUIElementAttribute) })
-    }
-
-    func prepare(_ element: AXUIElement) -> Bool {
-        guard isCurrent else { return false }
-        let remaining = Float(remainingSeconds)
-        guard remaining > 0 else { return false }
-        if remaining >= WindowSystemQuery.messageLimit { return true }
-        return AXUIElementSetMessagingTimeout(element, remaining) == .success
-    }
-
-    func waitForFocusPoll() {
-        Thread.sleep(forTimeInterval: min(0.015, remainingSeconds))
-    }
-
-    func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-        if case .value(let value) = readAttribute(element, name) { return value }
-        return nil
-    }
-
-    func readAttribute(_ element: AXUIElement, _ name: String) -> WindowRead<CFTypeRef> {
-        guard isCurrent else { return .unavailable(.timedOut) }
-        guard prepare(element) else { return .unavailable(.axError(AXError.cannotComplete.rawValue)) }
-        var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
-        guard isCurrent else { return .unavailable(.timedOut) }
-        return .attribute(error: error, value: value)
-    }
-
-    func readElement(_ element: AXUIElement, _ name: String) -> WindowRead<AXUIElement> {
-        switch readAttribute(element, name) {
-        case .value(let value):
-            guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable(.invalidValue) }
-            return .value(value as! AXUIElement)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
-    }
-
-    func elements(_ element: AXUIElement, _ name: String) -> WindowRead<[AXUIElement]> {
-        switch readAttribute(element, name) {
-        case .value(let value):
-            guard CFGetTypeID(value) == CFArrayGetTypeID(), let children = value as? [AnyObject],
-                  children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else {
-                return .unavailable(.invalidValue)
-            }
-            return .value(children.map { $0 as! AXUIElement })
-        case .unavailable(let reason): return .unavailable(reason)
-        }
-    }
-
-    func readRole(_ element: AXUIElement) -> WindowRead<String> {
-        readString(element, kAXRoleAttribute)
-    }
-
-    func readString(_ element: AXUIElement, _ name: String) -> WindowRead<String> {
-        readAttribute(element, name).string
-    }
-
-    func readBoolean(_ element: AXUIElement, _ name: String) -> WindowRead<Bool> {
-        readAttribute(element, name).boolean
-    }
-
-    var surfaceResolver: WindowSurfaceResolver<AXUIElement> {
-        .init(role: readRole, elementAttribute: readElement, hasDirectChild: { window, child in
-            switch self.readAttribute(window, kAXChildrenAttribute) {
-            case .value(let value):
-                guard CFGetTypeID(value) == CFArrayGetTypeID(), let children = value as? [AnyObject],
-                      children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else {
-                    return .unavailable(.invalidValue)
-                }
-                return .value(children.contains { CFEqual($0, child) })
-            case .unavailable(let reason): return .unavailable(reason)
-            }
-        }, canContinue: { self.isCurrent })
-    }
-
-    func owner(of element: AXUIElement) -> pid_t? {
-        var pid: pid_t = 0
-        guard prepare(element), AXUIElementGetPid(element, &pid) == .success, isCurrent else { return nil }
-        return pid
-    }
-
-    /// Some AX servers implement only the individual reads, or omit a value in a batch.
-    func pair<Result>(_ element: AXUIElement, _ first: String, _ second: String,
-                      decode: (CFTypeRef, CFTypeRef) -> Result?) -> Result? {
-        if batchImplemented {
-            guard prepare(element) else { return nil }
-            var raw: CFArray?
-            let error = AXUIElementCopyMultipleAttributeValues(element, [first, second] as CFArray, [], &raw)
-            switch error {
-            case .success:
-                if let values = raw as? [AnyObject], values.count == 2,
-                   let result = decode(values[0], values[1]) { return result }
-            case .notImplemented:
-                batchImplemented = false
-            case .attributeUnsupported, .noValue, .illegalArgument, .failure:
-                break
-            default:
-                return nil
-            }
-        }
-        guard let a = attribute(element, first), let b = attribute(element, second) else { return nil }
-        return decode(a, b)
-    }
-
-    /// AXWindows may omit an attached sheet or drawer. Look only at window surfaces and
-    /// their attached surfaces. Controls inside the document do not select the recipient.
-    func surface(in app: AXUIElement, matching target: PendingWindowShortcut.Window,
-                 requiringUniqueGeometry: Bool = false, requireCompleteInventory: Bool = false) -> WindowSurface<AXUIElement>? {
-        WindowGeometry.surface(for: target, requiringUniqueGeometry: requiringUniqueGeometry,
-            canContinue: { isCurrent }, geometry: { ownedGeometry(for: target.pid) },
-            axSurfaces: { surfaces(in: app, target: target, requiringUniqueGeometry: requiringUniqueGeometry,
-                                   requireCompleteInventory: requireCompleteInventory) },
-            frameOf: frame, validate: { element in
-                guard self.match(element, to: target, geometryMatches: { true }) != nil,
-                      case .value(let role) = self.readRole(element),
-                      let kind = WindowSurfaceKind(role: role) else { return nil }
-                return WindowSurface(element: element, kind: kind)
-            })
-    }
-
-    private func surfaces(in app: AXUIElement, target: PendingWindowShortcut.Window,
-                          requiringUniqueGeometry: Bool, requireCompleteInventory: Bool) -> WindowGeometry.Surfaces<AXUIElement>? {
-        ShortcutRoutingPlatform.recordWindowListRead()
-        guard case .value(let windows) = elements(app, kAXWindowsAttribute) else { return nil }
-        func numberedSurface(_ element: AXUIElement) -> WindowSurface<AXUIElement>? {
-            guard windowNumber(of: element) == target.id, owner(of: element) == target.pid,
-                  case .value(let role) = readRole(element), let kind = WindowSurfaceKind(role: role) else { return nil }
-            return .init(element: element, kind: kind)
-        }
-        if !requiringUniqueGeometry {
-            for window in windows {
-                guard isCurrent else { return nil }
-                if let match = numberedSurface(window) { return .numbered(match) }
-            }
-        }
-        var candidates = windows
-        for window in windows {
-            guard isCurrent else { return nil }
-            let children: [AXUIElement]
-            switch elements(window, kAXChildrenAttribute) {
-            case .value(let value): children = value
-            case .unavailable: if requireCompleteInventory { return nil }; children = []
-            }
-            for child in children {
-                guard isCurrent else { return nil }
-                guard case .value(let role) = readRole(child) else {
-                    if requireCompleteInventory { return nil }
-                    continue
-                }
-                guard let kind = WindowSurfaceKind(role: role),
-                      kind == .sheet || kind == .drawer else { continue }
-                if !requiringUniqueGeometry, let match = numberedSurface(child) { return .numbered(match) }
-                if !candidates.contains(where: { CFEqual($0, child) }) { candidates.append(child) }
-            }
-        }
-        return .candidates(candidates)
-    }
-
-    private func ownedGeometry(for pid: pid_t) -> [WindowGeometry]? {
-        guard isCurrent, let records = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID)
-            as? [NSDictionary] else { return nil }
-        // Include offscreen siblings: a hidden window may occupy the same frame.
-        var owned: [WindowGeometry] = []
-        for record in records where record[kCGWindowOwnerPID as String] as? pid_t == pid {
-            guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds),
-                  let id = record[kCGWindowNumber as String] as? CGWindowID else { return nil }
-            owned.append(WindowGeometry(window: .init(id: id, pid: pid), frame: frame))
-        }
-        return owned
-    }
-
-    private func frame(_ window: AXUIElement) -> CGRect? {
-        pair(window, kAXPositionAttribute, kAXSizeAttribute) { position, size in
-            guard CFGetTypeID(position) == AXValueGetTypeID(),
-                  CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
-            var origin = CGPoint.zero
-            var extent = CGSize.zero
-            guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-                  AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
-            return CGRect(origin: origin, size: extent)
-        }
-    }
-
-    /// Inverse of the pointer hit lookup, for a surface obtained from the keyboard focus.
-    /// With no AX window number, prove a unique match in both complete owner inventories.
-    func identity(of surface: AXUIElement) -> PendingWindowShortcut.Window? {
-        guard let pid = owner(of: surface), pid > 0 else { return nil }
-        if let number = windowNumber(of: surface) {
-            let window = PendingWindowShortcut.Window(id: number, pid: pid)
-            return isCurrent && window.isOnScreen() ? window : nil
-        }
-        guard let bounds = frame(surface), let records = ownedGeometry(for: pid) else { return nil }
-        let matches = records.filter { $0.frame == bounds }
-        guard matches.count == 1, let window = matches.first?.window, window.isOnScreen(),
-              let verified = self.surface(in: AXUIElementCreateApplication(pid), matching: window,
-                                          requiringUniqueGeometry: true, requireCompleteInventory: true),
-              CFEqual(verified.element, surface), isCurrent else { return nil }
-        return window
-    }
-}
-
 /// All routing uses the one window captured by AppKit. A key window usually needs only
 /// the system focused element's top-level surface and its WindowServer identity.
 final class PointerWindow {
@@ -510,21 +440,40 @@ final class PointerWindow {
         lookup = WindowLookup(until: deadline, canContinue: canContinue)
     }
 
-    func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool) -> Bool {
-        focus(while: isCurrent, permitsActivation: permitsActivation, willActivate: {})
+    enum ActivationWrite: CaseIterable {
+        case makeMain, makeFrontmost, raise
+
+        static func perform(permits: (Self) -> Bool, prepare: (Self) -> Bool = { _ in true },
+                            write: (Self) -> Void) -> Bool {
+            for step in allCases {
+                guard permits(step), prepare(step) else { return false }
+                write(step)
+            }
+            return true
+        }
     }
 
-    func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool, willActivate: () -> Void) -> Bool {
+    func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool,
+               willWrite: (ActivationWrite) -> Void = { _ in }) -> Bool {
         WindowFocus.ensure(isCurrent: isCurrent, readFocus: focusResult, activate: {
-            guard let surface = lookup.surface(in: app, matching: target), let window = containingWindow(for: surface),
-                  lookup.prepare(window), target.isOnScreen(), permitsActivation() else { return false }
-            willActivate()
-            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-            guard lookup.prepare(app), permitsActivation() else { return false }
-            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-            guard lookup.prepare(window), permitsActivation() else { return false }
-            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-            guard lookup.isCurrent else { return false }
+            guard let surface = lookup.surface(in: app, matching: target), let window = containingWindow(for: surface) else { return false }
+            let activated = ActivationWrite.perform(permits: { step in
+                lookup.isCurrent && (step != .makeMain || target.isOnScreen()) && permitsActivation()
+            }, prepare: { step in
+                // Permission checks can wait for AX or AppKit. Use the budget left after them.
+                lookup.prepare(step == .makeFrontmost ? app : window) && lookup.isCurrent
+            }, write: { step in
+                willWrite(step)
+                switch step {
+                case .makeMain:
+                    AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                case .makeFrontmost:
+                    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                case .raise:
+                    AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                }
+            })
+            guard activated, lookup.isCurrent else { return false }
             geometryProof.activationAttempted(on: surface.element)
             return true
         }, wait: lookup.waitForFocusPoll)

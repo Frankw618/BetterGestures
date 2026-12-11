@@ -38,7 +38,7 @@ struct GestureGlyph: View {
                 }
             }
 
-            /// small mark in the top right corner (e.g. "2×", a timer).
+            /// small mark in the top right corner.
             func badge(_ content: Text) {
                 context.draw(content.font(.system(size: 8, weight: .bold)).foregroundStyle(ink),
                              at: CGPoint(x: pad.maxX - 7, y: pad.minY + 7))
@@ -53,9 +53,6 @@ struct GestureGlyph: View {
             switch gesture.kind {
             case .tap(let fingers):
                 row(fingers, center: CGPoint(x: mid.x, y: mid.y + (fingers == 5 ? 1 : 0)), tap: true)
-            case .doubleTap(let fingers):
-                row(fingers, center: CGPoint(x: mid.x - 2, y: mid.y + CGFloat(fingers - 1)), tap: true)
-                badge(Text(verbatim: "2×"))
             case .click(let fingers): badged(fingers, "cursorarrow.click")
             case .hold(let fingers): badged(fingers, "timer")
             case .tipTap(let layout, let right):
@@ -68,10 +65,11 @@ struct GestureGlyph: View {
                     finger(CGPoint(x: mid.x - side * 12, y: mid.y + 2))
                     finger(CGPoint(x: mid.x - side * 3, y: mid.y))
                     finger(CGPoint(x: mid.x + side * 11, y: mid.y - 2), tap: true)
-                case .twoTappers:
-                    finger(CGPoint(x: mid.x - side * 11, y: mid.y + 2))
-                    finger(CGPoint(x: mid.x + side * 2, y: mid.y - 1), tap: true)
-                    finger(CGPoint(x: mid.x + side * 13, y: mid.y - 2), tap: true)
+                case .threeAnchors:
+                    finger(CGPoint(x: mid.x - side * 16, y: mid.y + 2))
+                    finger(CGPoint(x: mid.x - side * 7, y: mid.y))
+                    finger(CGPoint(x: mid.x + side * 2, y: mid.y))
+                    finger(CGPoint(x: mid.x + side * 15, y: mid.y - 2), tap: true)
                 }
             }
         }

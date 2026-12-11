@@ -18,6 +18,9 @@ struct TrackpadPress: Sendable, Equatable {
     }
 }
 
+/// Availability of native button edges, independent of how the touch pipeline receives them.
+enum TrackpadButtonObservation { case interrupted, resumed, nativeUp }
+
 /// Captures a trackpad button press and its matching drags and release when a mapped
 /// click gesture uses the press. The event tap's thread owns the captured-button state.
 final class InputFilter: @unchecked Sendable {
@@ -52,9 +55,27 @@ final class InputFilter: @unchecked Sendable {
     private let dragPolicy = OSAllocatedUnfairLock(initialState: DragPolicy())
 
     private let handlePress: @Sendable (TrackpadPress, TrackpadPress.Phase) -> Bool
+    private let observeButtons: @Sendable (TrackpadButtonObservation) -> Void
     private let hardwareButtonDown: @Sendable (CGMouseButton) -> Bool
-    private let clickDevices = OSAllocatedUnfairLock(initialState: (map: [UInt64: UInt64](), generation: UInt64(0)))
-    private var tap: CFMachPort?
+    private struct ClickDevices {
+        let map: [UInt64: UInt64]
+        var generation: UInt64
+        let aliases: [UInt64: Set<UInt64>]
+        var routes: DragOwnership.Devices { (map, generation) }
+
+        init(_ map: [UInt64: UInt64], generation: UInt64) {
+            self.map = map
+            self.generation = generation
+            aliases = map.reduce(into: [:]) { result, entry in
+                result[entry.value, default: []].insert(entry.key)
+            }
+        }
+    }
+    private let clickDevices = OSAllocatedUnfairLock(initialState: ClickDevices([:], generation: 0))
+    // The event thread owns the port and its outstanding button state. Only
+    // publish a replacement after its source is attached and ready to observe.
+    private let publishedTap = OSAllocatedUnfairLock<(any InputEventTap)?>(initialState: nil)
+    @MainActor private var installationPending = false
     // A replacement Mach port uses the same event thread, including its button state.
     private lazy var eventLoop: CFRunLoop = {
         let ready = DispatchSemaphore(value: 0)
@@ -109,12 +130,14 @@ final class InputFilter: @unchecked Sendable {
     private var redragProbe: CFRunLoopTimer?
     private var terminating: DispatchSemaphore?
     private var policyRevision: UInt64 = 0
-    private var eventThreadTap: CFMachPort?
+    private var eventThreadTap: (any InputEventTap)?
+    private var interrupted = false
     private var releaseProbe: CFRunLoopTimer?
     // Hardware events can originate from the system itself or its WindowServer.
     private var systemSenderPIDs: Set<Int64> = [0]
 
     init(handlePress: @escaping @Sendable (TrackpadPress, TrackpadPress.Phase) -> Bool,
+         observeButtons: @escaping @Sendable (TrackpadButtonObservation) -> Void = { _ in },
          commitDragRelease: @escaping CommitDragRelease = { _, _ in false },
          confirmDragRelease: @escaping @Sendable (TrackpadPress) -> Void = { _ in },
          claimRedrag: @escaping ClaimRedrag = { _, _ in false },
@@ -137,24 +160,30 @@ final class InputFilter: @unchecked Sendable {
         self.postAllowed = postAllowed
         self.uptime = uptime
         self.handlePress = handlePress
+        self.observeButtons = observeButtons
         self.hardwareButtonDown = hardwareButtonDown
     }
 
     var isInstalled: Bool {
-        guard let tap, CFMachPortIsValid(tap) else { return false }
-        return CGEvent.tapIsEnabled(tap: tap)
+        publishedTap.withLock { $0 }?.isEnabled == true
     }
 
     /// The main-thread retry poll only checks the event tap when click capture was requested.
     var needsInstallation: Bool { dragPolicy.withLock { $0.captureClicks } && !isInstalled }
 
     func setClickDevices(_ senders: [UInt64: UInt64], generation: UInt64 = 0) {
-        let changed = clickDevices.withLock { before in
-            let changed = before.generation != generation || before.map != senders
-            before = (senders, generation)
-            return changed
+        // The reverse lookup changes only on a device scan. Each observed down
+        // retains its exact aliases even when the next scan replaces this map.
+        var next = clickDevices.withLock { $0 }
+        if next.map == senders {
+            guard next.generation != generation else { return }
+            next.generation = generation
+        } else {
+            next = ClickDevices(senders, generation: generation)
         }
-        if changed { checkRedragAfterPolicyChange() }
+        let snapshot = next
+        clickDevices.withLock { $0 = snapshot }
+        checkRedragAfterPolicyChange()
     }
 
     func setCaptureClicks(_ enabled: Bool) {
@@ -179,94 +208,138 @@ final class InputFilter: @unchecked Sendable {
         if changed { checkRedragAfterPolicyChange() }
     }
 
-    private func checkRedragAfterPolicyChange() {
-        guard tap != nil else { return }
+    // Core Foundation does not enforce Sendable on run-loop blocks. Require it
+    // here so callers on MainActor never inherit its executor on the tap thread.
+    private func enqueueOnEventThread(_ work: @escaping @Sendable () -> Void) {
         let loop = eventLoop
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [weak self] in self?.reconcileRedragOnEventThread() }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue, work)
         CFRunLoopWakeUp(loop)
+    }
+
+    private func checkRedragAfterPolicyChange() {
+        guard publishedTap.withLock({ $0 != nil }) else { return }
+        enqueueOnEventThread { [weak self] in self?.reconcileRedragOnEventThread() }
     }
 
     /// A touch-frame callback only enqueues the request. Button state and event ownership remain
     /// serial with native Quartz callbacks. Creation of the run loop happens during tap installation.
     func requestDragRelease(_ press: TrackpadPress) {
         let requested = uptime()
-        let loop = eventLoop
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
+        enqueueOnEventThread { [self] in
             releaseDragOnEventThread(press, requestedAt: requested)
         }
-        CFRunLoopWakeUp(loop)
     }
 
-    /// installs the event tap. fails (false) without the accessibility permission.
-    /// call from the main thread.
-    func install() -> Bool {
-        if let tap, CFMachPortIsValid(tap) {
-            if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
-            if CGEvent.tapIsEnabled(tap: tap) { return true }
-            CFMachPortInvalidate(tap)
+    /// A heartbeat can discover the outage before Quartz delivers its status
+    /// callback. Queue the same repair on the owner thread without blocking AppKit.
+    @MainActor func install(
+        create: @escaping @Sendable (InputFilter) -> (any InputEventTap)? = { QuartzInputEventTap($0) },
+        completion: @escaping @MainActor @Sendable () -> Void
+    ) {
+        guard !installationPending else { return }
+        installationPending = true
+        let expected = publishedTap.withLock { $0 }
+        enqueueOnEventThread { [self] in
+            if expected != nil || dragPolicy.withLock({ $0.captureClicks }) {
+                recoverTapOnEventThread(expected) { create(self) }
+            }
+            DispatchQueue.main.async { [self] in
+                installationPending = false
+                completion() // Re-read the live policy and port, never publish an old result.
+            }
         }
-        tap = nil
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: Self.eventMask, callback: inputTapCallback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return false }
-        self.tap = tap
+    }
 
-        let loop = eventLoop
-        let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
-            eventThreadTap = tap
+    /// Both disabled notifications and health checks are serialized here. A
+    /// late notification for a now healthy port cannot interrupt a newer press.
+    func recoverTapOnEventThread(_ expected: (any InputEventTap)?, create: () -> (any InputEventTap)?) {
+        guard eventThreadTap === expected, expected?.isEnabled != true else { return }
+        if !interrupted {
+            interrupted = true
             reconcileInterruptedPresses()
-            CFRunLoopAddSource(loop, source, .commonModes)
         }
-        CFRunLoopWakeUp(loop)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        Self.log.notice("event filter installed")
-        return true
+        if expected?.enable() != true {
+            expected?.invalidate()
+            eventThreadTap = nil
+            publishedTap.withLock { $0 = nil }
+            guard let next = create() else { return }
+            guard next.isEnabled || next.enable() else { next.invalidate(); return }
+            eventThreadTap = next
+        }
+        interrupted = false
+        observeButtons(.resumed)
+        publishedTap.withLock { $0 = eventThreadTap }
+        Self.log.notice("event filter ready")
+    }
+
+    func receive(_ type: CGEventType, _ event: CGEvent, from tap: any InputEventTap,
+                 insertBefore: @escaping (CGEvent) -> Void) -> Bool {
+        guard eventThreadTap === tap else { return false }
+        return shouldDrop(type, event, insertBefore: insertBefore)
+    }
+
+    /// Quartz fields are immutable within one callback. Device attribution,
+    /// hardware state and delivery permission are deliberately checked live.
+    private struct MouseSample {
+        let event: CGEvent
+        let sender: UInt64
+        let number: Int64
+        let tag: Int64
+
+        init(_ event: CGEvent, tag: Int64) {
+            self.event = event
+            sender = TrackpadClickSource.sender(of: event)
+            number = event.getIntegerValueField(.mouseEventNumber)
+            self.tag = tag
+        }
     }
 
     /// true if the event should be dropped.
     func shouldDrop(_ type: CGEventType, _ event: CGEvent, insertBefore: ((CGEvent) -> Void)? = nil) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            // This is a tap status notification, not a mouse sample.
-            DispatchQueue.main.async { [weak self] in
-                if let tap = self?.tap, CFMachPortIsValid(tap) { CGEvent.tapEnable(tap: tap, enable: true) }
+            if let tap = eventThreadTap {
+                recoverTapOnEventThread(tap) { QuartzInputEventTap(self) }
+            } else {
+                // A disconnected stream still revokes any outstanding observations.
+                reconcileInterruptedPresses()
             }
-            reconcileInterruptedPresses()
-            Self.log.notice("event filter was disabled by the system, turned it back on")
             return false
         }
+        // Even a release with no attributed token can end a down missed during an outage.
+        // Our own generated releases are not independent native button observations.
+        let upTag = type == .leftMouseUp || type == .rightMouseUp ? event.getIntegerValueField(.eventSourceUserData) : nil
+        if let upTag, upTag != CommandClickSender.eventTag, !isReleaseTag(upTag) { observeButtons(.nativeUp) }
         let policy = dragPolicy.withLock { $0 }
         if !policy.captureClicks, !policy.enabled, presses.isEmpty, ownership.isIdle, redrag == nil {
             // No native input is owned. A duplicate or superseded up of our own remains private.
-            return type == .leftMouseUp && isReleaseTag(event.getIntegerValueField(.eventSourceUserData))
+            return type == .leftMouseUp && upTag.map(isReleaseTag) == true
         }
-        let tag = event.getIntegerValueField(.eventSourceUserData)
+        let tag = upTag ?? event.getIntegerValueField(.eventSourceUserData)
+        let sample = MouseSample(event, tag: tag)
         if type == .leftMouseUp, isReleaseTag(tag) {
-            return handleTaggedRelease(event)
+            return handleTaggedRelease(sample)
         }
         if let pending = ownership.pending {
-            accountForNativeEdge(type, event, pending: pending, insertBefore: insertBefore)
+            accountForNativeEdge(type, sample, pending: pending, insertBefore: insertBefore)
         }
-        if redrag != nil, let drop = routeRedrag(type, event, insertBefore: insertBefore) { return drop }
+        if redrag != nil, let drop = routeRedrag(type, sample, insertBefore: insertBefore) { return drop }
         // Generated Command-clicks pass to their original target. They cannot supply a native drag.
-        if tag == ShortcutSender.commandClickEventTag {
+        if tag == CommandClickSender.eventTag {
             if type == .leftMouseDown {
                 ownership.generatedDown(strictEnabled: policy.enabled)
                 scheduleReleaseProbeIfNeeded()
             } else if type == .leftMouseUp { reconcileBlockedButton() }
             return false
         }
+        let sender = sample.sender
         synchronizeDragPolicy(policy)
         if type == .rightMouseDown { ownership.observeUnclaimed(type) }
         if type == .leftMouseDown || type == .leftMouseDragged || type == .leftMouseUp {
-            if ownership.hasTails, let drop = routeReleasedTail(type, event, insertBefore: insertBefore) { return drop }
+            if ownership.hasTails, let drop = routeReleasedTail(type, sample, insertBefore: insertBefore) { return drop }
             ownership.observeUnclaimed(type)
             if policy.enabled {
-                ownership.observeNative(type, sender: TrackpadClickSource.sender(of: event),
-                                        number: event.getIntegerValueField(.mouseEventNumber), timestamp: event.timestamp,
-                                        devices: clickDevices.withLock { $0 }, isSystem: { belongsToSystem(event) },
+                ownership.observeNative(type, sender: sender, number: sample.number, timestamp: event.timestamp,
+                                        devices: clickDevices.withLock { $0.routes }, isSystem: { belongsToSystem(sample) },
                                         leftDown: { hardwareButtonDown(.left) })
                 scheduleReleaseProbeIfNeeded()
             }
@@ -274,27 +347,24 @@ final class InputFilter: @unchecked Sendable {
         switch type {
         case .leftMouseDown, .rightMouseDown:
             let button: CGMouseButton = type == .leftMouseDown ? .left : .right
-            let sender = TrackpadClickSource.sender(of: event)
             let old = matching(button, sender: sender, number: 0)
             if let old {
                 if old.value.timestamp > event.timestamp { return false }
-                let number = event.getIntegerValueField(.mouseEventNumber)
                 if old.value.press.generation == clickDevices.withLock({ $0.generation }),
-                   number != 0 && number == old.value.number {
+                   sample.number != 0 && sample.number == old.value.number {
                     return old.value.swallowed
                 }
                 presses[old.key] = nil
             }
             // Install the replacement token before retiring the old one. Frames can arrive
             // on another thread between callbacks, even though Quartz orders the button events.
-            let swallow = observe(event, button: button, sender: sender, phase: .down)
+            let swallow = observe(sample, button: button, phase: .down)
             if let old { endObservation(old.value) }
             return swallow
         case .leftMouseDragged, .leftMouseUp, .rightMouseDragged, .rightMouseUp:
             let button: CGMouseButton = type == .leftMouseDragged || type == .leftMouseUp ? .left : .right
             let released = type == .leftMouseUp || type == .rightMouseUp
-            let sender = TrackpadClickSource.sender(of: event)
-            let number = released ? event.getIntegerValueField(.mouseEventNumber) : 0
+            let number = released ? sample.number : 0
             if let (key, record) = matching(button, sender: sender, number: number) {
                 guard event.timestamp >= record.timestamp else { return false }
                 if released {
@@ -316,15 +386,17 @@ final class InputFilter: @unchecked Sendable {
             // belonged to the system, so its drags and release must continue there.
             guard !released, !presses.contains(where: { $0.key.button == button && $0.value.senders.contains(sender) })
                 else { return false }
-            return observe(event, button: button, sender: sender, phase: .drag)
+            return observe(sample, button: button, phase: .drag)
         default:
             return false
         }
     }
 
-    private func observe(_ event: CGEvent, button: CGMouseButton, sender: UInt64, phase: TrackpadPress.Phase) -> Bool {
+    private func observe(_ sample: MouseSample, button: CGMouseButton, phase: TrackpadPress.Phase) -> Bool {
+        let event = sample.event, sender = sample.sender, number = sample.number
+        guard sender != 0, dragPolicy.withLock({ $0.captureClicks }) else { return false }
         let devices = clickDevices.withLock { $0 }
-        guard dragPolicy.withLock({ $0.captureClicks }), sender != 0, let device = devices.map[sender] else { return false }
+        guard let device = devices.map[sender], let senders = devices.aliases[device] else { return false }
         nextPressID &+= 1
         let time = Self.eventTime(event)
         let press = TrackpadPress(device: device, button: button, id: nextPressID, generation: devices.generation,
@@ -337,14 +409,12 @@ final class InputFilter: @unchecked Sendable {
             .min(by: { $0.value.press.id < $1.value.press.id }) {
             end(oldest.key)
         }
-        let senders = Set(devices.map.compactMap { $0.value == device ? $0.key : nil })
-        presses[key] = ObservedPress(press: press, number: event.getIntegerValueField(.mouseEventNumber),
+        presses[key] = ObservedPress(press: press, number: number,
                                      senders: senders, timestamp: event.timestamp,
                                      captured: swallow)
-        let number = event.getIntegerValueField(.mouseEventNumber)
         if button == .left, phase == .down, !swallow, number > 0, time != nil,
            !ownership.blockedUntilRelease, dragPolicy.withLock({ $0.enabled && $0.revision == policyRevision }),
-           belongsToSystem(event) {
+           belongsToSystem(sample) {
             ownership.track(.init(press: press, sender: sender, number: number, aliases: senders,
                                   downTime: event.timestamp, revision: policyRevision))
         }
@@ -382,8 +452,9 @@ final class InputFilter: @unchecked Sendable {
         event.timestamp > 0 ? Double(event.timestamp) / 1_000_000_000 : nil
     }
 
-    private func belongsToSystem(_ event: CGEvent) -> Bool {
-        guard event.getIntegerValueField(.eventSourceUserData) == 0,
+    private func belongsToSystem(_ sample: MouseSample) -> Bool {
+        let event = sample.event
+        guard sample.tag == 0,
               Int32(truncatingIfNeeded: event.getIntegerValueField(.eventSourceStateID)) != CGEventSourceStateID.privateState.rawValue
         else { return false }
         let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
@@ -407,9 +478,9 @@ final class InputFilter: @unchecked Sendable {
         }
         let now = uptime()
         guard let drag = ownership.candidate(for: press), now >= requestedAt, now - requestedAt <= 0.160,
-              dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }), clickDevices.withLock({ drag.stillAttributed(in: $0) }),
+              dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }), clickDevices.withLock({ drag.stillAttributed(in: $0.routes) }),
               let record = presses[ButtonPress(sender: drag.sender, button: .left)], record.press == press, !record.captured, !record.interrupted,
-              eventThreadTap.map({ CFMachPortIsValid($0) && CGEvent.tapIsEnabled(tap: $0) }) ?? true,
+              !interrupted, eventThreadTap?.isEnabled ?? true,
               hardwareButtonDown(.left)
         else { return }
         let up = makeDragReleaseEvent()
@@ -430,7 +501,7 @@ final class InputFilter: @unchecked Sendable {
             up.flags = pointer.flags
             guard hardwareButtonDown(.left), !hardwareButtonDown(.right),
                   dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }),
-                  clickDevices.withLock({ drag.stillAttributed(in: $0) })
+                  clickDevices.withLock({ drag.stillAttributed(in: $0.routes) })
             else { return false }
             let postedAt = uptime()
             guard postedAt - requestedAt <= 0.160 else { return false }
@@ -467,21 +538,21 @@ final class InputFilter: @unchecked Sendable {
         Int64(bitPattern: releaseSignature | (press.id & 0xFFFF_FFFF))
     }
 
-    private func handleTaggedRelease(_ event: CGEvent) -> Bool {
+    private func handleTaggedRelease(_ sample: MouseSample) -> Bool {
         if let owned = redrag, let deadline = owned.confirmationDeadline,
-           event.getIntegerValueField(.eventSourceUserData) == releaseTag(owned.press),
-           event.getIntegerValueField(.mouseEventNumber) == owned.tail.number {
+           sample.tag == releaseTag(owned.press),
+           sample.number == owned.tail.number {
             retireRedrag(owned, mayResume: owned.mayResume && uptime() <= deadline)
             return false
         }
         guard let pending = ownership.pending,
-              event.getIntegerValueField(.eventSourceUserData) == pending.tag,
-              event.getIntegerValueField(.mouseEventNumber) == pending.drag.number else { return true }
+              sample.tag == pending.tag,
+              sample.number == pending.drag.number else { return true }
         guard stillOwes(pending) else {
             ownership.discardSubmission()
             return true
         }
-        settle(pending, with: event, eligibleRevision: activeRevision)
+        settle(pending, with: sample.event, eligibleRevision: activeRevision)
         return false
     }
 
@@ -492,22 +563,22 @@ final class InputFilter: @unchecked Sendable {
     private func stillOwes(_ pending: DragOwnership.Submission) -> Bool {
         let record = presses[ButtonPress(sender: pending.drag.sender, button: .left)]
         return ownership.stillOwes(pending, currentPress: record?.interrupted == false ? record?.press : nil,
-                                   devices: clickDevices.withLock { $0 })
+                                   devices: clickDevices.withLock { $0.routes })
     }
 
     private func settle(_ pending: DragOwnership.Submission, with up: CGEvent, eligibleRevision: UInt64?) {
         let resume = ownership.settle(pending, at: uptime(), location: up.location, timestamp: up.timestamp,
-                                      eligibleRevision: eligibleRevision, devices: clickDevices.withLock { $0 })
+                                      eligibleRevision: eligibleRevision, devices: clickDevices.withLock { $0.routes })
         let drag = pending.drag
         presses[ButtonPress(sender: drag.sender, button: .left)]?.earlyEnd = resume ? .resumeAllowed : .settled
         if resume { confirmDragRelease(drag.press) }
         else { _ = handlePress(drag.press, .up) }
     }
 
-    private func accountForNativeEdge(_ type: CGEventType, _ event: CGEvent, pending: DragOwnership.Submission,
+    private func accountForNativeEdge(_ type: CGEventType, _ sample: MouseSample, pending: DragOwnership.Submission,
                                       insertBefore: ((CGEvent) -> Void)?) {
-        switch pending.classify(type, sender: TrackpadClickSource.sender(of: event),
-                                number: event.getIntegerValueField(.mouseEventNumber), timestamp: event.timestamp) {
+        let event = sample.event
+        switch pending.classify(type, sender: sample.sender, number: sample.number, timestamp: event.timestamp) {
         case .unrelated: return
         case .nextDown:
             // Deliver the outstanding up before the competing down. A queued duplicate will be ignored.
@@ -524,11 +595,10 @@ final class InputFilter: @unchecked Sendable {
 
     /// Return nil to continue with ordinary input handling. A qualified continuation preserves
     /// the original movement and inserts its new down immediately before that movement.
-    private func routeReleasedTail(_ type: CGEventType, _ event: CGEvent, insertBefore: ((CGEvent) -> Void)?) -> Bool? {
-        let number = event.getIntegerValueField(.mouseEventNumber)
-        let sender = TrackpadClickSource.sender(of: event)
+    private func routeReleasedTail(_ type: CGEventType, _ sample: MouseSample, insertBefore: ((CGEvent) -> Void)?) -> Bool? {
+        let event = sample.event, sender = sample.sender, number = sample.number
         let decision = ownership.routeTail(type, sender: sender, number: number, timestamp: event.timestamp,
-                                           devices: clickDevices.withLock { $0 }, isSystem: { belongsToSystem(event) },
+                                           devices: clickDevices.withLock { $0.routes }, isSystem: { belongsToSystem(sample) },
                                            location: { event.location })
         let tail: DragOwnership.Tail
         switch decision {
@@ -586,15 +656,15 @@ final class InputFilter: @unchecked Sendable {
     }
 
     private func policyAllows(_ tail: DragOwnership.Tail, sender: UInt64? = nil) -> Bool {
-        tail.permitsRestart(revision: activeRevision, devices: clickDevices.withLock { $0 }, sender: sender)
+        tail.permitsRestart(revision: activeRevision, devices: clickDevices.withLock { $0.routes }, sender: sender)
     }
 
     /// A natural up for this sequence can always finish our downstream press. A competing down
     /// must see the old up before it starts. The callback's proxy provides that ordering.
-    private func routeRedrag(_ type: CGEventType, _ event: CGEvent, insertBefore: ((CGEvent) -> Void)?) -> Bool? {
+    private func routeRedrag(_ type: CGEventType, _ sample: MouseSample, insertBefore: ((CGEvent) -> Void)?) -> Bool? {
         guard var owned = redrag else { return nil }
-        let sender = TrackpadClickSource.sender(of: event)
-        let knownNumber = event.getIntegerValueField(.mouseEventNumber) == owned.tail.number && belongsToSystem(event)
+        let event = sample.event, sender = sample.sender
+        let knownNumber = sample.number == owned.tail.number && belongsToSystem(sample)
         let same = knownNumber && owned.tail.senders.contains(sender)
         let numberedUp = knownNumber && type == .leftMouseUp && sender == 0
         // The public event number belongs to the original OS stream. An old delivery from that
@@ -630,7 +700,7 @@ final class InputFilter: @unchecked Sendable {
         defer { terminating?.signal(); terminating = nil }
         if let timer = redragProbe { CFRunLoopTimerInvalidate(timer); redragProbe = nil }
         let resume = ownership.endRedrag(owned.tail, press: owned.press, preserveTail: preserveTail, mayResume: mayResume,
-                                         eligibleRevision: activeRevision, devices: clickDevices.withLock { $0 })
+                                         eligibleRevision: activeRevision, devices: clickDevices.withLock { $0.routes })
         if resume { confirmDragRelease(owned.press) }
         else if !owned.unconfirmed { _ = handlePress(owned.press, .up) }
     }
@@ -689,15 +759,13 @@ final class InputFilter: @unchecked Sendable {
     /// App termination may occur before another pointer callback. The reserved release needs
     /// neither a fresh touch frame nor a CGEventSource allocation on this shutdown path.
     func finishRedragBeforeTermination() {
-        guard tap != nil else { return }
+        guard publishedTap.withLock({ $0 != nil }) else { return }
         let done = DispatchSemaphore(value: 0)
-        let loop = eventLoop
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
+        enqueueOnEventThread { [self] in
             guard redrag != nil else { done.signal(); return }
             terminating = done
             endRedrag(mayResume: false)
         }
-        CFRunLoopWakeUp(loop)
         _ = done.wait(timeout: .now() + 1)
     }
 
@@ -722,6 +790,7 @@ final class InputFilter: @unchecked Sendable {
     }
 
     private func reconcileInterruptedPresses() {
+        observeButtons(.interrupted)
         if redrag != nil {
             redrag?.interrupted = true
             endRedrag(mayResume: false)
@@ -739,12 +808,4 @@ final class InputFilter: @unchecked Sendable {
             }
         }
     }
-}
-
-private func inputTapCallback(
-    proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, refcon: UnsafeMutableRawPointer?
-) -> Unmanaged<CGEvent>? {
-    guard let refcon else { return Unmanaged.passUnretained(event) }
-    let filter = Unmanaged<InputFilter>.fromOpaque(refcon).takeUnretainedValue()
-    return filter.shouldDrop(type, event, insertBefore: { $0.tapPostEvent(proxy) }) ? nil : Unmanaged.passUnretained(event)
 }

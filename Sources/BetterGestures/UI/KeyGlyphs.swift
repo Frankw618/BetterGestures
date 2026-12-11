@@ -52,7 +52,7 @@ enum KeyGlyphs {
         let status = data.withUnsafeBytes { buffer -> OSStatus in
             guard let layout = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return -1 }
             return UCKeyTranslate(layout, keyCode, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
-                                  OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeyState,
+                                  OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState,
                                   chars.count, &length, &chars)
         }
         guard status == noErr, length > 0 else { return nil }

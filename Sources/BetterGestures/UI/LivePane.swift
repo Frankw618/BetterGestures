@@ -4,7 +4,7 @@ import SwiftUI
 /// draws fingers on each trackpad live and lists gesture decisions; the place to look when tuning.
 struct LivePane: View {
     @Bindable var state: AppState
-    @State private var live = TouchPipeline.LiveSnapshot()
+    @State private var live = LiveSnapshot()
     @State private var subscription: UUID?
 
     var body: some View {
@@ -43,7 +43,7 @@ struct LivePane: View {
 }
 
 private struct TrackpadView: View {
-    let device: TouchSource.Device
+    let device: TrackpadDevice
     let frame: TouchFrame?
     let tipTapOnlyPalm: Bool
     let heldButtons: Set<CGMouseButton>
@@ -53,7 +53,7 @@ private struct TrackpadView: View {
 
     private var pauseMessage: LocalizedStringKey? {
         if heldButtons.isEmpty { return nil }
-        if heldButtons == [.left] { return "Sol düğme basılı, TipTap duraklatıldı" }
+        if heldButtons == [.left] { return "Sol düğme basılı" }
         if heldButtons == [.right] { return "Sağ düğme basılı, TipTap duraklatıldı" }
         return "Düğmeler basılı, TipTap duraklatıldı"
     }
@@ -157,12 +157,12 @@ private struct HistoryView: View {
 }
 
 private struct HistoryRow: View {
-    let entry: TouchPipeline.Event
+    let entry: GestureEvent
 
     private var statusIcon: (name: String, color: Color) {
         switch entry.outcome {
         case .sent, .close(.restored), .close(.alreadyFocused): ("checkmark.circle.fill", .green)
-        case .close(.prompt), .close(.userChanged): ("info.circle", .secondary)
+        case .close(.targetStillVisible), .close(.prompt), .close(.userChanged): ("info.circle", .secondary)
         case .closeNotSent, .close(.originUnavailable), .close(.originalUnavailable), .close(.unconfirmed), .close(.restoreFailed):
             ("exclamationmark.triangle", .orange)
         case .preview: ("eye", .accentColor)

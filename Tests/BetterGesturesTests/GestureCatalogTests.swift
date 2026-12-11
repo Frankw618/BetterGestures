@@ -4,7 +4,7 @@ import Testing
 
 struct GestureCatalogTests {
     @Test func previewKeepsItsShapeWhenSensorDimensionsAreMissing() {
-        var device = TouchSource.Device(id: 1, familyID: 0, builtIn: false, width: 140, height: 80)
+        var device = TrackpadDevice(id: 1, familyID: 0, builtIn: false, width: 140, height: 80)
         #expect(device.previewAspectRatio == 1.75)
         device.width = 0
         #expect(device.previewAspectRatio == 1.5)
@@ -22,6 +22,8 @@ struct GestureCatalogTests {
 
     @Test func gesturesAppearOnceAndKeepTheirConfigIdentifiers() {
         let displayed = GestureGroup.allCases.flatMap(\.gestures)
+        #expect(displayed.count == 15)
+        #expect(GestureGroup.allCases.map { $0.gestures.count } == [3, 3, 3, 6])
         #expect(displayed.count == Gesture.allCases.count)
         #expect(Set(displayed) == Set(Gesture.allCases))
         for gesture in displayed {
@@ -29,7 +31,7 @@ struct GestureCatalogTests {
             #expect(Gesture(rawValue: gesture.rawValue) == gesture)
         }
         #expect(GestureGroup.tipTap.gestures == [.tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft,
-                                                  .twoAnchorTipTapRight, .twoFingerTipTapLeft, .twoFingerTipTapRight])
+                                                  .twoAnchorTipTapRight, .threeAnchorTipTapLeft, .threeAnchorTipTapRight])
     }
 
     @Test func aThresholdRejectionShowsDistinctValuesEvenWhenTheyRoundToTheSameLabel() {
@@ -42,16 +44,5 @@ struct GestureCatalogTests {
         let (actual, threshold) = GestureMeasurement.comparison(0.03023, 0.03, as: .distance)
         let reason = RejectionReason.tapperMoved(0.03023, limit: 0.03).text
         #expect(reason.contains(actual) && reason.contains(threshold))
-    }
-
-    @Test func everyPresetCanBeRecordedAndFoundByItsKeys() throws {
-        for group in ShortcutPreset.groups {
-            #expect(Set(group.presets.map(\.id)).count == group.presets.count)
-            for preset in group.presets {
-                let shortcut = try #require(preset.shortcut)
-                #expect(ShortcutPreset.matching(shortcut) != nil)
-            }
-        }
-        #expect(ShortcutPreset("Return", "invalid-key-name").shortcut == nil)
     }
 }

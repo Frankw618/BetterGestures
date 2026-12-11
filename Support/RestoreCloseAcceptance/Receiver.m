@@ -10,12 +10,14 @@ static NSMutableArray<NSWindow *> *retiredTargets;
 static const uint32_t editorPrefix = 0x42474540;
 static uint64_t hostClickTag;
 static __weak NSWindow *lastKey;
+static __weak NSWindow *withdrawingWindow;
+static uint64_t withdrawalTag;
 static NSInteger delayMS, command, tabCount, activeTab;
 static NSInteger generation;
 static uint64_t receiptTag;
 static NSRunningApplication *priorApp;
 static BOOL ending;
-static BOOL threeWindows;
+static BOOL threeWindows, ambiguousNativeTab, thirdNativeTab;
 static double lifetime;
 
 static NSString *file(NSString *name) { return [directory stringByAppendingPathComponent:name]; }
@@ -72,6 +74,12 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     CGEventRef cg = event.CGEvent;
     uint64_t tag = cg ? CGEventGetIntegerValueField(cg,kCGEventSourceUserData) : 0;
+    if ([behavior isEqual:@"windowHandlerBinding"] && tag >> 32 == 0x42475239 &&
+        event.type == NSEventTypeKeyDown && (event.modifierFlags & NSEventModifierFlagCommand) &&
+        (event.keyCode == 13 || event.keyCode == 17)) {
+        record(@"bindingHandler", self, tag, event);
+        return YES;
+    }
     if (![behavior hasPrefix:@"windowHandler"] || tag >> 32 != 0x42475239 || event.type != NSEventTypeKeyDown ||
         event.keyCode != 13 || !(event.modifierFlags & NSEventModifierFlagCommand))
         return [super performKeyEquivalent:event];
@@ -80,9 +88,19 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
     // acts on that captured recipient, even if the frontmost app or key window changes.
     logEvent(@"windowHandler", self, tag);
     if ([behavior isEqual:@"windowHandlerIgnore"]) return YES;
+    if ([behavior hasPrefix:@"windowHandlerWithdrawing"] && self == windows[@"two"]) {
+        withdrawingWindow = self;
+        [windows[@"one"] makeKeyAndOrderFront:nil];
+        logEvent(@"withdrawing", self, tag);
+        if (![behavior isEqual:@"windowHandlerWithdrawing"]) {
+            withdrawalTag = tag;
+            return YES; // Wait for the trial to observe the router's read-only retry.
+        }
+    }
     NSInteger epoch = generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMS * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         if (epoch != generation) { logEvent(@"resetAfterFailedTrial",self,tag); return; }
+        if (withdrawingWindow == self) withdrawingWindow = nil;
         receiptTag = tag;
         [self applyTrialClose:nil];
         receiptTag = 0;
@@ -95,7 +113,7 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 - (void)applyTrialClose:(id)sender {
     logEvent(@"handled", self, receiptTag);
     if ([behavior isEqual:@"ignore"]) return;
-    if ([behavior isEqual:@"sheet"]) {
+    if ([behavior isEqual:@"sheet"] || [behavior isEqual:@"windowHandlerWithdrawingSheet"]) {
         sheet = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 140, 60)
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         sheet.title = @"Save this test document?";
@@ -128,6 +146,13 @@ static void logEvent(NSString *kind, NSWindow *window, uint64_t tag) { record(ki
 @interface TrialApplication : NSApplication
 @end
 @implementation TrialApplication
+- (NSArray *)accessibilityWindows {
+    NSArray *all = [super accessibilityWindows];
+    if (!withdrawingWindow) return all;
+    NSMutableArray *listed = [all mutableCopy];
+    [listed removeObject:withdrawingWindow];
+    return listed;
+}
 - (id)accessibilityApplicationFocusedUIElement {
     return [behavior isEqual:@"profile"] ? nil : [super accessibilityApplicationFocusedUIElement];
 }
@@ -172,10 +197,12 @@ static void createWindow(NSInteger index) {
     NSInteger row = [role isEqual:@"receiver"] ? 0 : ([role isEqual:@"host"] ? 1 : 2);
     CGFloat height = MIN(110, (available.size.height - 110) / 3);
     CGFloat width = MIN(290, (available.size.width - 90) / (threeWindows ? 3 : 2));
-    NSString *key = @[@"one",@"two",@"three"][index];
+    NSString *key = @[@"one",@"two",@"three",@"four"][index];
     NSRect rect = NSMakeRect(NSMinX(available)+20+index*(width+20),
         NSMaxY(available)-40-(row+1)*(height+32), width,height);
-    TrialWindow *w = [[TrialWindow alloc] initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable;
+    if ([behavior isEqual:@"windowHandlerNativeTabs"]) style |= NSWindowStyleMaskResizable;
+    TrialWindow *w = [[TrialWindow alloc] initWithContentRect:rect styleMask:style
         backing:NSBackingStoreBuffered defer:NO];
     w.title = [NSString stringWithFormat:@"Restore test %@ %@", role, key];
     w.releasedWhenClosed = NO; w.animationBehavior = NSWindowAnimationBehaviorNone;
@@ -188,6 +215,8 @@ static void createWindow(NSInteger index) {
 
 static void resetWindows(BOOL onlyTarget) {
     generation++;
+    withdrawingWindow = nil;
+    withdrawalTag = 0;
     if (sheet.sheetParent) [sheet.sheetParent endSheet:sheet];
     [sheet orderOut:nil]; sheet = nil;
     for (NSWindow *w in windows.allValues) [w orderOut:nil];
@@ -197,6 +226,31 @@ static void resetWindows(BOOL onlyTarget) {
     if (!onlyTarget) createWindow(0);
     createWindow(1);
     if (threeWindows) createWindow(2);
+    if ([behavior isEqual:@"windowHandlerNativeTabs"]) {
+        NSWindow *selected = windows[@"two"], *otherTab = windows[@"three"];
+        selected.tabbingMode = otherTab.tabbingMode = NSWindowTabbingModePreferred;
+        selected.tabbingIdentifier = otherTab.tabbingIdentifier = @"restore-test-native-tabs";
+        [selected addTabbedWindow:otherTab ordered:NSWindowAbove];
+        if (thirdNativeTab) {
+            createWindow(3);
+            NSWindow *fourth = windows[@"four"];
+            fourth.tabbingIdentifier = selected.tabbingIdentifier;
+            fourth.tabbingMode = NSWindowTabbingModePreferred;
+            [selected addTabbedWindow:fourth ordered:NSWindowBelow];
+        }
+        selected.tabGroup.selectedWindow = selected;
+        if (ambiguousNativeTab) {
+            createWindow(3);
+            NSWindow *unrelated = windows[@"four"];
+            unrelated.title = otherTab.title;
+            [unrelated setFrame:selected.frame display:YES];
+            [unrelated orderOut:nil];
+        }
+        [selected makeKeyAndOrderFront:nil];
+    } else if ([behavior isEqual:@"windowHandlerOverlap"]) {
+        [windows[@"one"] setFrame:windows[@"two"].frame display:YES];
+        [windows[@"two"] makeKeyAndOrderFront:nil];
+    }
     tabCount = 0; activeTab = 0;
     if ([behavior isEqual:@"tab"]) {
         NSView *content = windows[@"two"].contentView;
@@ -217,7 +271,13 @@ static NSDictionary *snapshot(void) {
         NSWindow *w = windows[key]; NSRect f = w.frame;
         NSMutableDictionary *row = [@{@"id":@(w.windowNumber), @"visible":@(w.visible), @"minimized":@(w.miniaturized), @"retained":@YES,
             @"x":@(NSMidX(f)), @"y":@(CGDisplayBounds(CGMainDisplayID()).size.height-NSMidY(f))} mutableCopy];
-        if ([role isEqual:@"host"] && [key isEqual:@"two"]) {
+        if ([behavior isEqual:@"windowHandlerNativeTabs"] || [behavior isEqual:@"windowHandlerOverlap"]) {
+            NSMutableArray *members = [NSMutableArray array];
+            for (NSWindow *member in w.tabbedWindows) [members addObject:@(member.windowNumber)];
+            row[@"nativeTabMembers"] = members;
+            row[@"frame"] = NSStringFromRect(f);
+        }
+        if ([key isEqual:@"two"]) {
             NSTextField *field = w.contentView.subviews.firstObject;
             if ([field isKindOfClass:NSTextField.class]) {
                 row[@"text"] = field.currentEditor.string ?: field.stringValue;
@@ -229,6 +289,7 @@ static NSDictionary *snapshot(void) {
     return @{@"pid":@(getpid()), @"command":@(command), @"time":@(now()), @"windows":items,
         @"front":@(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
         @"key":@(NSApp.keyWindow.windowNumber), @"sheet":@(sheet.sheetParent != nil),
+        @"sheetParent":@(sheet.sheetParent.windowNumber), @"sheetNumber":@(sheet.windowNumber),
         @"tabs":@(tabCount), @"activeTab":@(activeTab)};
 }
 static NSRunningApplication *fixturePID(NSNumber *number) {
@@ -284,8 +345,10 @@ int main(int argc, char **argv) {
                 if ([op isEqual:@"reset"]) {
                     behavior = req[@"behavior"]; delayMS = [req[@"delay"] integerValue];
                     threeWindows = [req[@"threeWindows"] boolValue];
+                    ambiguousNativeTab = [req[@"ambiguousNativeTab"] boolValue];
+                    thirdNativeTab = [req[@"thirdNativeTab"] boolValue];
                     resetWindows([req[@"onlyTarget"] boolValue]);
-                } else if ([op isEqual:@"clickEditor"] && [role isEqual:@"host"] && app.active && app.keyWindow == windows[@"two"]) {
+                } else if ([op isEqual:@"clickEditor"] && app.active && app.keyWindow == windows[@"two"]) {
                     NSWindow *w = windows[@"two"];
                     NSTextField *field = w.contentView.subviews.firstObject;
                     if ([field isKindOfClass:NSTextField.class] && [w makeFirstResponder:nil]) {
@@ -301,6 +364,28 @@ int main(int argc, char **argv) {
                     }
                 } else if ([op isEqual:@"handling"]) {
                     behavior = req[@"behavior"];
+                } else if ([op isEqual:@"changePresentation"] && [role isEqual:@"receiver"] && app.active) {
+                    NSWindow *w = windows[req[@"window"]];
+                    if (w && app.keyWindow == w) {
+                        w.title = @"Renamed surviving sample";
+                        [w setFrameOrigin:NSMakePoint(NSMinX(w.frame)+23,NSMinY(w.frame)+11)];
+                        logEvent(@"presentationChanged",w,[req[@"tag"] unsignedLongLongValue]);
+                    }
+                } else if ([op isEqual:@"manualClose"] && [role isEqual:@"receiver"] && app.active) {
+                    NSWindow *w = windows[req[@"window"]];
+                    if (w && app.keyWindow == w) {
+                        logEvent(@"manualClose",w,[req[@"tag"] unsignedLongLongValue]);
+                        [w performClose:nil];
+                    }
+                } else if ([op isEqual:@"completeWithdrawal"] && withdrawingWindow &&
+                           withdrawalTag && withdrawalTag == [req[@"tag"] unsignedLongLongValue]) {
+                    TrialWindow *recipient = (TrialWindow *)withdrawingWindow;
+                    withdrawingWindow = nil;
+                    receiptTag = withdrawalTag;
+                    withdrawalTag = 0;
+                    if ([behavior isEqual:@"windowHandlerWithdrawingSheet"]) [recipient makeKeyAndOrderFront:nil];
+                    [recipient applyTrialClose:nil];
+                    receiptTag = 0;
                 } else if ([op isEqual:@"reopenTarget"] && !windows[@"two"].visible) {
                     if ([req[@"replace"] boolValue]) {
                         if (windows[@"two"]) [retiredTargets addObject:windows[@"two"]];

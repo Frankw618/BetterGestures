@@ -6,6 +6,8 @@ require 'json'
 require 'digest'
 require 'open3'
 require 'rbconfig'
+require_relative '../../Support/Acceptance/routing_source'
+require_relative '../../Support/FocusAcceptance/protocol'
 
 builder = File.expand_path('../../Support/FocusAcceptance/build.rb', __dir__)
 
@@ -72,6 +74,9 @@ loader = <<~'RUBY'
     end
   end
   Open3.define_singleton_method(:capture2) do |*arguments|
+    if arguments.first == '/usr/bin/unzip' && %w[-Z1 -p].include?(arguments[1])
+      next original_capture.call(*arguments)
+    end
     unless arguments.take(2) == ['git', '-C'] && File.identical?(arguments[2], repo) && %w[show ls-tree].include?(arguments[3])
       raise "Unexpected capture: #{arguments.inspect}"
     end
@@ -100,7 +105,7 @@ def fixture(root, builder)
     File.write(File.join(support, name), "// original #{name}\n")
   end
   File.write(File.join(repo, 'Sources/GestureCore/Example.swift'), "// original core\n")
-  %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform CloseWindowEnvironment CloseWindowCoordinator].each do |name|
+  (RoutingSource::CURRENT + ['ShortcutRoutingPlatform']).each do |name|
     File.write(File.join(repo, 'Sources/BetterGestures', name + '.swift'), "// original #{name}\n")
   end
   repo
@@ -142,7 +147,7 @@ failures = 0
       assert(compiler_inputs.key?(File.join(output, 'fixture/FixtureRoutingPlatform.swift')), 'Candidate does not use restricted bindings')
       assert(compiler_inputs.keys.none? { |p| %w[ShortcutRoutingPlatform.swift FixtureTypes.swift].include?(File.basename(p)) },
              'Candidate compiled the live bindings or the historical shim')
-      %w[GestureOutcome WindowFocus PointerWindow ShortcutSender ShortcutRoutingPlatform CloseWindowEnvironment CloseWindowCoordinator].each do |name|
+      (RoutingSource::CURRENT + ['ShortcutRoutingPlatform']).each do |name|
         snapshot = File.join(output, 'candidate', name + '.swift')
         bytes = File.binread(File.join(repo, 'Sources/BetterGestures', name + '.swift'))
         assert(File.binread(snapshot) == bytes, "Candidate source differs from production: #{name}")
@@ -164,6 +169,45 @@ failures = 0
       end
       assert(File.binread(File.join(output, 'fixture/run.zsh')) == "// original run.zsh\n", 'Matching replay runner was not retained')
       assert(File.binread(File.join(output, 'fixture/report.rb')) == "// original report.rb\n", 'Matching report validator was not retained')
+    end
+  end,
+  'build 53 pins its archive, chooses modern expectations and isolates the two source lists' => lambda do
+    Dir.mktmpdir('focus-build-53-') do |root|
+      repo = fixture(root, builder)
+      archive = File.join(repo, 'build.noindex/validation/build-53/source-inputs.zip')
+      FileUtils.mkdir_p(File.dirname(archive))
+      File.write(File.join(repo, 'Sources/GestureCore/Archived.swift'), '// archived gesture source')
+      archived = ['Sources/GestureCore/Archived.swift'] +
+        (RoutingSource::BUILD_53 + ['ShortcutRoutingPlatform']).map { |name| "Sources/BetterGestures/#{name}.swift" }
+      system('/usr/bin/zip', '-q', archive, *archived, chdir: repo) or raise 'Cannot prepare frozen test archive'
+      File.unlink(File.join(repo, 'Sources/GestureCore/Archived.swift'))
+      File.write(File.join(repo, 'Sources/BetterGestures/ShortcutSender.swift'), '// candidate only')
+      digest = Digest::SHA256.file(archive).hexdigest
+      protocol = File.join(repo, 'Support/FocusAcceptance/protocol.rb')
+      File.write(protocol, File.read(protocol).sub(FocusAcceptanceProtocol::BASELINES.fetch('53'), digest))
+      output = File.join(root, 'output')
+      trace = File.join(root, 'trace')
+      _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => '53')
+      assert(status.success?, "Builder failed: #{err}")
+      manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
+      assert(manifest.fetch('baseline') == digest && manifest.fetch('productionArchiveSHA256') == digest &&
+             manifest.fetch('variants').fetch('baseline').keys.sort == archived.sort, 'Wrong frozen source identities')
+      calls = JSON.parse(File.read(trace))
+      %w[baseline candidate].each do |variant|
+        call = calls.find { |c| c.fetch('arguments').include?(File.join(output, "#{variant.capitalize}Sender.app/Contents/MacOS/sender")) }
+        assert(call.fetch('arguments').include?('CLOSE_FOCUS_CANDIDATE'), 'Both variants need the modern outcome parser')
+        compiled = call.fetch('inputs')
+        names = variant == 'baseline' ? RoutingSource::BUILD_53 : RoutingSource::CURRENT
+        assert(compiled.keys.map { |p| File.basename(p, '.swift') }.sort == (names + %w[Sender FixtureRoutingPlatform]).sort,
+               "Incorrect #{variant} compiler inputs")
+        original = compiled.fetch(File.join(output, variant, 'ShortcutSender.swift'))
+        assert(original.include?('candidate only') == (variant == 'candidate'), 'Live source leaked into frozen baseline')
+      end
+      File.open(archive, 'ab') { |f| f.write('modified') }
+      bad_trace = File.join(root, 'bad-trace')
+      _, err, status = invoke(loader, repo, File.join(root, 'changed'), bad_trace, 'BG_TEST_BASELINE' => '53')
+      assert(!status.success? && err.include?('checksum mismatch') && !File.exist?(bad_trace),
+             'Changed archive was not rejected before compilation')
     end
   end,
   'performance baselines compile the pinned sources with restricted fixture bindings' => lambda do

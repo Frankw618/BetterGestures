@@ -85,37 +85,27 @@ struct FrameContinuityTests {
         #expect(r.process(sample(901, 20.05, [])) == [.recognized(.threeFingerTap)])
     }
 
-    @Test(arguments: [true, false])
-    func aCompletedFirstTapRemainsIndependentOfADamagedSecondSession(singleMapped: Bool) {
-        var enabled: Set<Gesture> = [.threeFingerDoubleTap]
-        if singleMapped { enabled.insert(.threeFingerTap) }
-        var r = GestureRecognizer(enabledGestures: enabled)
+    @Test func aCompletedTapIsImmediateEvenIfTheNextStrokeLosesFrames() {
+        var r = GestureRecognizer(enabledGestures: [.threeFingerTap])
         _ = r.process(sample(1, 1, trio))
-        #expect(r.process(sample(2, 1.04, [])).isEmpty)
-        _ = r.process(sample(9, 1.10, trio)) // an idle gap before a second tap is normal
+        #expect(r.process(sample(2, 1.04, [])) == [.recognized(.threeFingerTap)])
+        _ = r.process(sample(9, 1.10, trio))
         #expect(r.process(sample(18, 1.18, [1, 2])).isEmpty)
-        if singleMapped { #expect(r.pendingDeadlines()[1] == 1.04 + r.tuning.doubleTapWindow) }
-        else { #expect(r.pendingDeadlines().isEmpty) }
-        #expect(r.flush(deviceID: 1, time: 1.22).isEmpty)
-        let original = r.flush(deviceID: 1, time: 1.30)
-        #expect(original == (singleMapped ? [.recognized(.threeFingerTap)] : []))
-        #expect(r.flush(deviceID: 1, time: 1.32).isEmpty)
         #expect(r.process(sample(19, 1.33, [])).isEmpty)
-        _ = r.process(sample(20, 2.0, trio)); _ = r.process(sample(21, 2.04, []))
-        _ = r.process(sample(22, 2.10, trio))
-        #expect(r.process(sample(23, 2.14, [])) == [.recognized(.threeFingerDoubleTap)])
+        _ = r.process(sample(20, 2, trio))
+        #expect(r.process(sample(21, 2.04, [])) == [.recognized(.threeFingerTap)])
     }
 
-    @Test func aBrokenClockDoesNotPairAcrossEpochsOrPoisonTheNextCleanSession() {
+    @Test func aBrokenClockCannotPoisonTheNextCleanSession() {
         for time in [0.5, .nan, .infinity] {
-            var r = GestureRecognizer(enabledGestures: [.threeFingerTap, .threeFingerDoubleTap])
-            _ = r.process(sample(1, 1, trio)); _ = r.process(sample(2, 1.04, []))
-            _ = r.process(sample(3, 1.10, trio))
+            var r = GestureRecognizer(enabledGestures: [.threeFingerTap])
+            _ = r.process(sample(1, 1, trio))
+            #expect(r.process(sample(2, 1.04, [])) == [.recognized(.threeFingerTap)])
+            _ = r.process(sample(3, 1.1, trio))
             #expect(r.process(sample(4, time, trio)).isEmpty)
             #expect(r.process(sample(5, 2, [])).isEmpty)
-            #expect(r.pendingDeadlines().isEmpty)
-            _ = r.process(sample(6, 2.1, trio)); _ = r.process(sample(7, 2.14, []))
-            #expect(r.flush(deviceID: 1, time: 2.5) == [.recognized(.threeFingerTap)])
+            _ = r.process(sample(6, 2.1, trio))
+            #expect(r.process(sample(7, 2.14, [])) == [.recognized(.threeFingerTap)])
         }
     }
 
@@ -131,16 +121,6 @@ struct FrameContinuityTests {
         _ = r.process(sample(8, 2, [1, 2]))
         _ = r.process(sample(9, 2.2, trio))
         #expect(r.process(sample(10, 2.25, [1, 2])) == [.recognized(.twoAnchorTipTapRight)])
-    }
-
-    @Test func aCompletedSingleFromBeforeAGapCannotFollowTheUserToAnotherApp() {
-        var r = GestureRecognizer(enabledGestures: [.threeFingerTap, .threeFingerDoubleTap])
-        _ = r.process(sample(1, 1, trio)); _ = r.process(sample(2, 1.04, []))
-        _ = r.process(sample(3, 1.1, trio)); _ = r.process(sample(8, 1.18, [1, 2]))
-        #expect(r.pendingDeadlines()[1] != nil)
-        r.discardPendingTaps()
-        #expect(r.pendingDeadlines().isEmpty)
-        #expect(r.flush(deviceID: 1, time: 2).isEmpty)
     }
 
     @Test func aPalmIDCannotBeReusedAsAFingertipAcrossAnUnobservedLift() {

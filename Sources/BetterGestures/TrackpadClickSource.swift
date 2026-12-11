@@ -28,7 +28,7 @@ struct TrackpadClickSource {
         return Self.uniqueSenders(in: paths, listeningTo: ids)
     }
 
-    private static func registryPaths() -> [UInt64: [[UInt64]]]? {
+    static func registryPaths() -> [UInt64: [[UInt64]]]? {
         var iterator: io_iterator_t = 0
         guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleMultitouchDevice"), &iterator)
                 == KERN_SUCCESS else { return nil }

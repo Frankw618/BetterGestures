@@ -60,6 +60,30 @@ struct KeyShortcutTests {
         #expect(throws: KeyShortcut.ParseError.empty) { try GestureAction(parsing: "focus+") }
     }
 
+    @Test func storedWindowChoiceAndCloseChordStayDistinct() throws {
+        for key in ["cmd+w", "cmd+t", "shift+cmd+w", "cmd+[", "escape", "keycode:10"] {
+            let shortcut = try KeyShortcut(parsing: key)
+            let plain = try GestureAction(parsing: key), focused = try GestureAction(parsing: "focus+" + key)
+            #expect(plain == .shortcut(shortcut))
+            #expect(focused == .focusedShortcut(shortcut))
+            #expect(try GestureAction(parsing: plain.text) == plain)
+            #expect(try GestureAction(parsing: focused.text) == focused)
+        }
+        #expect(try KeyShortcut(parsing: "Command+keycode:13").sameKeys(as: .commandW))
+        #expect(try !KeyShortcut(parsing: "shift+cmd+w").sameKeys(as: .commandW))
+    }
+
+    @Test func anInvalidThreeFingerHoldCannotDisableValidTipTaps() throws {
+        let config = GestureConfig(gestures: ["threeFingerHold": "invalid", "threeAnchorTipTapRight": "focus+cmd+t",
+                                              "threeAnchorTipTapLeft": "cmd+click"])
+        let resolved = config.resolve()
+        #expect(resolved.inactiveBindings.isEmpty)
+        #expect(resolved.configuredBindings == resolved.bindings)
+        #expect(resolved.bindings[.threeAnchorTipTapRight] == .focusedShortcut(try KeyShortcut(parsing: "cmd+t")))
+        #expect(resolved.bindings[.threeAnchorTipTapLeft] == .commandClick)
+        #expect(resolved.warnings == [.invalidShortcut(gesture: "threeFingerHold", .unknownToken("invalid"))])
+    }
+
     @Test func upstreamConfigKeepsItsShortcutsAndHasNoExclusions() throws {
         let json = #"{"gestures":{"fourFingerTap":"cmd+w"}}"#
         let old = try JSONDecoder().decode(GestureConfig.self, from: Data(json.utf8))

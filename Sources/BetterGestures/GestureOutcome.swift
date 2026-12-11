@@ -3,7 +3,7 @@ import GestureCore
 
 /// The close shortcut was posted. The associated result describes focus after dispatch.
 enum CloseFocusResult: String, Sendable, Equatable {
-    case restored, alreadyFocused, originUnavailable, prompt, userChanged
+    case restored, alreadyFocused, targetStillVisible, originUnavailable, prompt, userChanged
     case originalUnavailable, unconfirmed, restoreFailed
 }
 

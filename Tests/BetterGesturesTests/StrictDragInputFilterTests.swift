@@ -520,3 +520,151 @@ struct StrictDragInputFilterTests {
 private extension Array {
     var only: Element? { count == 1 ? first : nil }
 }
+
+/// Called serially by the test in place of the event run loop. A real port is
+/// never installed and no test input is delivered outside the in-memory filter.
+private final class MemoryTap: InputEventTap, @unchecked Sendable {
+    var isEnabled = true
+    var canEnable = true
+    var enables = 0
+    var removals = 0
+
+    func enable() -> Bool {
+        enables += 1
+        isEnabled = canEnable
+        return isEnabled
+    }
+
+    func invalidate() {
+        removals += 1
+        isEnabled = false
+    }
+}
+
+extension StrictDragInputFilterTests {
+    @Test(arguments: [true, false], [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput])
+    func aRecoveryCannotConsumeANewPressWhenTheOtherSignalArrivesLater(
+        pollFirst: Bool, notice: CGEventType
+    ) throws {
+        let f = Fixture()
+        let tap = MemoryTap()
+        f.filter.recoverTapOnEventThread(nil) { tap }
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        let pending = try #require(f.posted.only)
+        f.signals.withLock { $0.held = false }
+        tap.isEnabled = false
+        func signal(poll: Bool) throws {
+            if poll {
+                f.filter.recoverTapOnEventThread(tap) { Issue.record("Healthy port replaced"); return nil }
+            } else {
+                let status = try f.event(.leftMouseUp)
+                #expect(!f.filter.receive(notice, status, from: tap, insertBefore: { _ in Issue.record("Extra up") }))
+            }
+        }
+        try signal(poll: pollFirst)
+        #expect(f.filter.shouldDrop(.leftMouseUp, pending))
+        #expect(f.signals.withLock { $0.confirmed.isEmpty && $0.retired == $0.downs })
+        try f.send(.leftMouseDown, number: 8)
+        try f.send(.leftMouseDragged, number: 8)
+        try signal(poll: !pollFirst)
+        try f.request()
+        #expect(f.posted.map { $0.getIntegerValueField(.mouseEventNumber) } == [7, 8])
+        #expect(tap.enables == 1 && tap.removals == 0)
+        f.signals.withLock { $0.held = false }
+        tap.isEnabled = false
+        try signal(poll: pollFirst)
+        #expect(tap.enables == 2)
+        #expect(f.filter.shouldDrop(.leftMouseUp, f.posted[1]))
+    }
+
+    @Test func aFailedReplacementDoesNotRepeatCleanupOrLetTheOldPortHandleNewEvents() throws {
+        let pulses = OSAllocatedUnfairLock(initialState: [String]())
+        let filter = InputFilter(handlePress: { _, _ in true }, observeButtons: { signal in
+            pulses.withLock { $0.append(String(describing: signal)) }
+        }, hardwareButtonDown: { _ in false })
+        filter.setCaptureClicks(true)
+        filter.setClickDevices([100: 1])
+        let first = MemoryTap(), next = MemoryTap()
+        filter.recoverTapOnEventThread(nil) { first }
+        first.isEnabled = false
+        first.canEnable = false
+        filter.recoverTapOnEventThread(first) { nil }
+        #expect(first.removals == 1 && !filter.isInstalled)
+        filter.recoverTapOnEventThread(nil) { nil }
+        filter.recoverTapOnEventThread(nil) { next }
+        #expect(filter.isInstalled)
+        let down = try Fixture().event(.leftMouseDown)
+        #expect(filter.receive(.leftMouseDown, down, from: next, insertBefore: { _ in }))
+        #expect(!filter.receive(.tapDisabledByTimeout, down, from: first, insertBefore: { _ in }))
+        #expect(!filter.receive(.leftMouseUp, down, from: first, insertBefore: { _ in }))
+        filter.recoverTapOnEventThread(first) { Issue.record("Retired port tried to reinstall"); return nil }
+        #expect(pulses.withLock { $0 } == ["interrupted", "resumed", "interrupted", "resumed"])
+        #expect(filter.receive(.leftMouseUp, down, from: next, insertBefore: { _ in }))
+    }
+
+    @Test func pollingAloneRevokesCapturedButtonsAndNeverSwallowsTheirNativeRelease() throws {
+        let held = OSAllocatedUnfairLock(initialState: false)
+        let filter = InputFilter(handlePress: { _, _ in true }, hardwareButtonDown: { _ in held.withLock { $0 } })
+        filter.setClickDevices([100: 1, 101: 1])
+        filter.setCaptureClicks(true)
+        let tap = MemoryTap()
+        filter.recoverTapOnEventThread(nil) { tap }
+        let f = Fixture()
+        held.withLock { $0 = true }
+        #expect(try filter.shouldDrop(.leftMouseDown, f.event(.leftMouseDown)))
+        tap.isEnabled = false
+        filter.recoverTapOnEventThread(tap) { nil }
+        #expect(try !filter.shouldDrop(.leftMouseDragged, f.event(.leftMouseDragged, sender: 101)))
+        held.withLock { $0 = false }
+        #expect(try !filter.shouldDrop(.leftMouseUp, f.event(.leftMouseUp, sender: 101)))
+    }
+
+    @Test func recoveryBalancesAnActiveRedragOnlyOnceAndCannotRearmIt() throws {
+        let f = Fixture()
+        let tap = MemoryTap()
+        f.filter.recoverTapOnEventThread(nil) { tap }
+        try f.send(.leftMouseDown)
+        try f.send(.leftMouseDragged)
+        try f.request()
+        #expect(try !f.filter.shouldDrop(.leftMouseUp, #require(f.posted.only)))
+        f.signals.withLock { $0.held = false; $0.allowRedrag = true }
+        #expect(try !motion(f) { _ in })
+        tap.isEnabled = false
+        f.filter.recoverTapOnEventThread(tap) { nil }
+        f.filter.recoverTapOnEventThread(tap) { nil }
+        let up = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(try motion(f) { _ in Issue.record("Old redrag was rearmed") })
+        #expect(f.signals.withLock { $0.children.count == 1 && $0.retired == $0.children })
+    }
+}
+
+extension StrictDragInputFilterTests {
+    /// Run the actual MainActor → CFRunLoop → MainActor path, with an inert tap.
+    /// Calling recoverTapOnEventThread directly cannot detect actor inheritance.
+    @Test @MainActor func installationRunsOnTheTapThreadAndCompletesOnMain() async {
+        let filter = InputFilter(handlePress: { _, _ in false }, hardwareButtonDown: { _ in false })
+        filter.setCaptureClicks(true)
+        let attempts = OSAllocatedUnfairLock(initialState: [String]())
+        for succeed in [false, true] {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                filter.install(create: { _ in
+                    let thread = Thread.current.name ?? ""
+                    attempts.withLock { $0.append(thread) }
+                    #expect(!Thread.isMainThread)
+                    return succeed ? MemoryTap() : nil
+                }, completion: {
+                    MainActor.preconditionIsolated()
+                    #expect(Thread.isMainThread)
+                    #expect(filter.isInstalled == succeed)
+                    continuation.resume()
+                })
+            }
+        }
+        #expect(attempts.withLock { $0 } == ["InputFilter", "InputFilter"])
+        filter.finishRedragBeforeTermination()
+    }
+}

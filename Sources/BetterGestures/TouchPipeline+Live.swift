@@ -2,19 +2,25 @@ import CoreGraphics
 import Foundation
 import GestureCore
 
+struct LiveSnapshot: Sendable {
+    var frames: [UInt64: TouchFrame] = [:]
+    var heldButtons: [UInt64: Set<CGMouseButton>] = [:]
+    var tipTapOnlyPalmIDs: [UInt64: Int] = [:]
+}
+
 /// Serialized by the pipeline lock. Only changed display values schedule a main-thread
 /// delivery; a burst has one pending update and reads the latest complete snapshot.
 final class LiveFrameDelivery {
-    typealias Receiver = @MainActor @Sendable (TouchPipeline.LiveSnapshot) -> Void
+    typealias Receiver = @MainActor @Sendable (LiveSnapshot) -> Void
 
     let id = UUID()
     private let receive: Receiver
     private let deliver: @MainActor @Sendable (UUID) -> Void
-    private var snapshot: TouchPipeline.LiveSnapshot
+    private var snapshot: LiveSnapshot
     private var scheduled = false
     private var nextDelivery = DispatchTime.now()
 
-    init(initial: TouchPipeline.LiveSnapshot, receive: @escaping Receiver,
+    init(initial: LiveSnapshot, receive: @escaping Receiver,
          deliver: @escaping @MainActor @Sendable (UUID) -> Void) {
         snapshot = initial
         self.receive = receive
@@ -44,7 +50,7 @@ final class LiveFrameDelivery {
             (!a.phase.isPressed || (a.vx == b.vx && a.vy == b.vy))
     }
 
-    func replace(with value: TouchPipeline.LiveSnapshot) {
+    func replace(with value: LiveSnapshot) {
         snapshot = value
         notify()
     }
@@ -55,7 +61,7 @@ final class LiveFrameDelivery {
         DispatchQueue.main.asyncAfter(deadline: nextDelivery) { [deliver, id] in deliver(id) }
     }
 
-    func take() -> (TouchPipeline.LiveSnapshot, Receiver) {
+    func take() -> (LiveSnapshot, Receiver) {
         scheduled = false
         nextDelivery = .now() + .nanoseconds(16_666_667)
         return (snapshot, receive)

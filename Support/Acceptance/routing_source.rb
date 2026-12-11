@@ -1,5 +1,11 @@
-# Only the pinned build 31 predates the compile-time routing bindings.
+# All three controlled fixtures compile these sources with their restricted platform.
+# The live ShortcutRoutingPlatform is recorded separately and never linked.
 module RoutingSource
+  BUILD_53 = %w[GestureOutcome PointerWindow ShortcutSender WindowFocus
+                CloseWindowEnvironment CloseWindowCoordinator CloseFocusContinuity].freeze
+  CURRENT = (BUILD_53 + %w[KeyboardEventSender CommandClickSender ShortcutRouter ActionContext
+                           WindowLookup CloseWindowEvidence]).freeze
+
   def self.replace_once(source, original, replacement)
     raise "Expected exactly one acceptance seam: #{original}" unless source.scan(original).length == 1
     source.sub(original) { replacement }

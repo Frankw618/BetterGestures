@@ -4,6 +4,28 @@ import Testing
 @testable import BetterGestures
 
 struct WindowAttributeReadTests {
+    @Test func elementDecodingRequiresTheExactTypeForEveryChild() {
+        let app = AXUIElementCreateApplication(getpid())
+        guard case .value(let decoded) = WindowRead<CFTypeRef>.value(app).element,
+              case .value(let children) = WindowRead<CFTypeRef>.value([app] as CFArray).elements else {
+            Issue.record("A real AX reference must decode"); return
+        }
+        #expect(CFEqual(decoded, app) && children == [app])
+        guard case .unavailable(.invalidValue) = WindowRead<CFTypeRef>.value("AXWindow" as CFString).element,
+              case .unavailable(.invalidValue) = WindowRead<CFTypeRef>.value([app, kCFBooleanTrue!] as CFArray).elements,
+              case .unavailable(.noValue) = WindowRead<CFTypeRef>.unavailable(.noValue).elements else {
+            Issue.record("Malformed children cannot collapse into an absent or partial list"); return
+        }
+    }
+
+    @Test func numericVisibilityCannotAuthorizeAFocusedWindow() {
+        let target = PendingWindowShortcut.Window(id: 4, pid: 6)
+        let record: NSDictionary = [kCGWindowOwnerPID as String: target.pid, kCGWindowNumber as String: target.id,
+                                    kCGWindowIsOnscreen as String: NSNumber(value: 1)]
+        #expect(!target.isOnScreen(info: { _ in [record] }))
+        #expect(CloseWindowPresence.read(target, records: [record], all: { nil }) == .unknown)
+    }
+
     @Test func successfulAXReadWithoutAValueIsMalformedRatherThanAbsentFocus() {
         let read = WindowRead<CFTypeRef>.attribute(error: .success, value: nil)
         guard case .unavailable(.invalidValue) = read else {

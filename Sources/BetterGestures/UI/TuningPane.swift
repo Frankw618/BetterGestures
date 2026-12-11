@@ -15,8 +15,6 @@ struct TuningPane: View {
                        "İlk parmağın inişinden son parmağın kalkışına kadar.")
                 slider("Azami kayma", .tapMaxMovement,
                        "Herhangi bir parmak bundan fazla kayarsa dokunma sayılmaz.")
-                slider("Çift dokunma aralığı", .doubleTapWindow,
-                       "İki dokunuş arasındaki azami boşluk. Çift dokunma eşlenmişse tek dokunma bu kadar gecikir.")
             } header: {
                 Text("3 / 4 / 5 parmak dokunma")
             }
@@ -31,14 +29,12 @@ struct TuningPane: View {
 
             Section {
                 slider("Sabit parmağın bekleme süresi", .tipTapAnchorMinHold,
-                       "Diğer parmaklar dokunmadan önce sabit parmaklar en az bu süre boyunca yerinde kalmalı.")
+                       "Dokunan parmak inmeden önce tüm sabit parmaklar en az bu süre boyunca yerinde kalmalı.")
                 slider("Sabit parmağın azami kayması", .tipTapAnchorMaxMovement,
                        "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler. İki sabit parmakla dokunurken, dokunan parmak kalktığı anda sabit parmaklardan biri biraz daha kayabilir.")
                 slider("Dokunuşun azami süresi", .tipTapMaxDuration,
                        "Dokunan parmak bundan uzun basılı kalırsa tetiklenmez.")
                 slider("Dokunuşun azami kayması", .tipTapMaxMovement, nil)
-                slider("İki parmakla dokunma aralığı", .tipTapPairWindow,
-                       "İki parmakla TipTap'te ikinci parmak ilkinden en geç bu kadar sonra inmeli.")
             } header: {
                 Text("TipTap")
             }
@@ -62,7 +58,7 @@ struct TuningPane: View {
     }
 
     /// device used to turn distances into mm (the magic trackpad if there is one).
-    private var referenceDevice: TouchSource.Device? {
+    private var referenceDevice: TrackpadDevice? {
         let measured = state.devices.filter { $0.width > 0 && $0.height > 0 }
         return measured.first(where: { !$0.builtIn }) ?? measured.first
     }

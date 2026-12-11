@@ -11,7 +11,7 @@ struct LiveFrameDeliveryTests {
 
     @Test func aBurstCoalescesAndTheFinalHoverAndLiftStopRefreshing() async throws {
         let pipeline = TouchPipeline()
-        var received: [TouchPipeline.LiveSnapshot] = []
+        var received: [LiveSnapshot] = []
         let (token, initial) = pipeline.observeLive { received.append($0) }
         defer { pipeline.stopObservingLive(token) }
         #expect(initial.frames.isEmpty)
@@ -38,7 +38,7 @@ struct LiveFrameDeliveryTests {
         var oldDeliveries = 0
         let (old, _) = pipeline.observeLive { _ in oldDeliveries += 1 }
         pipeline.handle(frame(1, .touching))
-        var received: [TouchPipeline.LiveSnapshot] = []
+        var received: [LiveSnapshot] = []
         let (current, initial) = pipeline.observeLive { received.append($0) }
         #expect(initial.frames[7]?.pressedTouches.count == 1)
         pipeline.stopObservingLive(old)

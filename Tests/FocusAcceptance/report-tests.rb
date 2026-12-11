@@ -7,7 +7,7 @@ def assert(condition, message)
   raise message unless condition
 end
 
-def artifacts(directory, delta: 0.0, mode: 'full', baseline: '31', staged: false)
+def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline: '31', staged: false, ambient: 0, after: ambient, edge_base: ambient)
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => mode))
   revision = FocusAcceptanceProtocol::BASELINES.fetch(baseline)
   inputs = { 'baseline' => revision }
@@ -26,7 +26,7 @@ def artifacts(directory, delta: 0.0, mode: 'full', baseline: '31', staged: false
       scenarios.map do |scenario|
         blocked = %w[noValue-blocked noValue-sheet-parent noValue-panel-sibling].include?(scenario)
         new_case = %w[noValue-panel noValue-panel-t noValue-modal noValue-sheet].include?(scenario)
-        delivered = !blocked && (!new_case || version == 'candidate')
+        delivered = !blocked && (!new_case || version == 'candidate' || baseline == '53')
         panel = %w[panel noValue-panel noValue-panel-t].include?(scenario)
         key_panel = panel || scenario == 'noValue-panel-sibling'
         sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
@@ -35,18 +35,29 @@ def artifacts(directory, delta: 0.0, mode: 'full', baseline: '31', staged: false
         active_pid = panel ? 9 : 7
         key_code = scenario == 'noValue-panel-t' ? 17 : 13
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
+        receipt = elapsed + (version == 'candidate' ? receipt_delta : 0.0)
+        outcome = delivered ? 'sent' : 'timedOut'
+        if baseline == '53' && scenario != 'noValue-panel-t'
+          outcome = if blocked
+            'notSent.focusFailed.restored'
+          elsif %w[sibling noValue-sibling].include?(scenario)
+            'close.targetStillVisible'
+          else
+            'close.alreadyFocused'
+          end
+        end
         trial = first + iteration * scenarios.length + scenarios.index(scenario)
         sender = version == 'baseline' ? 98 : 99
         row = { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
           'trial' => trial, 'passed' => true, 'deniedPosts' => 0, 'rejectedTargets' => 0,
           'posts' => delivered ? 4 : 0, 'windowListReads' => delivered ? 0 : 1,
-          'hostReceipts' => [], 'modifiersBalanced' => true,
-          'expectedDelivery' => delivered, 'outcome' => delivered ? 'sent' : 'timedOut', 'correctKeyPair' => delivered,
+          'hostReceipts' => [], 'modifiersBalanced' => true, 'ambientFlags' => ambient, 'ambientAfter' => after,
+          'expectedDelivery' => delivered, 'outcome' => outcome, 'correctKeyPair' => delivered,
           'completeChord' => delivered, 'receipts' => delivered ? [12, 10, 11, 12].each_with_index.map { |type, index|
-            { 'trial' => trial, 'type' => type, 'flags' => index == 3 ? 0 : 0x100000, 'keyCode' => [0, 3].include?(index) ? 55 : key_code,
+            { 'trial' => trial, 'type' => type, 'flags' => [edge_base | 0x100000, 0x100000, 0x100000, edge_base][index], 'keyCode' => [0, 3].include?(index) ? 55 : key_code,
               'sourcePID' => sender, 'receiverPID' => 7, 'window' => 123, 'keyWindow' => 123, 'foregroundPID' => active_pid }
           } : [],
-          'elapsedMS' => elapsed, 'firstKeyReceiptMS' => elapsed + 0.1, 'targetWindow' => 123, 'targetPID' => 7, 'senderPID' => sender,
+          'elapsedMS' => elapsed, 'firstKeyReceiptMS' => receipt + 0.1, 'targetWindow' => 123, 'targetPID' => 7, 'senderPID' => sender,
           'receiverStateBefore' => { 'pid' => 7, 'keyWindow' => key_window, 'blocksTargetFocus' => blocked,
             'panelIsKey' => key_panel, 'panelWindow' => key_panel ? key_window : 0, 'modalWindow' => modal ? key_window : 0 },
           'receiverStateAfter' => { 'modalWindow' => modal ? key_window : 0 },
@@ -61,7 +72,7 @@ def artifacts(directory, delta: 0.0, mode: 'full', baseline: '31', staged: false
             'subroleValue' => key_panel ? 'AXSystemDialog' : 'AXStandardWindow', 'modalValue' => modal, 'minimizedValue' => false } }
         if staged && phase == 'benchmark'
           row['stagesMS'] = { 'captureCall' => 0.3, 'targetResolved' => 0.5, 'targetToFirstPost' => 0.4,
-            'firstPostToMainPost' => 0.1, 'mainPostToReceiver' => elapsed, 'startToReceiver' => elapsed + 1.0 }
+            'firstPostToMainPost' => 0.1, 'mainPostToReceiver' => receipt, 'startToReceiver' => receipt + 1.0 }
         end
         row
       end
@@ -80,7 +91,8 @@ def change_row(directory, scenario: 'noValue', version: 'candidate')
   File.write(path, JSON.generate(data))
   # Keep the independent ledger in sync so a malformed receipt must fail its actual recipient/chord check.
   File.open(File.join(directory, 'receipts.jsonl'), 'w') do |file|
-    FocusAcceptanceProtocol.blocks(FocusAcceptanceProtocol::BASELINES.fetch('31'), 'full').each do |variant, first, _, phase|
+    revision = JSON.parse(File.read(File.join(directory, 'inputs.json'))).fetch('baseline')
+    FocusAcceptanceProtocol.blocks(revision, 'full').each do |variant, first, _, phase|
       rows = JSON.parse(File.read(File.join(directory, "#{variant}-#{phase}-#{first}-results.json"))).fetch('results')
       rows.each { |row| row.fetch('receipts').each { |event| file.puts(JSON.generate(event)) } }
     end
@@ -122,6 +134,58 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
   assert(!report['meetsThreshold'] && report['needsRepeat'], 'A material regression must request a repeat')
   artifacts(directory, delta: 2.0)
   assert(FocusAcceptanceReport.build(directory)['meetsThreshold'], 'The exact allowed increase should pass')
+
+  artifacts(directory, baseline: '53', staged: true, ambient: 0x20000000)
+  assert(FocusAcceptanceReport.build(directory)['meetsThreshold'], 'Non-key session bits must balance exactly')
+  [{ambient: 0x20000000, after: 0}, {ambient: 0x20000000, edge_base: 0}, {ambient: 0x20000}].each do |flags|
+    artifacts(directory, baseline: '53', staged: true, **flags)
+    assert(rejects { FocusAcceptanceReport.build(directory) }, 'Ambient change or physical modifier escaped detection')
+  end
+
+  { 'full' => ['ABBA', 234], 'benchmark' => ['ABBA', 132], 'benchmark-reverse' => ['BAAB', 132] }.each do |mode, expected|
+    artifacts(directory, baseline: '53', mode: mode, staged: true)
+    paired = FocusAcceptanceReport.build(directory)
+    assert(paired.values_at('order', 'trials') == expected && paired['meetsThreshold'], 'Incorrect build 53 ordering or matrix')
+    assert(paired['gatedMetrics'] == %w[dispatch firstKeyReceipt startToReceiver], 'All three timings must be gated')
+  end
+  artifacts(directory, baseline: '53', staged: true)
+  path = File.join(directory, 'candidate-benchmark-2000-results.json')
+  data = JSON.parse(File.read(path))
+  # Only two ordinary samples change. This moves p95 while leaving the median and
+  # both other metrics stable, and keeps the independently checked stage sums valid.
+  data['results'].select { |row| row['scenario'] == 'ordinary' }.last(2).each do |row|
+    row['stagesMS']['mainPostToReceiver'] += 3
+    row['stagesMS']['startToReceiver'] += 3
+  end
+  File.write(path, JSON.generate(data))
+  paired = FocusAcceptanceReport.build(directory)
+  ordinary = paired.fetch('comparisons').find { |c| c['scenario'] == 'ordinary' }
+  assert(paired['needsRepeat'] && !paired['meetsThreshold'] && !ordinary['meetsThreshold'] &&
+         ordinary['startToReceiver']['medianMS']['meetsThreshold'] && !ordinary['startToReceiver']['p95MS']['meetsThreshold'] &&
+         %w[statistics firstKeyReceipt].all? { |metric| ordinary.fetch(metric).values.all? { |s| s['meetsThreshold'] } },
+         'An isolated regression at the key-down monitor entry must trigger a repeat')
+  artifacts(directory, baseline: '53')
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Build 53 cannot silently omit entry timings')
+  artifacts(directory, baseline: '53', staged: true, receipt_delta: 3.0)
+  paired = FocusAcceptanceReport.build(directory)
+  assert(paired['needsRepeat'] && !paired['meetsThreshold'] && paired['comparisons'].all? { |c|
+    c['statistics'].values.all? { |s| s['meetsThreshold'] } && c['firstKeyReceipt'].values.none? { |s| s['meetsThreshold'] }
+  }, 'A receipt-only regression must trigger a repeat')
+  artifacts(directory, receipt_delta: 3.0)
+  assert(FocusAcceptanceReport.build(directory)['meetsThreshold'], 'Historical dispatch gate must remain unchanged')
+  %w[baseline candidate].each do |version|
+    [
+      ['noValue-panel', ->(row) { row['expectedDelivery'] = false }],
+      ['noValue-panel-t', ->(row) { row['outcome'] = 'close.alreadyFocused' }],
+      ['noValue-sheet', ->(row) { row['outcome'] = 'sent' }],
+      ['noValue-blocked', ->(row) { row['outcome'] = 'notSent.permissionDenied.restored' }],
+      ['noValue-modal', ->(row) { row['receipts'][1]['window'] += 1 }]
+    ].each do |scenario, mutate|
+      artifacts(directory, baseline: '53', staged: true)
+      change_row(directory, version: version, scenario: scenario, &mutate)
+      assert(rejects { FocusAcceptanceReport.build(directory) }, "Same-generation #{version} accepted invalid #{scenario}")
+    end
+  end
 
   [
     ['success plus nil cannot reproduce noValue', ->(row) { row['axBefore']['systemElement']['status'] = 0 }],

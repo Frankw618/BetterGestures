@@ -215,9 +215,9 @@ struct CornerPalmTests {
         #expect(pipeline.latestEventID() == 2)
     }
 
-    @Test func confirmingAPalmBetweenTapsKeepsTheOriginalDoubleTapWindow() {
+    @Test func confirmingAPalmBetweenTwoSingleTapsDeliversEachTapOnLift() {
         let pipeline = TouchPipeline()
-        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerDoubleTap: .commandClick]))
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
         let reported = OSAllocatedUnfairLock(initialState: [Gesture]())
         let finished = DispatchSemaphore(value: 0)
         pipeline.setEventHandler { event in
@@ -231,7 +231,8 @@ struct CornerPalmTests {
         pipeline.handle(frame(0.18, fingers + [palm]))
         pipeline.handle(frame(0.22, [palm]))
         #expect(finished.wait(timeout: .now() + 2) == .success)
-        #expect(reported.withLock { $0 } == [.threeFingerDoubleTap])
+        #expect(finished.wait(timeout: .now() + 2) == .success)
+        #expect(reported.withLock { $0 } == [.threeFingerTap, .threeFingerTap])
     }
 
     @Test func adjacentCornerIDReplacementCannotTapButAFreshEdgeTouchCan() {
@@ -427,8 +428,8 @@ struct CornerPalmTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func previouslyOverlappingPalmCannotIssueAnOppositeTipTapWhenItDisappears(mirror: Bool) throws {
+    @Test(arguments: [false, true], [false, true])
+    func anEdgeLiftingAfterAConfirmedOrAmbiguousTapCannotIssueAnOppositeTipTap(mirror: Bool, confirmed: Bool) throws {
         let edge = TouchPoint(id: 10, phase: .touching, x: 0.911, y: 0.001)
         let actions = try [
             Gesture.twoAnchorTipTapLeft: GestureAction(parsing: "focus+cmd+w"),
@@ -443,20 +444,23 @@ struct CornerPalmTests {
             if event.recognized { events.withLock { $0.append(event.gesture) } }
             reported.signal()
         }
-        pipeline.handle(frame(0, [edge, left, right], mirrored: mirror))
-        pipeline.handle(frame(0.19, [edge, left, right, tap], mirrored: mirror))
-        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == edge.id)
-        pipeline.handle(frame(0.23, [edge, left, right], mirrored: mirror))
+        // All three landing together give no evidence that the outside one is a palm.
+        // A solitary edge that rested before the fingertips provides independent evidence.
+        if confirmed { pipeline.handle(frame(0, [edge], mirrored: mirror)) }
+        pipeline.handle(frame(0.20, [edge, left, right], mirrored: mirror))
+        pipeline.handle(frame(0.39, [edge, left, right, tap], mirrored: mirror))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == (confirmed ? edge.id : nil))
+        pipeline.handle(frame(0.43, [edge, left, right], mirrored: mirror))
         #expect(reported.wait(timeout: .now() + 2) == .success)
         var driftedEdge = edge
         driftedEdge.x = 0.60
         driftedEdge.y = 0.20
-        pipeline.handle(frame(0.24, [driftedEdge, left, right], mirrored: mirror))
-        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == edge.id)
-        pipeline.handle(frame(0.25, [left, right], mirrored: mirror))
-        pipeline.handle(frame(0.27, []))
+        pipeline.handle(frame(0.44, [driftedEdge, left, right], mirrored: mirror))
+        #expect(pipeline.latestFrames()[1]?.ignoredPalmID == (confirmed ? edge.id : nil))
+        pipeline.handle(frame(0.45, [left, right], mirrored: mirror))
+        pipeline.handle(frame(0.47, []))
         #expect(pipeline.latestEventID() == 1)
-        #expect(events.withLock { $0 } == [mirror ? .twoAnchorTipTapRight : .twoAnchorTipTapLeft])
+        #expect(events.withLock { $0 } == (confirmed ? [mirror ? .twoAnchorTipTapRight : .twoAnchorTipTapLeft] : []))
     }
 
     @Test func shortDeliberateSideTapAndOrdinaryFourFingerChordRemainAvailable() {

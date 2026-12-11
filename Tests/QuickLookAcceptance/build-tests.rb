@@ -52,6 +52,7 @@ if ARGV.first == '--build-fixture'
   exit
 end
 
+require_relative '../../Support/Acceptance/routing_source'
 Dir.mktmpdir('finder-builder-') do |root|
   root = File.realpath(root)
   repo = File.join(root, 'checkout')
@@ -71,7 +72,7 @@ Dir.mktmpdir('finder-builder-') do |root|
     write(File.join(repo, 'old'), path, "// Historical #{path}\n")
   end
   write(repo, 'Sources/BetterGestures/ShortcutRoutingPlatform.swift', '// Live system binding')
-  %w[CloseWindowEnvironment CloseWindowCoordinator].each do |name|
+  RoutingSource::CURRENT.each do |name|
     write(repo, "Sources/BetterGestures/#{name}.swift", "// Unmodified candidate #{name}")
   end
   write(repo, 'samples/article.pdf', 'PDF sample')
@@ -97,6 +98,8 @@ Dir.mktmpdir('finder-builder-') do |root|
   end
   raise 'System binding missing from verification inputs' unless candidate.fetch('originalInputs').key?('Sources/BetterGestures/ShortcutRoutingPlatform.swift')
   trial = File.readlines(File.join(output, 'candidate/FinderTrial'), chomp: true)
+  names = trial.grep(%r{/candidate/Sources/BetterGestures/}).map { |path| File.basename(path, '.swift') }
+  raise 'Incorrect modern router inputs' unless names.sort == RoutingSource::CURRENT.sort
   raise 'Candidate linked an incorrect binding or shim' unless trial.grep(/RoutingPlatform|FixtureTypes/).map { |path| path.delete_prefix(output + '/') } == ['fixture/Support/Acceptance/FixtureRoutingPlatform.swift']
   raise 'Baseline must compile its original event shim' unless File.read(File.join(output, 'baseline/FinderTrial')).include?('/baseline/Support/FocusAcceptance/FixtureTypes.swift')
   sender = File.read(File.join(output, 'candidate/Sources/BetterGestures/ShortcutSender.swift'))

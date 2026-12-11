@@ -1,5 +1,6 @@
 // Run with xcrun swift. Both the candidate and the rollback copy live on the destination volume.
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -9,6 +10,15 @@ struct PublishError: LocalizedError {
 }
 
 private let files = FileManager.default
+private let rollbackDirectoryName = ".bettergestures-rollback.noindex"
+
+/// APFS can expose the same directory through different case spellings or a firmlink.
+private func sameLocation(_ first: URL, _ second: URL) -> Bool {
+    if first.path == second.path { return true }
+    var a = stat(), b = stat()
+    return stat(first.path, &a) == 0 && stat(second.path, &b) == 0 &&
+        a.st_dev == b.st_dev && a.st_ino == b.st_ino
+}
 
 private func run(_ command: String, _ arguments: [String], quiet: Bool = false) throws -> Int32 {
     let process = Process()
@@ -80,6 +90,65 @@ private func requireStopped(_ target: URL) throws {
     }
 }
 
+/// The signed build at the branch point is the personal installation's stable fallback.
+/// Keep generic archive, staging and clean-machine installations on the usual rotating policy.
+private struct StableRollback {
+    let build: String
+    let executableSHA256: String
+    let seed: URL
+
+    static func forDestination(_ target: URL) throws -> StableRollback? {
+        #if PINNED_INSTALL_FIXTURE
+        let env = ProcessInfo.processInfo.environment
+        guard let destination = env["FIXTURE_PINNED_DESTINATION"], let digest = env["FIXTURE_PINNED_SHA256"],
+              let seedPath = env["FIXTURE_PINNED_SEED"] else { return nil }
+        let daily = URL(fileURLWithPath: destination)
+        let policy = Self(build: "36", executableSHA256: digest, seed: URL(fileURLWithPath: seedPath))
+        #else
+        let daily = files.homeDirectoryForCurrentUser.appendingPathComponent("Applications/BetterGestures.app")
+        let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let policy = Self(build: "36", executableSHA256: "d4e83c64bbf00538f5dd45ec9b169d2a5713a01bcd1d5b50aa028ee32348254a",
+                          seed: checkout.appendingPathComponent("build.noindex/candidates/build-36/BetterGestures.app"))
+        #endif
+        let applications = daily.deletingLastPathComponent()
+        let reserved = applications.appendingPathComponent(rollbackDirectoryName)
+        // Check ancestors as well: the output, or a suffix below a directory alias,
+        // may not exist yet. Only the daily publisher may write under its rollback root.
+        let outputDirectory = target.deletingLastPathComponent()
+        var ancestor = outputDirectory
+        while ancestor.path != "/" {
+            if files.fileExists(atPath: ancestor.path) { ancestor = ancestor.resolvingSymlinksInPath() }
+            let parent = ancestor.deletingLastPathComponent()
+            if sameLocation(ancestor, reserved) ||
+                (ancestor.lastPathComponent.caseInsensitiveCompare(rollbackDirectoryName) == .orderedSame &&
+                 sameLocation(parent, applications) &&
+                 (ancestor.lastPathComponent == rollbackDirectoryName ||
+                  (try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) == false)) {
+                throw PublishError("Reserved rollback directory cannot be used as an output: \(reserved.path)")
+            }
+            ancestor = parent
+        }
+        // The publisher replaces directory entries in the output directory. Its bundle
+        // identity check also requires a real directory whenever the destination exists.
+        if (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
+            throw PublishError("The output app cannot be a symbolic link: \(target.path)")
+        }
+        return sameLocation(outputDirectory, applications) ? policy : nil
+    }
+
+    func matches(_ app: URL) throws -> Bool {
+        guard let info = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let dictionary = try? PropertyListSerialization.propertyList(from: info, format: nil) as? [String: Any],
+              dictionary["CFBundleVersion"] as? String == build,
+              let bytes = try? Data(contentsOf: app.appendingPathComponent("Contents/MacOS/BetterGestures"), options: .mappedIfSafe),
+              SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == executableSHA256 else { return false }
+        // Its executable already identifies the personal baseline. If the signed
+        // resources are damaged, refuse instead of falling back to a rotating install.
+        try verify(app)
+        return true
+    }
+}
+
 private struct Publisher {
     let target: URL
     let history: URL
@@ -146,9 +215,52 @@ private struct Publisher {
         try requireStopped(previous)
     }
 
+    /// Called with the publisher lock. A durable pin also protects a temporarily missing
+    /// slot. An unrelated checkout without any copy of the known baseline can install normally.
+    private func prepareStableRollback(_ policy: StableRollback, incoming: URL?) throws -> Bool {
+        let pin = history.appendingPathComponent("pinned-executable.sha256")
+        var info = stat()
+        let recorded = lstat(pin.path, &info) == 0
+        if recorded {
+            let markerInfo = try regularFileInfo(pin)
+            guard markerInfo.st_size == policy.executableSHA256.utf8.count + 1,
+                  try String(contentsOf: pin, encoding: .utf8) == policy.executableSHA256 + "\n" else {
+                throw PublishError("Unrecognized stable rollback pin at \(pin.path)")
+            }
+        } else if errno != ENOENT {
+            throw PublishError("Cannot inspect the stable rollback pin at \(pin.path)")
+        }
+
+        if try !policy.matches(previous) {
+            var candidates = [target, policy.seed]
+            if let incoming { candidates.append(incoming) }
+            // An interrupted legacy swap may still hold the sole good copy in its stage.
+            if files.fileExists(atPath: transaction.path) {
+                try requireDirectory(transaction)
+                candidates.append(staged)
+            }
+            guard let source = try candidates.first(where: policy.matches) else {
+                if recorded { throw PublishError("The pinned build \(policy.build) is unavailable; restore its verified bundle first.") }
+                return false
+            }
+            try requireAvailableRollbackSlot()
+            if lstat(previous.path, &info) == 0 { try verify(previous) }
+            else if errno != ENOENT { throw PublishError("Cannot inspect the rollback slot at \(previous.path)") }
+            let work = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: history, create: true)
+            defer { try? files.removeItem(at: work) }
+            let copy = work.appendingPathComponent("BetterGestures.app")
+            guard try run("/usr/bin/ditto", [source.path, copy.path]) == 0, try policy.matches(copy) else {
+                throw PublishError("Could not stage the verified stable rollback")
+            }
+            try moveOrExchange(copy, previous)
+        }
+        if !recorded { try (policy.executableSHA256 + "\n").write(to: pin, atomically: true, encoding: .utf8) }
+        return true
+    }
+
     // Before the swap, staged is the new app. Afterwards it holds the old target's inode.
     // This distinction also recovers a process interrupted between publishing and saving the backup.
-    func finishTransaction() throws {
+    func finishTransaction(preserveRollback: Bool) throws {
         var existing = stat()
         guard lstat(transaction.path, &existing) == 0 else {
             if errno == ENOENT { return }
@@ -163,8 +275,10 @@ private struct Publisher {
             let id = try fileNumber(staged)
             if id == oldNumber {
                 try verify(staged)
-                try requireAvailableRollbackSlot()
-                try moveOrExchange(staged, previous)
+                if !preserveRollback {
+                    try requireAvailableRollbackSlot()
+                    try moveOrExchange(staged, previous)
+                }
             } else if marker?.inode != id {
                 // An interruption between mkdir and binding the marker can only leave an empty stage.
                 if marker?.inode == "0" {
@@ -189,7 +303,7 @@ private struct Publisher {
         guard rmdir(transaction.path) == 0 else { throw PublishError("Cannot remove the transaction directory at \(transaction.path)") }
     }
 
-    func update(from source: URL) throws {
+    func update(from source: URL, preserveRollback: Bool) throws {
         try files.createDirectory(at: transaction, withIntermediateDirectories: false)
         do {
             try prepareStaging()
@@ -202,56 +316,57 @@ private struct Publisher {
                 let healthy = (try? verify(target)) != nil
                 // A retry of an identical build must preserve the last distinct rollback copy.
                 if healthy, try run("/usr/bin/diff", ["-qr", staged.path, target.path], quiet: true) == 0 {
-                    try finishTransaction()
+                    try finishTransaction(preserveRollback: preserveRollback)
                     return
                 }
                 try requireStopped(target)
                 // A damaged installation can be repaired from a known-good archive. Keep
                 // its existing rollback instead of rotating the damaged bundle into that slot.
-                if healthy {
+                if healthy && !preserveRollback {
                     try requireAvailableRollbackSlot()
                     try fileNumber(target).write(to: journal, atomically: true, encoding: .utf8)
                 }
             }
             try moveOrExchange(staged, target)
         } catch {
-            try finishTransaction()
+            try finishTransaction(preserveRollback: preserveRollback)
             throw error
         }
-        try finishTransaction()
+        try finishTransaction(preserveRollback: preserveRollback)
     }
 
-    func rollback() throws {
+    func rollback(preserveRollback: Bool) throws {
         guard files.fileExists(atPath: previous.path) else {
             throw PublishError("No previous bundle to restore at \(target.path)")
         }
         try verify(previous)
         try requireStopped(target)
-        if (try? verify(target)) == nil {
-            // Keep the known-good rollback intact when repairing a missing or broken installation.
-            try update(from: previous)
+        if preserveRollback || (try? verify(target)) == nil {
+            // Copy a pinned fallback, or repair an installation that cannot itself be saved.
+            try update(from: previous, preserveRollback: preserveRollback)
             return
         }
         try requireStopped(previous)
         try moveOrExchange(previous, target)
     }
 
-    func perform(source: URL?) throws {
+    func perform(source: URL?, policy: StableRollback?) throws {
         try files.createDirectory(at: history, withIntermediateDirectories: true)
         try requireDirectory(history)
         // Keep the lock file so all concurrent publishers wait on the same inode.
         let descriptor = open(history.appendingPathComponent("lock").path, O_CREAT | O_RDWR | O_EXLOCK | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw PublishError("Cannot open the update lock at \(history.path)") }
         defer { close(descriptor) }
-        try finishTransaction()
-        if let source { try update(from: source) }
-        else { try rollback() }
+        let pinned = try policy.map { try prepareStableRollback($0, incoming: source) } ?? false
+        try finishTransaction(preserveRollback: pinned)
+        if let source { try update(from: source, preserveRollback: pinned) }
+        else { try rollback(preserveRollback: pinned) }
     }
 }
 
 do {
     let args = CommandLine.arguments
-    guard args.count == 3 else { throw PublishError("Usage: publish-app.swift SOURCE|--rollback|--quit|--check-debug DESTINATION.app") }
+    guard args.count == 3 else { throw PublishError("Usage: publish-app.swift SOURCE|--rollback|--quit|--check-debug|--check-destination DESTINATION.app") }
     let target = URL(fileURLWithPath: args[2]).standardizedFileURL
     guard target.lastPathComponent == "BetterGestures.app" else {
         throw PublishError("Destination must be named BetterGestures.app")
@@ -269,9 +384,11 @@ do {
         }
         exit(0)
     }
-    let history = target.deletingLastPathComponent().appendingPathComponent(".bettergestures-rollback.noindex")
+    let policy = try StableRollback.forDestination(target)
+    if args[1] == "--check-destination" { exit(0) }
+    let history = target.deletingLastPathComponent().appendingPathComponent(rollbackDirectoryName)
     let source = args[1] == "--rollback" ? nil : URL(fileURLWithPath: args[1]).standardizedFileURL
-    try Publisher(target: target, history: history).perform(source: source)
+    try Publisher(target: target, history: history).perform(source: source, policy: policy)
 } catch {
     FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
     exit(1)

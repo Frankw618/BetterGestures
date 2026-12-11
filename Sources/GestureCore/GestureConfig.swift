@@ -5,9 +5,6 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
     case threeFingerTap
     case fourFingerTap
     case fiveFingerTap
-    case threeFingerDoubleTap
-    case fourFingerDoubleTap
-    case fiveFingerDoubleTap
     case threeFingerHold
     case fourFingerHold
     case fiveFingerHold
@@ -17,9 +14,9 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
     /// two fingers rest, one finger taps.
     case twoAnchorTipTapRight
     case twoAnchorTipTapLeft
-    /// one finger rests, two fingers tap together.
-    case twoFingerTipTapRight
-    case twoFingerTipTapLeft
+    /// three fingers rest, one finger taps.
+    case threeAnchorTipTapRight
+    case threeAnchorTipTapLeft
     /// press the trackpad down (a physical click) while the fingers are on it.
     case threeFingerClick
     case fourFingerClick
@@ -27,9 +24,12 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
 
     public var id: String { rawValue }
 
-    public enum TipTapLayout: CaseIterable, Hashable, Sendable { case oneAnchor, twoAnchors, twoTappers }
+    public static let threeAnchorTipTaps: Set<Gesture> = [.threeAnchorTipTapLeft, .threeAnchorTipTapRight]
+    static let holds: Set<Gesture> = Set(allCases.filter { if case .hold = $0.kind { true } else { false } })
+
+    public enum TipTapLayout: CaseIterable, Hashable, Sendable { case oneAnchor, twoAnchors, threeAnchors }
     public enum Kind: Hashable, Sendable {
-        case tap(Int), doubleTap(Int), hold(Int), click(Int)
+        case tap(Int), hold(Int), click(Int)
         case tipTap(TipTapLayout, right: Bool)
     }
 
@@ -39,9 +39,6 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
         case .threeFingerTap: .tap(3)
         case .fourFingerTap: .tap(4)
         case .fiveFingerTap: .tap(5)
-        case .threeFingerDoubleTap: .doubleTap(3)
-        case .fourFingerDoubleTap: .doubleTap(4)
-        case .fiveFingerDoubleTap: .doubleTap(5)
         case .threeFingerHold: .hold(3)
         case .fourFingerHold: .hold(4)
         case .fiveFingerHold: .hold(5)
@@ -52,20 +49,14 @@ public enum Gesture: String, Sendable, CaseIterable, Codable, Identifiable {
         case .tipTapRight: .tipTap(.oneAnchor, right: true)
         case .twoAnchorTipTapLeft: .tipTap(.twoAnchors, right: false)
         case .twoAnchorTipTapRight: .tipTap(.twoAnchors, right: true)
-        case .twoFingerTipTapLeft: .tipTap(.twoTappers, right: false)
-        case .twoFingerTipTapRight: .tipTap(.twoTappers, right: true)
+        case .threeAnchorTipTapLeft: .tipTap(.threeAnchors, right: false)
+        case .threeAnchorTipTapRight: .tipTap(.threeAnchors, right: true)
         }
     }
 
     private static let byKind = Dictionary(allCases.map { ($0.kind, $0) }, uniquingKeysWith: { first, _ in first })
 
     public static func matching(_ kind: Kind) -> Gesture? { byKind[kind] }
-    public static let doubleTaps = allCases.compactMap(\.doubleTap)
-
-    var doubleTap: Gesture? {
-        guard case .tap(let fingers) = kind else { return nil }
-        return Self.matching(.doubleTap(fingers))
-    }
 }
 
 public enum GestureAction: Equatable, Sendable {
@@ -105,16 +96,16 @@ public struct GestureConfig: Sendable, Equatable, Codable {
 
     public init(gestures: [String: String], excludedBundleIDs: Set<String> = [],
                 tuning: RecognizerTuning = RecognizerTuning()) {
-        self.gestures = gestures
+        self.gestures = gestures.filter { !Self.retiredGestures.contains($0.key) }
         self.excludedBundleIDs = excludedBundleIDs
         self.tuning = tuning
     }
 
-    // Older files may still carry the removed system swipe mappings. Keep other unknown
-    // names so a typo or a newer configuration still gets its normal warning.
+    // Only prune these exact retired identifiers. Preserve unknown and future mappings.
     private static let retiredGestures = Set(["three", "four", "five"].flatMap { fingers in
         ["Left", "Right", "Up", "Down"].map { fingers + "FingerSwipe" + $0 }
-    })
+    }).union(["threeFingerDoubleTap", "fourFingerDoubleTap", "fiveFingerDoubleTap",
+              "twoFingerTipTapLeft", "twoFingerTipTapRight"])
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -131,7 +122,11 @@ public struct GestureConfig: Sendable, Equatable, Codable {
     ], excludedBundleIDs: ["com.example.ExcludedApp"])
 
     public struct Resolved: Sendable, Equatable {
-        public var bindings: [Gesture: GestureAction]
+        /// All editable, valid assignments, including any paused by a conflict.
+        public let configuredBindings: [Gesture: GestureAction]
+        /// Only these bindings may reach the recognizer and sender.
+        public let bindings: [Gesture: GestureAction]
+        public let inactiveBindings: Set<Gesture>
         /// entries that couldn't be read; turned into text by the ui layer.
         public var warnings: [Warning]
     }
@@ -139,6 +134,7 @@ public struct GestureConfig: Sendable, Equatable, Codable {
     public enum Warning: Sendable, Equatable, Hashable {
         case unknownGesture(String)
         case invalidShortcut(gesture: String, KeyShortcut.ParseError)
+        case threeAnchorTipTapsPaused
     }
 
     /// validates the texts and turns them into shortcuts; bad entries are skipped and returned as warnings.
@@ -156,6 +152,15 @@ public struct GestureConfig: Sendable, Equatable, Codable {
                 warnings.append(.invalidShortcut(gesture: name, error))
             }
         }
-        return Resolved(bindings: bindings, warnings: warnings)
+        var inactive = Set<Gesture>()
+        if bindings[.threeFingerHold] != nil {
+            for gesture in Gesture.threeAnchorTipTaps where bindings[gesture] != nil {
+                inactive.insert(gesture)
+            }
+        }
+        var active = bindings
+        for gesture in inactive { active.removeValue(forKey: gesture) }
+        if !inactive.isEmpty { warnings.append(.threeAnchorTipTapsPaused) }
+        return Resolved(configuredBindings: bindings, bindings: active, inactiveBindings: inactive, warnings: warnings)
     }
 }

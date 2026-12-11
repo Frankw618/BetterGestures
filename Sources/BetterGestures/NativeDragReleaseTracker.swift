@@ -1,27 +1,6 @@
 import Foundation
 import GestureCore
 
-private struct DragFrameSample {
-    let device: UInt64
-    let number: Int
-    let deviceTime: TimeInterval
-    let arrival: TimeInterval
-
-    init(_ frame: TouchFrame, at time: TimeInterval) {
-        device = frame.deviceID
-        number = frame.frameID
-        deviceTime = frame.timestamp
-        arrival = time
-    }
-
-    func follows(_ previous: Self) -> Bool {
-        let interval = deviceTime - previous.deviceTime
-        let consecutive = (number == 0 && previous.number == 0) || (number > 0 && number - 1 == previous.number)
-        return device == previous.device && consecutive && interval > 0 && interval <= 0.05 &&
-            arrival >= previous.arrival && arrival - previous.arrival <= 0.08
-    }
-}
-
 /// Correlates a native left-button drag with one uninterrupted set of three built-in contacts.
 /// Both input streams and the final release check are serialized by TouchPipeline.
 struct NativeDragReleaseTracker {
@@ -43,7 +22,7 @@ struct NativeDragReleaseTracker {
         var requested = false
     }
 
-    private var previousSample: DragFrameSample?
+    private var previousSample: TrackpadFrameSample?
     private var trio: Trio?
     private var lift: Lift?
     private var claim: Claim?
@@ -53,8 +32,8 @@ struct NativeDragReleaseTracker {
     mutating func observe(_ frame: TouchFrame, at time: TimeInterval) -> TrackpadPress? {
         guard frame.builtIn else { return nil }
         let ids = frame.pressedIDs
-        let sample = DragFrameSample(frame, at: time)
-        let adjacent = previousSample.map(sample.follows) ?? false
+        let sample = TrackpadFrameSample(frame, at: time)
+        let adjacent = previousSample.map { sample.follows($0) } ?? false
         previousSample = sample
         // Four raw contacts must not become three by way of a palm projection.
         guard !frame.hasUncertainPalm, frame.ignoredPalmID == nil, ids.count == frame.pressedTouches.count,
@@ -144,7 +123,7 @@ struct NativeDragResumeTracker {
         let widthMM: Double
         let heightMM: Double
         let firstSeen: TimeInterval
-        var lastSample: DragFrameSample
+        var lastSample: TrackpadFrameSample
         var movingTogether = false
         var motionPoints: [TouchPoint]?
         var motionTime: TimeInterval?
@@ -160,19 +139,21 @@ struct NativeDragResumeTracker {
         }
 
         func movedTogether(from reference: [TouchPoint], to current: [TouchPoint]) -> Bool {
-            var moves: [(x: Double, y: Double)] = []
-            for start in reference {
-                guard let end = current.first(where: { $0.id == start.id }) else { return false }
-                moves.append(((end.x - start.x) * widthMM, (end.y - start.y) * heightMM))
+            guard reference.count == 3 else { return false }
+            typealias Motion = (x: Double, y: Double)
+            func motion(_ start: TouchPoint) -> Motion? {
+                guard let end = current.first(where: { $0.id == start.id }) else { return nil }
+                return ((end.x - start.x) * widthMM, (end.y - start.y) * heightMM)
             }
-            let sumX = moves.reduce(0) { $0 + $1.x }
-            let sumY = moves.reduce(0) { $0 + $1.y }
+            guard let a = motion(reference[0]), let b = motion(reference[1]), let c = motion(reference[2]) else { return false }
+            let sumX = a.x + b.x + c.x, sumY = a.y + b.y + c.y
             let length = hypot(sumX, sumY)
             guard length > 0 else { return false }
-            return moves.allSatisfy { move in
+            func aligned(_ move: Motion) -> Bool {
                 let projection = (move.x * sumX + move.y * sumY) / length
                 return projection >= 1.0 && projection >= 0.8 * hypot(move.x, move.y)
             }
+            return aligned(a) && aligned(b) && aligned(c)
         }
     }
 
@@ -221,7 +202,7 @@ struct NativeDragResumeTracker {
 
     mutating func observe(_ frame: TouchFrame, widthMM: Double, heightMM: Double, at time: TimeInterval) -> TrackpadPress? {
         guard let owner = activePress ?? releasedPress, frame.builtIn, frame.deviceID == owner.device else { return nil }
-        let sample = DragFrameSample(frame, at: time)
+        let sample = TrackpadFrameSample(frame, at: time)
         let points = frame.pressedTouches
         let ids = frame.pressedIDs
         let valid = !frame.hasUncertainPalm && frame.ignoredPalmID == nil && time.isFinite && frame.timestamp.isFinite &&

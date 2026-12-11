@@ -50,14 +50,21 @@ extension Trial {
                         try activate("receiver","two")
                         try activate("host","two")
                     }
-                    try editHost(source, round:round, tag:base)
+                    if ignoreFirst && wholeWindowPolicy {
+                        try editWindow("receiver", target, round:round, tag:base)
+                    } else {
+                        try editWindow("host", source, round:round, tag:base)
+                    }
                 }
             }
             let captured = try id("receiver",windowName)
             if round > 0 && replacing {
                 try check(!attempts.contains { $0["target"] as? UInt32 == captured },"Replacement reused old window number")
             } else if !delayed { try check(captured == target,"Retained target changed window number") }
-            if !delayed {
+            if wholeWindowPolicy && ignoreFirst && round == 1 {
+                try check(front() == owner && snapshot("receiver")["key"] as? UInt32 == captured,
+                          "Ignored W did not leave its own window key for the next gesture")
+            } else if !delayed {
                 try check(front() == host && snapshot("host")["key"] as? UInt32 == source,"Host A2 did not hold keyboard before gesture")
             }
             let tag = base + Int64(round+1)
@@ -83,8 +90,18 @@ extension Trial {
             if !delayed && !(ignoreFirst && round == 0) {
                 try wait("Receiver did not close its own target") { (try? self.window("receiver",windowName)["visible"] as? Bool) == false }
             }
-            if !delayed {
+            if wholeWindowPolicy && ignoreFirst && round == 0 {
+                try check(sent.0.receiptName == "close.targetStillVisible" &&
+                          front() == owner && snapshot("receiver")["key"] as? UInt32 == captured,
+                          "Ignoring W returned focus or discarded the visible-target result")
+                try check(try window("receiver",windowName)["visible"] as? Bool == true,
+                          "Ignored W closed its target")
+            } else if !delayed {
                 try wait("Host A2 did not regain keyboard") { self.front() == host && self.snapshot("host")["key"] as? UInt32 == source }
+                if wholeWindowPolicy && ignoreFirst {
+                    try check(sent.0.receiptName == "close.restored","Second W lost the original return window")
+                    try verifyRestoredWindow("host",id:source,tag:base+10)
+                }
             }
             try check(try id("receiver","one") == sibling && window("receiver","one")["visible"] as? Bool == true,
                       "Protected sibling was closed or replaced")
@@ -115,7 +132,168 @@ extension Trial {
         summary["passed"] = true
     }
 
-    private func receiverInventory(_ pid: pid_t) -> Row {
+    /// AppKit NSWindow tabs have distinct window numbers. The application itself reports
+    /// group membership independently of the AX and Quartz evidence read by the router.
+    func runWindowContainer() throws {
+        let grouped = name != "overlapping-windows"
+        let ambiguous = name == "native-tab-ambiguous"
+        let triple = name == "native-tab-three"
+        for role in ["receiver","host","third"] {
+            let behavior = grouped ? "windowHandlerNativeTabs" : "windowHandlerOverlap"
+            try command(role,"reset",["behavior":role == "receiver" ? behavior : "close",
+                                      "delay":45,"threeWindows":role == "receiver" && grouped,
+                                      "ambiguousNativeTab":role == "receiver" && ambiguous,
+                                      "thirdNativeTab":role == "receiver" && triple])
+        }
+        try activate("receiver","two")
+        let first = try id("receiver","two"), sibling = try id("receiver","one")
+        let host = try pid("host"), owner = try pid("receiver"), origin = try id("host","two")
+        let tag = Int64(0x4247523900000000) | Int64(UInt32(truncatingIfNeeded: serial))
+        let firstWindow = try window("receiver","two"), independentWindow = try window("receiver","one")
+        let members = firstWindow["nativeTabMembers"] as? [UInt32] ?? []
+        var survivorName = grouped ? "three" : "one"
+        var remaining = try id("receiver",survivorName)
+        if grouped {
+            var expected = [first,remaining]
+            if triple { expected.append(try id("receiver","four")) }
+            try check(Set(members) == Set(expected) && members.count == expected.count && !members.contains(sibling),
+                      "Setup did not create the distinct NSWindow members of one native group")
+            if ambiguous {
+                let other = try id("receiver","four")
+                let rows = receiverInventory(owner)["cgOwned"] as? [Row] ?? []
+                let duplicates = rows.filter { $0["id"] as? UInt32 == other || $0["id"] as? UInt32 == remaining }
+                try check(!members.contains(other) && duplicates.count == 2 &&
+                          duplicates.allSatisfy { $0["visible"] as? Bool == false } &&
+                          (duplicates.first?["bounds"] as? NSDictionary) == (duplicates.last?["bounds"] as? NSDictionary),
+                          "Missing independent hidden window overlapping the inactive native tab")
+            }
+        } else {
+            try check(!members.contains(sibling) && first != sibling &&
+                      firstWindow["frame"] as? String == independentWindow["frame"] as? String,
+                      "Independent-window control did not overlap two distinct windows")
+        }
+        summary = ["scenario":name,"originalWindow":origin,"initialTarget":first,"survivor":remaining,
+                   "receiverBefore":snapshot("receiver")]
+        let tabWitness = NativeTabWitness(appPID:owner)
+        if grouped {
+            summary["tabAXBefore"] = tabDiagnostics(owner,windowTitle:"Restore test receiver two")
+            summary["tabReferencesBefore"] = tabWitness.read(capturing:true)
+            summary["inventoryBefore"] = receiverInventory(owner)
+        }
+        try activate("host","two")
+        func send(_ windowName: String, _ number: UInt32, _ marker: Int64) throws -> String {
+            let (result,edges) = try tryFollowup("receiver",windowName,marker,keyCode:13)
+            try check(edges == 4 && result.sentShortcut,"Native sample did not receive one complete W")
+            try wait("Captured window never handled its own W") {
+                self.receipts("receiver",tag:marker).contains {
+                    $0["kind"] as? String == "closed" && $0["id"] as? UInt32 == number
+                }
+            }
+            let handlers = receipts("receiver",tag:marker).filter { $0["kind"] as? String == "windowHandler" }
+            try check(handlers.count == 1 && handlers.first?["id"] as? UInt32 == number,"Incorrect native keyboard recipient")
+            return result.receiptName
+        }
+        let firstResult = try send("two",first,tag)
+        summary["firstResult"] = firstResult
+        summary["afterFirst"] = snapshot("receiver")
+        if grouped {
+            let selection = snapshot("receiver")["key"] as? UInt32
+            let fourth = triple ? try id("receiver","four") : nil
+            let afterName = triple && selection == fourth ? "four" : "three"
+            summary["tabAXAfter"] = tabDiagnostics(owner,windowTitle:"Restore test receiver "+afterName)
+            summary["tabReferencesAfter"] = tabWitness.read(capturing:false)
+            summary["inventoryAfter"] = receiverInventory(owner)
+        }
+        try check(try window("receiver","two")["visible"] as? Bool == false &&
+                  window("receiver","one")["visible"] as? Bool == true,"First close changed the wrong independent window")
+        if !grouped {
+            try check(firstResult == "close.restored","The overlapping independent window was misidentified as a tab")
+            try verifyRestoredWindow("host",id:origin,tag:tag+2)
+        } else {
+            let expected = ambiguous ? "close.unconfirmed" : "close.targetStillVisible"
+            try check(firstResult == expected,"Native tab close produced \(firstResult), expected \(expected)")
+            if triple {
+                let later = Set(members).subtracting([first])
+                try wait("Closing the first tab did not select a surviving group member") {
+                    guard let actual = snapshot("receiver")["key"] as? UInt32 else { return false }
+                    return front() == owner && later.contains(actual)
+                }
+                guard let middle = snapshot("receiver")["key"] as? UInt32,
+                      let last = later.subtracting([middle]).first else { throw TrialFailure.failed("Missing surviving tab") }
+                let middleName = middle == remaining ? "three" : "four"
+                let group = try window("receiver",middleName)["nativeTabMembers"] as? [UInt32] ?? []
+                try check(Set(group) == later,"Remaining pair is no longer the original group")
+                summary["middleGroup"] = group
+                let middleResult = try send(middleName,middle,tag+3)
+                summary["middleResult"] = middleResult
+                try check(middleResult == "close.targetStillVisible","Closing the second tab lost the return chain")
+                survivorName = middleName == "three" ? "four" : "three"
+                remaining = last
+            }
+            try wait("The surviving native tab did not keep the keyboard") {
+                self.front() == owner && self.snapshot("receiver")["key"] as? UInt32 == remaining
+            }
+            try check(try window("receiver",survivorName)["visible"] as? Bool == true &&
+                      !(window("receiver",survivorName)["nativeTabMembers"] as? [UInt32] ?? []).contains(first),
+                      "Closed native tab remained a member of the active group")
+            if name == "native-tab-presentation-change" {
+                let oldFrame = try window("receiver",survivorName)["frame"] as? String
+                try command("receiver","changePresentation",["window":survivorName,"tag":tag+10])
+                let newFrame = try window("receiver",survivorName)["frame"] as? String
+                try check(oldFrame != nil && newFrame != nil && oldFrame != newFrame &&
+                          front() == owner && snapshot("receiver")["key"] as? UInt32 == remaining &&
+                          receipts("receiver",tag:tag+10).contains { $0["kind"] as? String == "presentationChanged" && $0["id"] as? UInt32 == remaining },
+                          "The proven surviving tab did not change frame and title while keeping focus")
+                summary["survivorFrameBefore"] = oldFrame
+                summary["survivorFrameAfter"] = newFrame
+            }
+            if name == "native-tab-manual-close" {
+                let before = ProcessInfo.processInfo.systemUptime
+                try command("receiver","manualClose",["window":survivorName,"tag":tag+10])
+                try wait("Manual close did not leave the independent sibling key") {
+                    front() == owner && snapshot("receiver")["key"] as? UInt32 == sibling &&
+                    (try? window("receiver",survivorName)["visible"] as? Bool) == false
+                }
+                try check(receipts("receiver",tag:tag+10).contains {
+                    $0["kind"] as? String == "manualClose" && $0["id"] as? UInt32 == remaining
+                }, "Receiver did not perform its own manual close")
+                Thread.sleep(forTimeInterval:0.75)
+                try check(front() == owner && snapshot("receiver")["key"] as? UInt32 == sibling &&
+                          !receipts("host",tag:0).contains {
+                              $0["kind"] as? String == "becameKey" && ($0["time"] as? Double ?? 0) >= before
+                          }, "Manual close caused a delayed return to Host")
+                let next = try send("one",sibling,tag+1)
+                summary["nextAfterManualClose"] = next
+                try check(next == "close.alreadyFocused","New gesture on the sibling inherited the manually closed window's origin")
+                summary["receiverAfter"] = snapshot("receiver")
+                summary["passed"] = true
+                return
+            }
+            let switched = name == "native-tab-round-trip" || name == "native-tab-sibling-round-trip"
+            if switched {
+                let anotherRole = name == "native-tab-sibling-round-trip" ? "receiver" : "third"
+                try activate(anotherRole,"one")
+                try activate("receiver",survivorName)
+            }
+            let second = try send(survivorName,remaining,tag+1)
+            summary["secondResult"] = second
+            if switched || ambiguous {
+                try check(second == "close.alreadyFocused","Second gesture reused an unproven window association")
+                Thread.sleep(forTimeInterval:0.75)
+                try check(front() != host && !receipts("host",tag:0).contains {
+                    $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == origin &&
+                    ($0["time"] as? Double ?? 0) >= (receipts("receiver",tag:tag).first?["time"] as? Double ?? .infinity)
+                }, "Old gesture returned to Host after a round-trip selection")
+            } else {
+                try check(second == "close.restored","Closing the last native tab lost the original window")
+                try verifyRestoredWindow("host",id:origin,tag:tag+2)
+            }
+        }
+        summary["receiverAfter"] = snapshot("receiver")
+        summary["passed"] = true
+    }
+
+    func receiverInventory(_ pid: pid_t) -> Row {
         let app = AXUIElementCreateApplication(pid)
         func attribute(_ key: String) -> CFTypeRef? {
             var value: CFTypeRef?
@@ -128,49 +306,114 @@ extension Trial {
         }.map { ["id":$0[kCGWindowNumber as String] ?? -1, "visible":$0[kCGWindowIsOnscreen as String] ?? false,
                  "layer":$0[kCGWindowLayer as String] ?? NSNull(), "bounds":$0[kCGWindowBounds as String] ?? NSNull()] }
         let lookup = WindowLookup(until:.now() + .milliseconds(100),canContinue:{true})
-        let windows = (attribute(kAXWindowsAttribute) as? [AXUIElement])?.compactMap { lookup.identity(of:$0)?.id } ?? []
+        let axWindows = attribute(kAXWindowsAttribute) as? [AXUIElement]
+        let windows = axWindows?.compactMap { lookup.identity(of:$0)?.id } ?? []
         var key: CGWindowID?
         if let object = attribute(kAXFocusedWindowAttribute), CFGetTypeID(object) == AXUIElementGetTypeID() {
             key = lookup.identity(of:object as! AXUIElement)?.id
         }
-        return ["cgComplete":complete, "cgOwned":listed, "axWindows":windows, "appFocused":key as Any? ?? NSNull()]
+        return ["cgComplete":complete, "cgOwned":listed, "axWindows":windows,
+                "axWindowCount":axWindows?.count as Any? ?? NSNull(), "appFocused":key as Any? ?? NSNull()]
     }
 
-    private func editHost(_ origin: UInt32, round: Int, tag: Int64) throws {
-        let host = try pid("host")
-        let field = try window("host","two")
-        guard front() == host, snapshot("host")["key"] as? UInt32 == origin,
+    private func editWindow(_ role: String, _ origin: UInt32, round: Int, tag: Int64) throws {
+        let owner = try pid(role)
+        let field = try window(role,"two")
+        guard front() == owner, snapshot(role)["key"] as? UInt32 == origin,
               field["id"] as? UInt32 == origin, let before = field["text"] as? String else {
-            throw TrialFailure.failed("Host editor missing")
+            throw TrialFailure.failed("Expected key-window editor missing")
         }
         let marker = Int64(0x4247454000000000) | ((tag + Int64(round)) & 0xffffffff)
-        // Host posts a paired AppKit click to its own key window. The real NSTextField mouse
-        // hit and first-responder transition must occur before sending a character to Host.
-        try command("host","clickEditor",["tag":marker])
-        try wait("Ordinary click did not reach Host A2's edit field") {
-            let events = self.receipts("host",tag:marker)
+        // The sample posts an AppKit click to its own key window. Verify the NSTextField hit
+        // and first-responder transition before sending a character to the same process.
+        try command(role,"clickEditor",["tag":marker])
+        try wait("Ordinary click did not reach the key window's edit field") {
+            let events = self.receipts(role,tag:marker)
             let valid = events.contains { $0["kind"] as? String == "editorClick" && $0["id"] as? UInt32 == origin }
             let cleared = events.contains { $0["kind"] as? String == "fieldUnfocused" && $0["id"] as? UInt32 == origin }
-            return valid && cleared && (try? self.window("host","two")["fieldFocused"] as? Bool) == true
+            return valid && cleared && (try? self.window(role,"two")["fieldFocused"] as? Bool) == true
         }
         for down in [true,false] {
-            guard let key = CGEvent(keyboardEventSource:nil,virtualKey:7,keyDown:down), front() == host && Probe.known(host) else {
-                throw TrialFailure.failed("Host no longer owns keyboard")
+            guard let key = CGEvent(keyboardEventSource:nil,virtualKey:7,keyDown:down), front() == owner && Probe.known(owner) else {
+                throw TrialFailure.failed("Expected process no longer owns keyboard")
             }
             key.flags = []
             var character: UniChar = 120
             key.keyboardSetUnicodeString(stringLength:1,unicodeString:&character)
             key.setIntegerValueField(.eventSourceUserData,value:marker)
-            key.postToPid(host)
+            key.postToPid(owner)
         }
-        try wait("Ordinary X did not edit the original Host field") {
-            guard let after = try? self.window("host","two")["text"] as? String else { return false }
-            return after != before && after.contains("x") && self.front() == host
+        try wait("Ordinary X did not edit the expected field") {
+            guard let after = try? self.window(role,"two")["text"] as? String else { return false }
+            return after != before && after.contains("x") && self.front() == owner
         }
         var edits = summary["edits"] as? [Row] ?? []
-        edits.append(["tag":marker,"origin":origin,"before":before,"after":try window("host","two")["text"] ?? "",
-                      "events":receipts("host",tag:marker)])
+        edits.append(["tag":marker,"owner":role,"origin":origin,"before":before,"after":try window(role,"two")["text"] ?? "",
+                      "events":receipts(role,tag:marker)])
         summary["edits"] = edits
+    }
+}
+
+/// Records only this fixture's AX objects. Capturing the original references distinguishes a
+/// surviving window object from a different window with the same size, position, or title.
+private final class NativeTabWitness {
+    typealias GetNumber = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    let app: AXUIElement
+    var references: [String:AXUIElement] = [:]
+    let number: GetNumber?
+
+    init(appPID: pid_t) {
+        precondition(Probe.known(appPID))
+        app = AXUIElementCreateApplication(appPID)
+        guard let image = dlopen(nil, RTLD_LAZY) else { number = nil; return }
+        defer { dlclose(image) }
+        number = dlsym(image,"_AXUIElementGetWindow").map { unsafeBitCast($0,to:GetNumber.self) }
+    }
+
+    func read(capturing: Bool) -> Trial.Row {
+        func value(_ e: AXUIElement, _ k: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e,k as CFString,&v) == .success ? v : nil
+        }
+        func element(_ v: CFTypeRef?) -> AXUIElement? {
+            guard let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+            return (v as! AXUIElement)
+        }
+        guard let key = element(value(app,kAXFocusedWindowAttribute)) else { return ["noAXKey":true] }
+        if capturing {
+            references["oldKey"] = key
+            for (i,w) in (value(app,kAXWindowsAttribute) as? [AXUIElement] ?? []).enumerated() {
+                references["window"+String(i)] = w
+            }
+            for group in value(key,kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                guard let tabs = value(group,kAXTabsAttribute) as? [AXUIElement] else { continue }
+                for (i,tab) in tabs.enumerated() { references["tab"+String(i)] = tab }
+            }
+        }
+        func identity(_ e: AXUIElement) -> Trial.Row {
+            var id = CGWindowID(0)
+            let status = number?(e,&id)
+            var result: Trial.Row = ["number":id,"numberStatus":status?.rawValue ?? -1,
+                                     "equalsKey":CFEqual(key,e),"references":references.filter { CFEqual($0.value,e) }.keys.sorted()]
+            for a in [kAXRoleAttribute,kAXSubroleAttribute,kAXTitleAttribute,kAXIdentifierAttribute,kAXDocumentAttribute,kAXURLAttribute] {
+                if let s = value(e,a) as? String { result[a] = s }
+                else if let u = value(e,a) as? URL { result[a] = u.absoluteString }
+            }
+            return result
+        }
+        var all = references
+        all["currentKey"] = key
+        return all.mapValues { e in
+            var result = identity(e)
+            var supported: CFArray?
+            if AXUIElementCopyAttributeNames(e,&supported) == .success { result["attributes"] = supported as? [String] ?? [] }
+            for attr in [kAXWindowAttribute,kAXTopLevelUIElementAttribute,kAXTitleUIElementAttribute,kAXLinkedUIElementsAttribute,"AXTabs","AXContents"] {
+                let item = value(e,attr)
+                if let child = element(item) { result[attr] = identity(child) }
+                else if let children = item as? [AXUIElement] { result[attr] = children.map(identity) }
+            }
+            return result
+        }
     }
 }
 #endif

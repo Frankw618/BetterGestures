@@ -12,6 +12,26 @@ struct ConfigStore {
         }
     }
 
+    enum BindingConflict: LocalizedError, Equatable {
+        case removeHoldFirst, removeTipTapsFirst
+
+        var errorDescription: String? {
+            switch self {
+            case .removeHoldFirst: String(localized: "Önce üç parmakla basılı tutma atamasını kaldırın.")
+            case .removeTipTapsFirst: String(localized: "Önce üç sabit parmaklı TipTap atamalarını kaldırın.")
+            }
+        }
+
+        /// The rejected save leaves the store at the coordinated disk revision, which can
+        /// include an assignment the editor had not seen when recording the shortcut.
+        func inlineMessage(for saved: GestureConfig?, title: (Gesture) -> String) -> String {
+            guard self == .removeTipTapsFirst, let bindings = saved?.resolve().configuredBindings else { return localizedDescription }
+            let titles = [Gesture.threeAnchorTipTapLeft, .threeAnchorTipTapRight].filter { bindings[$0] != nil }.map(title)
+            guard !titles.isEmpty else { return localizedDescription }
+            return localizedDescription + "\n" + ListFormatter.localizedString(byJoining: titles)
+        }
+    }
+
     let fileURL: URL
     /// A cold start has no active gestures until a file has been decoded or created.
     private(set) var config: GestureConfig?
@@ -111,16 +131,25 @@ struct ConfigStore {
         let object = try JSONSerialization.jsonObject(with: bytes)
         guard var json = object as? [String: Any] else { throw CocoaError(.propertyListReadCorrupt) }
         var gestures = disk.gestures
-        for name in Set(local.gestures.keys).union(baseline.gestures.keys) where local.gestures[name] != baseline.gestures[name] {
+        let changed = Set(local.gestures.keys).union(baseline.gestures.keys).filter { local.gestures[$0] != baseline.gestures[$0] }
+        for name in changed.sorted() {
             guard disk.gestures[name] == baseline.gestures[name] || disk.gestures[name] == local.gestures[name] else {
                 throw Conflict(field: "gestures." + name)
             }
             gestures[name] = local.gestures[name]
         }
+        // Check the combined assignments inside file coordination. Two editors can each
+        // start with a valid file and introduce a conflict by editing different rows.
+        // Leave existing external conflicts visible and clearable, including either of two paused rows.
+        let inactive = GestureConfig(gestures: gestures).resolve().inactiveBindings
+        if !inactive.isEmpty {
+            if changed.contains(Gesture.threeFingerHold.rawValue) { throw BindingConflict.removeTipTapsFirst }
+            if inactive.contains(where: { changed.contains($0.rawValue) }) { throw BindingConflict.removeHoldFirst }
+        }
         json["gestures"] = gestures
         var tuning = json["tuning"] as? [String: Any] ?? [:]
         // Prune retired keys on the next settings edit, preserving unrelated fields.
-        for key in ["swipeMinDistance", "swipeMaxOffAxisRatio", "swipeMinFingerAgreement"] {
+        for key in ["swipeMinDistance", "swipeMaxOffAxisRatio", "swipeMinFingerAgreement", "doubleTapWindow", "tipTapPairWindow"] {
             tuning.removeValue(forKey: key)
         }
         for field in RecognizerTuning.Field.allCases {

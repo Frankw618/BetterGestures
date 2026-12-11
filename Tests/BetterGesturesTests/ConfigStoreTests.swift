@@ -115,12 +115,12 @@ struct ConfigStoreTests {
             try store.reload()
             var other = ConfigStore(fileURL: store.fileURL)
             try other.reload()
-            other.tuning.doubleTapWindow = 0.4
+            other.tuning.holdDuration = 0.8
             try other.save()
             let bytes = try Data(contentsOf: store.fileURL)
             store.tuning.tapMaxDuration = 0.7
-            store.tuning.doubleTapWindow = 0.35
-            #expect(throws: ConfigStore.Conflict(field: "tuning.doubleTapWindow")) { try store.save() }
+            store.tuning.holdDuration = 0.7
+            #expect(throws: ConfigStore.Conflict(field: "tuning.holdDuration")) { try store.save() }
             #expect(try Data(contentsOf: store.fileURL) == bytes)
             #expect(store.config == other.config)
         }
@@ -148,12 +148,12 @@ struct ConfigStoreTests {
             #expect(!field.accepts(-1))
             #expect(!field.accepts(.infinity))
         }
-        let input = #"{"gestures":{},"tuning":{"holdDuration":3,"doubleTapWindow":30,"tapMaxMovement":2}}"#
+        let input = #"{"gestures":{},"tuning":{"holdDuration":3,"tipTapMaxDuration":30,"tapMaxMovement":2}}"#
         let custom = try JSONDecoder().decode(GestureConfig.self, from: Data(input.utf8))
         #expect(custom.tuning.holdDuration == 3)
-        #expect(custom.tuning.doubleTapWindow == 30)
+        #expect(custom.tuning.tipTapMaxDuration == 30)
         #expect(custom.tuning.tapMaxMovement == 2)
-        for (field, value) in [("tapMaxDuration", "-1"), ("doubleTapWindow", "1e20")] {
+        for (field, value) in [("tapMaxDuration", "-1"), ("tipTapMaxDuration", "1e20")] {
             let bytes = Data("{\"gestures\":{},\"tuning\":{\"\(field)\":\(value)}}".utf8)
             #expect(throws: DecodingError.self) { try JSONDecoder().decode(GestureConfig.self, from: bytes) }
         }
@@ -176,6 +176,129 @@ struct ConfigStoreTests {
             try store.reload()
             #expect(store.config?.gestures["fourFingerTap"] == "cmd+t")
             #expect(store.config?.gestures["fiveFingerTap"] == "cmd+t")
+        }
+    }
+
+    @Test func currentMappingsSurviveLoadingAndAPartialEditWithRetiredSettings() throws {
+        try withStore { store in
+            let original = Data(#"""
+            {"gestures":{"threeFingerTap":"cmd+click","tipTapLeft":"cmd+[","twoAnchorTipTapLeft":"focus+cmd+w","twoAnchorTipTapRight":"focus+cmd+t",
+            "threeFingerDoubleTap":"cmd+z","fourFingerDoubleTap":"cmd+x","fiveFingerDoubleTap":"a","twoFingerTipTapLeft":"cmd+q","twoFingerTipTapRight":"cmd+w","futureGesture":"b"},
+            "tuning":{"doubleTapWindow":"old","tipTapPairWindow":-1,"tipTapAnchorMinHold":0.1,"futureThreshold":17},"future":{"keep":true},"excludedBundleIDs":["a","b"]}
+            """#.utf8)
+            try original.write(to: store.fileURL)
+            try store.reload()
+            try store.save() // No edit. Leave the rollback file byte-for-byte intact.
+            #expect(try Data(contentsOf: store.fileURL) == original)
+            let expected: [Gesture: GestureAction] = [
+                .threeFingerTap: .commandClick, .tipTapLeft: .shortcut(try .init(parsing: "cmd+[")),
+                .twoAnchorTipTapLeft: .focusedShortcut(try .init(parsing: "cmd+w")),
+                .twoAnchorTipTapRight: .focusedShortcut(try .init(parsing: "cmd+t"))
+            ]
+            #expect(store.config?.resolve().bindings == expected)
+            #expect(store.config?.resolve().warnings == [.unknownGesture("futureGesture")])
+            store.tuning.holdDuration = 0.8
+            try store.save()
+            let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
+            let actions = Dictionary(uniqueKeysWithValues: expected.map { ($0.key.rawValue, $0.value.text) })
+            #expect(json["gestures"] as? [String: String] == actions.merging(["futureGesture": "b"]) { _, b in b })
+            #expect(json["excludedBundleIDs"] as? [String] == ["a", "b"])
+            #expect(json["future"] as? [String: Bool] == ["keep": true])
+            #expect(json["tuning"] as? [String: Double] == ["tipTapAnchorMinHold": 0.1, "holdDuration": 0.8, "futureThreshold": 17])
+            try store.reload()
+            #expect(store.config?.resolve().bindings == expected)
+        }
+    }
+
+    @Test(arguments: [GestureCore.Gesture.threeAnchorTipTapLeft, .threeAnchorTipTapRight], [false, true])
+    func secondIncompatibleAssignmentIsRejected(tip: GestureCore.Gesture, holdFirst: Bool) throws {
+        try withStore { store in
+            try store.reload()
+            let first: Gesture = holdFirst ? .threeFingerHold : tip
+            let second: Gesture = holdFirst ? tip : .threeFingerHold
+            store.setBinding("cmd+t", for: first)
+            try store.save()
+            let saved = try Data(contentsOf: store.fileURL)
+            store.setBinding("cmd+w", for: second)
+            let error: ConfigStore.BindingConflict = holdFirst ? .removeHoldFirst : .removeTipTapsFirst
+            #expect(throws: error) { try store.save() }
+            #expect(try Data(contentsOf: store.fileURL) == saved)
+            #expect(store.config?.gestures[first.rawValue] == "cmd+t")
+            #expect(store.config?.gestures[second.rawValue] == nil)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func crossFieldConflictFromConcurrentEditorsNeverOverwritesDisk(holdSavedFirst: Bool) throws {
+        try withStore { store in
+            try store.reload()
+            var concurrent = ConfigStore(fileURL: store.fileURL)
+            try concurrent.reload()
+            let first: Gesture = holdSavedFirst ? .threeFingerHold : .threeAnchorTipTapRight
+            let second: Gesture = holdSavedFirst ? .threeAnchorTipTapRight : .threeFingerHold
+            store.setBinding("a", for: first)
+            concurrent.setBinding("b", for: second)
+            try store.save()
+            let saved = try Data(contentsOf: store.fileURL)
+            let error: ConfigStore.BindingConflict = holdSavedFirst ? .removeHoldFirst : .removeTipTapsFirst
+            #expect(throws: error) { try concurrent.save() }
+            #expect(concurrent.config == store.config)
+            #expect(try Data(contentsOf: store.fileURL) == saved)
+        }
+    }
+
+    @Test func conflictMessageNamesOnlyTheOccupiedDirectionsInUIOrderAfterAConcurrentSave() throws {
+        let left = Gesture.threeAnchorTipTapLeft, right = Gesture.threeAnchorTipTapRight
+        for assignments in [[left], [right], [left, right], [right, left]] {
+            try withStore { editor in
+                try editor.reload()
+                var other = editor
+                editor.setBinding("a", for: .threeFingerHold)
+                for gesture in assignments { other.setBinding("b", for: gesture) }
+                try other.save()
+                #expect(throws: ConfigStore.BindingConflict.removeTipTapsFirst) { try editor.save() }
+                let error = ConfigStore.BindingConflict.removeTipTapsFirst
+                let expectedTitles = [left, right].filter(assignments.contains).map(\.title)
+                #expect(error.inlineMessage(for: editor.config, title: \.title)
+                        == error.localizedDescription + "\n" + ListFormatter.localizedString(byJoining: expectedTitles))
+                let hold = ConfigStore.BindingConflict.removeHoldFirst
+                #expect(hold.inlineMessage(for: editor.config, title: \.title) == hold.localizedDescription)
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func handEditedConflictsRemainVisibleUntilEitherSideIsCleared(clearHold: Bool) throws {
+        try withStore { store in
+            let old = Data(#"{"gestures":{"threeFingerHold":"a","threeAnchorTipTapLeft":"b","threeAnchorTipTapRight":"focus+c"},"future":1}"#.utf8)
+            try old.write(to: store.fileURL)
+            try store.reload()
+            let hold: Gesture = .threeFingerHold, left: Gesture = .threeAnchorTipTapLeft, right: Gesture = .threeAnchorTipTapRight
+            let initial = try #require(store.config?.resolve())
+            #expect(initial.inactiveBindings == [left, right])
+            #expect(Set(initial.configuredBindings.keys) == [hold, left, right])
+            #expect(Set(initial.bindings.keys) == [hold])
+            #expect(initial.warnings == [.threeAnchorTipTapsPaused])
+            #expect(try Data(contentsOf: store.fileURL) == old)
+            store.setBinding("d", for: .fiveFingerHold) // No implicit deletion while saving another row.
+            try store.save()
+            if clearHold {
+                store.setBinding(nil, for: hold)
+                try store.save()
+                try store.reload()
+                #expect(store.config?.resolve().bindings[left]?.text == "b")
+                #expect(store.config?.resolve().bindings[right]?.text == "focus+c")
+            } else {
+                for tip in [left, right] {
+                    store.setBinding(nil, for: tip)
+                    try store.save()
+                    try store.reload()
+                    #expect(store.config?.resolve().bindings[hold]?.text == "a")
+                    #expect(store.config?.resolve().configuredBindings[tip] == nil)
+                }
+            }
+            #expect(store.config?.resolve().warnings.isEmpty == true)
+            #expect(store.config?.resolve().inactiveBindings.isEmpty == true)
         }
     }
 
@@ -213,6 +336,54 @@ struct ConfigStoreTests {
             #expect(json["excludedBundleIDs"] as? [String] == ["z.app", "a.app"])
             #expect(try JSONDecoder().decode(GestureConfig.self, from: data).gestures["fourFingerTap"] == "cmd+t")
             #expect(try Data(contentsOf: store.fileURL.appendingPathExtension("bak")) == broken)
+        }
+    }
+}
+
+extension ConfigStoreTests {
+    @Test func editorUsesCommittedBindingsAndConflictsFromBothDirections() throws {
+        try withStore { store in
+            let imported = GestureConfig(gestures: ["threeFingerHold": "cmd+h", "threeAnchorTipTapLeft": "cmd+l"])
+            try JSONEncoder().encode(imported).write(to: store.fileURL)
+            var editor = GestureConfigEditor(fileURL: store.fileURL)
+            editor.reload()
+            #expect(editor.resolved?.inactiveBindings == [.threeAnchorTipTapLeft])
+            editor.setAction(.commandClick, for: .threeAnchorTipTapRight)
+            #expect(editor.bindingConflict?.gesture == .threeAnchorTipTapRight)
+            #expect(editor.errorMessage == nil)
+            #expect(editor.resolved?.configuredBindings[.threeAnchorTipTapRight] == nil)
+            editor.setAction(nil, for: .threeFingerHold)
+            #expect(editor.bindingConflict == nil && editor.resolved?.inactiveBindings == [])
+            editor.setAction(.commandClick, for: .threeFingerHold)
+            #expect(editor.bindingConflict?.gesture == .threeFingerHold)
+            #expect(editor.bindingConflict?.message.contains(Gesture.threeAnchorTipTapLeft.title) == true)
+            editor.setAction(try .init(parsing: "focus+cmd+t"), for: .twoAnchorTipTapRight)
+            try store.reload()
+            #expect(editor.resolved == store.config?.resolve())
+            #expect(store.config?.gestures["twoAnchorTipTapRight"] == "focus+cmd+t")
+            #expect(editor.errorMessage == nil && editor.bindingConflict == nil)
+        }
+    }
+
+    @Test func editorKeepsActiveBindingsDuringReloadFailureAndRevertsAConcurrentEdit() throws {
+        try withStore { store in
+            var editor = GestureConfigEditor(fileURL: store.fileURL)
+            editor.reload()
+            try store.reload()
+            store.setBinding("cmd+d", for: .threeFingerTap)
+            try store.save()
+            editor.setAction(nil, for: .threeFingerTap)
+            #expect(editor.errorMessage != nil && editor.bindingConflict == nil)
+            #expect(editor.resolved == store.config?.resolve())
+            try Data("{".utf8).write(to: store.fileURL)
+            editor.reload()
+            #expect(editor.errorMessage != nil && editor.hasUsableConfig)
+            #expect(editor.resolved == store.config?.resolve())
+            editor.tuning.tapMaxDuration = 0.41
+            editor.save()
+            try store.reload()
+            #expect(store.tuning.tapMaxDuration == 0.41)
+            #expect(editor.errorMessage == nil)
         }
     }
 }

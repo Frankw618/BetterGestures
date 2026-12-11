@@ -67,7 +67,6 @@ sample_hashes = {}
 end
 
 repository_head = git(repo, 'rev-parse', 'HEAD').strip
-source_files = %w[GestureOutcome PointerWindow ShortcutSender WindowFocus].map { |name| "Sources/BetterGestures/#{name}.swift" }
 builds = %w[baseline candidate].map do |variant|
   read_source = lambda do |path|
     variant == 'baseline' ? git(repo, 'show', "#{baseline}:#{path}") : File.binread(File.join(repo, path))
@@ -81,10 +80,8 @@ builds = %w[baseline candidate].map do |variant|
   Dir.mkdir(folder)
   inputs = {}
   mirrors = {}
-  routing_files = source_files.dup
-  if variant == 'candidate'
-    routing_files.concat(%w[CloseWindowEnvironment CloseWindowCoordinator].map { |name| "Sources/BetterGestures/#{name}.swift" })
-  end
+  names = variant == 'candidate' ? RoutingSource::CURRENT : %w[GestureOutcome PointerWindow ShortcutSender WindowFocus]
+  routing_files = names.map { |name| "Sources/BetterGestures/#{name}.swift" }
   routing_files << 'Support/FocusAcceptance/FixtureTypes.swift' if variant == 'baseline'
   (core + routing_files).each do |relative|
     original = read_source.call(relative)

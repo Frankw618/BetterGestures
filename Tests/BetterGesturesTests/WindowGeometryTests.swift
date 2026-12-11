@@ -156,6 +156,30 @@ struct WindowGeometryTests {
         }
     }
 
+    @Test func inverseLookupUsesItsFirstGeometryOnlyBeforeEnumeratingAXWindows() {
+        let initial = [WindowGeometry(window: target, frame: frame)]
+        let ambiguous = initial + [WindowGeometry(window: sibling, frame: frame)]
+        for after in [initial, ambiguous, []] {
+            var calls = [String]()
+            func inventory() -> [WindowGeometry] {
+                calls.append("CG")
+                return calls.count == 1 ? initial : after
+            }
+            let result = WindowGeometry.surface(for: target, requiringUniqueGeometry: true,
+                initialGeometry: inventory(), canContinue: { true }, geometry: inventory,
+                axSurfaces: { calls.append("AX"); return .candidates([1]) },
+                frameOf: { _ in frame }, validate: { .init(element: $0, kind: .window) })
+            #expect(calls == ["CG", "AX", "CG"])
+            #expect((result != nil) == (after.count == 1))
+        }
+        let invalid = WindowGeometry.surface(for: target, requiringUniqueGeometry: true,
+            initialGeometry: ambiguous, canContinue: { true }, geometry: {
+                Issue.record("Ambiguous initial evidence must stop the lookup"); return initial
+            }, axSurfaces: { Issue.record("No AX read expected"); return .candidates([1]) },
+            frameOf: { _ in frame }, validate: { .init(element: $0, kind: .window) })
+        #expect(invalid == nil)
+    }
+
     @Test func numberedActivationLookupSkipsGeometryEvenIfThereAreSameFrameSiblings() {
         let match = WindowGeometry.surface(for: target, requiringUniqueGeometry: false, canContinue: { true },
             geometry: { Issue.record("A numbered target does not need geometry"); return [] },

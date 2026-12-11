@@ -19,6 +19,73 @@ extension PendingWindowShortcut.Window {
 struct QueuedPointerShortcutTests {
     typealias Window = PendingWindowShortcut.Window
 
+    private func unexpectedKeyboardRead() -> Window? {
+        Issue.record("An unchanged input stamp only needs the app's selected window")
+        return nil
+    }
+
+    @Test func directBackgroundTargetCanStartFromItsUnchangedOriginButNotAThirdWindow() {
+        let origin = Window(id: 40, pid: 12)
+        let target = Window(id: 50, pid: 13)
+        let selection = ShortcutRouter.QueuedWindowSelection(sourcePID: origin.pid, sourceWindow: origin)
+        #expect(selection.permits(target: target, front: origin.pid, restored: nil, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) { origin })
+        #expect(selection.permits(target: target, front: target.pid, restored: nil, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) { target })
+        #expect(!selection.permits(target: target, front: origin.pid, restored: nil, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) {
+            Window(id: 41, pid: origin.pid)
+        })
+        #expect(!selection.permits(target: target, front: target.pid, restored: nil, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) {
+            Window(id: 51, pid: target.pid)
+        })
+        #expect(!selection.permits(target: target, front: 99, restored: nil, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) {
+            Issue.record("A third foreground app can be rejected without another AX read")
+            return origin
+        })
+    }
+
+    @Test func directWindowSelectionAllowsOnlyTheExactProvenFocusReturn() {
+        let restored = Window(id: 45, pid: 13)
+        let selection = ShortcutRouter.QueuedWindowSelection(sourcePID: a.pid, sourceWindow: a)
+        #expect(selection.permits(target: b, front: restored.pid, restored: restored, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) { restored })
+        #expect(!selection.permits(target: b, front: restored.pid, restored: restored, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) {
+            Window(id: 46, pid: restored.pid)
+        })
+        #expect(!selection.permits(target: b, front: a.pid, restored: nil, inputChanged: false, keyboardWindow: unexpectedKeyboardRead) { nil })
+    }
+
+    @Test func newInputInANonactivatingPanelCannotAuthorizeTakingFocusFromIt() {
+        let origin = Window(id: 40, pid: 12)
+        let target = Window(id: 50, pid: 13)
+        let panel = Window(id: 60, pid: 14)
+        let selection = ShortcutRouter.QueuedWindowSelection(sourcePID: origin.pid, sourceWindow: origin)
+        // The foreground app's selected window stays the same in every case.
+        // The click can leave the keyboard with the origin, target or another panel.
+        for keyboard in [origin, target, panel, nil] {
+            let permitted = selection.permits(target: target, front: origin.pid, restored: nil, inputChanged: true,
+                                              keyboardWindow: { keyboard }, selectedWindow: { origin })
+            #expect(permitted == (keyboard == origin || keyboard == target))
+        }
+        let restored = Window(id: 30, pid: 15)
+        #expect(selection.permits(target: target, front: restored.pid, restored: restored, inputChanged: true,
+                                  keyboardWindow: { restored }, selectedWindow: { origin }))
+        #expect(!selection.permits(target: target, front: restored.pid, restored: restored, inputChanged: true,
+                                   keyboardWindow: { panel }, selectedWindow: { restored }))
+    }
+
+    @Test func missingOriginCannotAuthorizeAnotherAppOrANewKeyboardOwner() {
+        let originPID: pid_t = 12
+        let target = Window(id: 50, pid: 13)
+        let sibling = Window(id: 51, pid: 13)
+        let selection = ShortcutRouter.QueuedWindowSelection(sourcePID: originPID, sourceWindow: nil)
+        #expect(selection.permits(target: target, front: originPID, restored: nil, inputChanged: false,
+                                  keyboardWindow: unexpectedKeyboardRead, selectedWindow: { nil }))
+        #expect(!selection.permits(target: target, front: target.pid, restored: nil, inputChanged: false,
+                                   keyboardWindow: unexpectedKeyboardRead, selectedWindow: { nil }))
+        #expect(!selection.permits(target: target, front: originPID, restored: nil, inputChanged: true,
+                                   keyboardWindow: { sibling }, selectedWindow: { target }))
+        #expect(selection.permits(target: target, front: originPID, restored: nil, inputChanged: true,
+                                  keyboardWindow: { target }, selectedWindow: { nil }))
+    }
+
     // Overlapping windows in a single application. A PID alone cannot distinguish them.
     let a = Window(id: 20, pid: 123)
     let b = Window(id: 21, pid: 123)
@@ -45,16 +112,16 @@ struct QueuedPointerShortcutTests {
 
     @Test func listedMouseTargetRequiresAnIdentifiableOwnerWhenExclusionsAreActive() {
         let excluded: Set<String> = ["excluded.app"]
-        let unidentified = ShortcutSender.windowOwnerDenial(a, excluded: excluded) { pid in
+        let unidentified = ActionContext.windowOwnerDenial(a, excluded: excluded) { pid in
             #expect(pid == a.pid)
             return nil
         }
         #expect(unidentified == .targetUnavailable)
-        #expect(ShortcutSender.windowOwnerDenial(a, excluded: excluded) { _ in "excluded.app" } == .excludedApplication)
-        #expect(ShortcutSender.windowOwnerDenial(a, excluded: excluded) { _ in "allowed.app" } == nil)
+        #expect(ActionContext.windowOwnerDenial(a, excluded: excluded) { _ in "excluded.app" } == .excludedApplication)
+        #expect(ActionContext.windowOwnerDenial(a, excluded: excluded) { _ in "allowed.app" } == nil)
         let unexpectedLookup: (pid_t) -> String? = { _ in Issue.record("No owner lookup was needed"); return nil }
-        #expect(ShortcutSender.windowOwnerDenial(nil, excluded: excluded, bundleID: unexpectedLookup) == nil)
-        #expect(ShortcutSender.windowOwnerDenial(a, excluded: [], bundleID: unexpectedLookup) == nil)
+        #expect(ActionContext.windowOwnerDenial(nil, excluded: excluded, bundleID: unexpectedLookup) == nil)
+        #expect(ActionContext.windowOwnerDenial(a, excluded: [], bundleID: unexpectedLookup) == nil)
     }
 
     @Test func captureRunsExactlyOneAppKitHitAndFreezesTheOriginalPoint() async throws {

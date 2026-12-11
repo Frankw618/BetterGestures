@@ -8,7 +8,6 @@ import ServiceManagement
 final class AppState {
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "app")
 
-
     var isEnabled: Bool {
         didSet { UserDefaults.standard.set(isEnabled, forKey: "enabled"); sync() }
     }
@@ -49,31 +48,34 @@ final class AppState {
         didSet { if isGeneralVisible && !oldValue { refreshLoginItemStatus() } }
     }
 
-    private var configStore = ConfigStore()
-    var hasUsableConfig: Bool { configStore.config != nil }
-    private(set) var bindings: [Gesture: GestureAction] = [:]
-    private(set) var configWarnings: [String] = []
-    private(set) var configError: String?
+    private var editor = GestureConfigEditor()
+    var configFileURL: URL { editor.fileURL }
+    var hasUsableConfig: Bool { editor.hasUsableConfig }
+    var bindings: [Gesture: GestureAction] { editor.resolved?.configuredBindings ?? [:] }
+    private var activeBindings: [Gesture: GestureAction] { editor.resolved?.bindings ?? [:] }
+    var inactiveBindings: Set<Gesture> { editor.resolved?.inactiveBindings ?? [] }
+    var bindingConflict: (gesture: Gesture, message: String)? { editor.bindingConflict }
+    var configWarnings: [String] { editor.resolved?.warnings.map(\.text) ?? [] }
+    var configError: String? { editor.errorMessage }
     private(set) var lastError: String?
     /// Set when the event filter for physical trackpad clicks couldn't be installed.
     private(set) var inputFilterError: String?
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
-    private(set) var devices: [TouchSource.Device] = []
+    var devices: [TrackpadDevice] { monitoring.devices }
     private var gestureHistory = GestureHistory()
-    var history: [TouchPipeline.Event] { gestureHistory.entries }
+    var history: [GestureEvent] { gestureHistory.entries }
     var lastRecognized: GestureHistory.Recognition? { gestureHistory.lastRecognized }
 
     @ObservationIgnored private let pipeline = TouchPipeline()
-    @ObservationIgnored private lazy var source = TouchSource(prepare: pipeline.prepare,
-        beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset)
     @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress,
+        observeButtons: pipeline.observeButtons,
         commitDragRelease: pipeline.commitDragRelease, confirmDragRelease: pipeline.confirmDragRelease,
         claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive)
-    @ObservationIgnored private var rescanWork: DispatchWorkItem?
-    @ObservationIgnored private var deviceRetry = RetryDelay()
+    @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
+        source: TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset),
+        pipeline: pipeline, publishSenders: inputFilter.setClickDevices)
     @ObservationIgnored private var filterRetry = RetryDelay()
-    @ObservationIgnored private var clickSource = TrackpadClickSource()
     @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
     init() {
@@ -98,7 +100,7 @@ final class AppState {
                 self.gestureHistory.record(event)
             }
         }
-        source.observeDeviceChanges { [weak self] in self?.scheduleRescan() }
+        monitoring.observeDeviceChanges()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
@@ -118,7 +120,7 @@ final class AppState {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleRescan() }
+            MainActor.assumeIsolated { self?.monitoring.devicesDidChange() }
         }
 
         reloadConfig()
@@ -137,39 +139,29 @@ final class AppState {
     /// Set the gesture action from the UI, or remove it with `nil`.
     func setAction(_ action: GestureAction?, for gesture: Gesture) {
         guard hasUsableConfig else { return }
-        configStore.setBinding(action?.text, for: gesture)
-        saveConfig()
+        editor.setAction(action, for: gesture)
+        sync()
     }
 
-    /// applied live while sliders move; written to the file with `saveConfig()`.
+    /// Applied live while sliders move, written to the file with saveConfig().
     var tuning: RecognizerTuning {
-        get { configStore.tuning }
+        get { editor.tuning }
         set {
-            guard hasUsableConfig, configStore.tuning != newValue else { return }
-            configStore.tuning = newValue
+            guard hasUsableConfig, editor.tuning != newValue else { return }
+            editor.tuning = newValue
             pipeline.updateTuning(newValue)
         }
     }
 
     func saveConfig() {
         guard hasUsableConfig else { return }
-        do {
-            try configStore.save()
-            configError = nil
-        } catch {
-            configError = String(localized: "Config yazılamadı: \(Self.configErrorDetail(error))")
-        }
-        applyConfig()
+        editor.save()
+        sync()
     }
 
     func reloadConfig() {
-        do {
-            try configStore.reload()
-            configError = nil
-        } catch {
-            configError = String(localized: "Config okunamadı: \(Self.configErrorDetail(error))")
-        }
-        applyConfig()
+        editor.reload()
+        sync()
         let summary = "\(bindings.count) gestures loaded"
         for line in [summary] + configWarnings + [configError].compactMap({ $0 }) {
             print("[config] \(line)")
@@ -177,27 +169,12 @@ final class AppState {
         }
     }
 
-    private static func configErrorDetail(_ error: any Error) -> String {
-        if case DecodingError.dataCorrupted(let context) = error, !context.codingPath.isEmpty {
-            let path = context.codingPath.map(\.stringValue).joined(separator: ".")
-            return "\(path) · \(error.localizedDescription)"
-        }
-        return error.localizedDescription
-    }
-
     func revealConfig() {
-        NSWorkspace.shared.activateFileViewerSelecting([configStore.fileURL])
+        NSWorkspace.shared.activateFileViewerSelecting([configFileURL])
     }
 
     func openConfig() {
-        NSWorkspace.shared.open(configStore.fileURL)
-    }
-
-    private func applyConfig() {
-        let resolved = configStore.config?.resolve()
-        bindings = resolved?.bindings ?? [:]
-        configWarnings = resolved?.warnings.map(\.text) ?? []
-        sync()
+        NSWorkspace.shared.open(configFileURL)
     }
 
     // MARK: - permissions and login item
@@ -232,7 +209,8 @@ final class AppState {
 
     private func refreshStatus() {
         let trusted = Accessibility.isTrusted
-        let nativeDrag = optimizeThreeFingerDrag ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
+        let needsNativeDragState = optimizeThreeFingerDrag || !Gesture.threeAnchorTipTaps.isDisjoint(with: activeBindings.keys)
+        let nativeDrag = needsNativeDragState ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
         if trusted != isAccessibilityTrusted || nativeDrag != nativeThreeFingerDragEnabled {
             isAccessibilityTrusted = trusted
             nativeThreeFingerDragEnabled = nativeDrag
@@ -240,14 +218,7 @@ final class AppState {
         } else if filterRetry.canAttempt, inputFilter.needsInstallation {
             syncInputFilter(enabled: true)
         }
-        if source.isListening, deviceRetry.isDue {
-            if source.hasFailedDevices {
-                recordDevices(source.retryFailedDevices())
-            } else if devices.isEmpty {
-                startListening()
-            }
-        }
-        if source.isListening, clickSource.retry.isDue { refreshClickDevices() }
+        monitoring.poll()
         if isGeneralVisible { refreshLoginItemStatus() }
     }
 
@@ -258,7 +229,7 @@ final class AppState {
 
     // MARK: - touch source
 
-    func observeLive(_ receive: @escaping LiveFrameDelivery.Receiver) -> (UUID, TouchPipeline.LiveSnapshot) {
+    func observeLive(_ receive: @escaping LiveFrameDelivery.Receiver) -> (UUID, LiveSnapshot) {
         pipeline.observeLive(receive)
     }
 
@@ -270,102 +241,39 @@ final class AppState {
 
     private var isFrontmostExcluded: Bool {
         guard let frontmostBundleID = frontmostApp?.bundleIdentifier else { return false }
-        return configStore.config?.excludedBundleIDs.contains(frontmostBundleID) == true
+        return editor.excludedBundleIDs.contains(frontmostBundleID)
     }
 
     /// Pass the same effective click and drag policy to the recognizer and the event filter.
     private func sync() {
         let settings = TouchPipeline.Settings(
             enabled: isEnabled && hasUsableConfig, debug: isDebug, previewing: isSettingsKey,
-            bindings: bindings, excludedBundleIDs: configStore.config?.excludedBundleIDs ?? [], tuning: tuning,
+            bindings: activeBindings, excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
-            frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: optimizeThreeFingerDrag && nativeThreeFingerDragEnabled)
+            frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: optimizeThreeFingerDrag && nativeThreeFingerDragEnabled,
+            nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled)
         pipeline.apply(settings)
         inputFilter.setStrictDragEnabled(settings.canOptimizeDrag)
         syncInputFilter(enabled: settings.capturesClicks)
-        let shouldListen = settings.gesturesEnabled || isDebug || isSettingsOpen
-        if shouldListen, !source.isListening {
-            startListening()
-        } else if !shouldListen, source.isListening {
-            source.stop()
-            devices = []
-            deviceRetry.reset()
-            clickSource = TrackpadClickSource()
-            inputFilter.setClickDevices([:], generation: pipeline.clickDeviceGeneration)
-        }
+        monitoring.setListening(settings.gesturesEnabled || isDebug || isSettingsOpen)
     }
 
     private func syncInputFilter(enabled: Bool) {
+        inputFilter.setCaptureClicks(enabled)
         if !enabled || inputFilter.isInstalled {
             inputFilterError = nil
             filterRetry.reset()
-        } else if let installed = filterRetry.attemptIfDue(inputFilter.install) {
-            inputFilterError = installed ? nil : String(localized: "Giriş filtresi başlatılamadı. Yeniden denenecek.")
-        }
-        inputFilter.setCaptureClicks(enabled)
-    }
-
-    private func startListening() {
-        clickSource = TrackpadClickSource()
-        recordDevices(source.start())
-    }
-
-    private func refreshClickDevices() {
-        let ids = Set(devices.filter(\.hasUniqueHardwareID).map(\.id))
-        let senders = clickSource.deviceMap(listeningTo: ids)
-        inputFilter.setClickDevices(senders, generation: pipeline.clickDeviceGeneration)
-    }
-
-    private func recordDevices(_ active: [TouchSource.Device]) {
-        devices = active
-        var surfaces: [UInt64: CGSize] = [:]
-        for device in active where device.builtIn && device.hasUniqueHardwareID {
-            surfaces[device.id] = CGSize(width: device.width, height: device.height)
-        }
-        pipeline.setDragSurfaces(surfaces)
-        if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed() } else { deviceRetry.reset() }
-        refreshClickDevices()
-        for d in devices {
-            DebugLogger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),
-                                    d.builtIn ? "built-in" : "external", d.familyID, d.width, d.height))
-        }
-        if devices.isEmpty { DebugLogger.emit("[device] no multitouch device found") }
-    }
-
-    /// device plugged/unplugged or woke from sleep: rescan. a bluetooth device can show up in iokit
-    /// before multitouchsupport is ready for it, hence the short delay.
-    private func scheduleRescan() {
-        rescanWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.source.isListening else { return }
-                self.startListening()
+        } else if filterRetry.canAttempt {
+            inputFilter.install { [weak self] in
+                guard let self else { return }
+                if inputFilter.needsInstallation {
+                    filterRetry.failed()
+                    inputFilterError = String(localized: "Giriş filtresi başlatılamadı. Yeniden denenecek.")
+                } else {
+                    filterRetry.reset()
+                    inputFilterError = nil
+                }
             }
         }
-        rescanWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
-}
-
-/// The permission poll also drives retries. A healthy component never schedules work.
-struct RetryDelay {
-    private var delay: TimeInterval = 2
-    private var deadline: TimeInterval?
-
-    var isDue: Bool { deadline != nil && isDue(at: ProcessInfo.processInfo.systemUptime) }
-    var canAttempt: Bool { deadline == nil || isDue }
-    func isDue(at now: TimeInterval) -> Bool { deadline.map { now >= $0 } ?? false }
-    /// The same deadline governs polling and settings-driven syncs such as repeated slider updates.
-    mutating func attemptIfDue(at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-                               _ attempt: () -> Bool) -> Bool? {
-        guard deadline == nil || isDue(at: now) else { return nil }
-        let succeeded = attempt()
-        if succeeded { reset() } else { failed(at: now) }
-        return succeeded
-    }
-    mutating func failed(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        deadline = now + delay
-        delay = min(delay * 2, 60)
-    }
-    mutating func reset() { self = Self() }
 }

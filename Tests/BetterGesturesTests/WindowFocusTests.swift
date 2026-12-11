@@ -1,5 +1,6 @@
 import ApplicationServices
 import Testing
+import os
 @testable import BetterGestures
 
 struct WindowFocusTests {
@@ -150,6 +151,65 @@ struct WindowFocusTests {
         #expect(tree.reads.count == 1)
     }
 
+    @Test(arguments: [kAXWindowRole, kAXSheetRole, kAXDrawerRole])
+    func aTopLevelGroupInTheResponderChainResolvesOnlyTheNearestSurface(role: String) {
+        let tree = Tree()
+        tree.roles[5] = .value(kAXGroupRole)
+        tree.roles[6] = .value(kAXToolbarRole)
+        tree.roles[2] = .value(role)
+        tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(5), kAXWindowAttribute: .value(5),
+                            kAXParentAttribute: .value(6)]
+        tree.elements[6] = [kAXParentAttribute: .value(5)]
+        tree.elements[5] = [kAXParentAttribute: .value(2)]
+        tree.elements[2] = [kAXParentAttribute: .value(1)]
+        #expect(tree.focusMatches(2) == .matched)
+        #expect(tree.focusMatches(1) == .different)
+        #expect(!tree.reads.contains("2:\(kAXParentAttribute)"))
+    }
+
+    @Test func aSeparateTopLevelGroupCannotAuthorizeItsOwnOrASharedWindow() {
+        let tree = Tree()
+        tree.roles[5] = .value(kAXGroupRole)
+        tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(5), kAXParentAttribute: .value(1)]
+        tree.elements[5] = [kAXParentAttribute: .value(1)]
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        tree.elements[5] = [kAXParentAttribute: .value(4)]
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        #expect(tree.focusMatches(4) == .unavailable(.invalidValue))
+    }
+
+    @Test(arguments: [3, 5])
+    func brokenTopLevelGroupChainsCannotUseAXWindow(node: Int) {
+        let tree = Tree()
+        tree.roles[5] = .value(kAXGroupRole)
+        tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(5), kAXParentAttribute: .value(5),
+                            kAXWindowAttribute: .value(1)]
+        tree.elements[5] = [kAXParentAttribute: .value(1), kAXWindowAttribute: .value(1)]
+        tree.children[1] = .value([3, 5])
+        for failure in [WindowReadFailure.noValue, .unsupported, .axError(AXError.cannotComplete.rawValue)] {
+            tree.elements[node]?[kAXParentAttribute] = .unavailable(failure)
+            #expect(tree.focusMatches(1) == .unavailable(failure))
+        }
+        tree.elements[node]?[kAXParentAttribute] = .value(node)
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        tree.elements[node]?[kAXParentAttribute] = .value(1)
+        tree.expireOnRead = "\(node):\(kAXParentAttribute)"
+        #expect(tree.focusMatches(1) == .unavailable(.timedOut))
+        #expect(!tree.reads.contains(where: { $0.hasSuffix(":\(kAXWindowAttribute)") }))
+    }
+
+    @Test(arguments: [kAXApplicationRole, kAXSystemWideRole, kAXMenuRole, kAXMenuBarRole, kAXPopoverRole, kAXHelpTagRole])
+    func topLevelGroupProofStopsAtAnApplicationRootOrTransientSurface(role: String) {
+        let tree = Tree()
+        tree.roles[5] = .value(kAXGroupRole)
+        tree.roles[6] = .value(role)
+        tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(5), kAXParentAttribute: .value(5)]
+        tree.elements[5] = [kAXParentAttribute: .value(6)]
+        tree.elements[6] = [kAXParentAttribute: .value(1)]
+        #expect(tree.focusMatches(1) == .unavailable(.invalidValue))
+        #expect(!tree.reads.contains("6:\(kAXParentAttribute)"))
+    }
+
     @Test func systemFocusAcceptsTheExactPanelWithoutConsultingTheForegroundApp() {
         let tree = Tree()
         tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(1)]
@@ -221,32 +281,132 @@ struct WindowFocusTests {
     }
 
     @Test(arguments: [WindowReadFailure.noValue, .axError(AXError.cannotComplete.rawValue)])
-    func shortSystemQueriesRestoreTheNormalTimeoutEvenWhenTheReadFails(failure: WindowReadFailure) {
-        var timeouts: [Float] = []
-        let result: WindowRead<Int> = WindowSystemQuery.read(remainingSeconds: 0.035,
-            setTimeout: { timeouts.append($0); return true }, isCurrent: { true },
-            read: { .unavailable(failure) })
-        guard case .unavailable(let actual) = result else { Issue.record("Expected read failure"); return }
-        #expect(actual == failure)
-        #expect(timeouts == [0.035, 0.15])
+    func shortSystemQueriesPreserveFailureAndUseAStableProcessTimeout(failure: WindowReadFailure) {
+        let timeouts = OSAllocatedUnfairLock(initialState: [Float]())
+        let system = WindowSystemQuery { value in timeouts.withLock { $0.append(value) }; return true }
+        for _ in 0..<2 {
+            let result: WindowRead<Int> = system.read(until: .now() + .milliseconds(120), while: { true }) {
+                .unavailable(failure)
+            }
+            guard case .unavailable(let actual) = result else { Issue.record("Expected read failure"); return }
+            #expect(actual == failure)
+        }
+        #expect(timeouts.withLock { $0 } == [0.15])
     }
 
-    @Test func aSystemReadFinishingAfterTheDeadlineCannotReturnAMatch() {
-        var current = true
-        var timeouts: [Float] = []
-        let result: WindowRead<Int> = WindowSystemQuery.read(remainingSeconds: 0.025,
-            setTimeout: { timeouts.append($0); return true }, isCurrent: { current },
-            read: { current = false; return .value(1) })
+    @Test func failingToSetTheSystemBoundPreventsReadingAndAllowsRetry() {
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        let system = WindowSystemQuery { _ in count.withLock { $0 += 1; return $0 > 1 } }
+        let failed = system.read(until: .now() + .seconds(1), while: { true }) {
+            Issue.record("An unbounded query cannot start")
+            return .value(1)
+        }
+        guard case .unavailable(.axError(AXError.cannotComplete.rawValue)) = failed else {
+            Issue.record("Expected a transport failure"); return
+        }
+        let retried = system.read(until: .now() + .seconds(1), while: { true }) { .value(2) }
+        guard case .value(2) = retried else { Issue.record("Expected successful retry"); return }
+        #expect(count.withLock { $0 } == 2)
+    }
+
+    @Test(arguments: [120, 500])
+    func aSystemReadFinishingAfterCancellationCannotReturnAMatch(milliseconds: Int) {
+        let current = OSAllocatedUnfairLock(initialState: true)
+        let system = WindowSystemQuery { _ in true }
+        let result = system.read(until: .now() + .milliseconds(milliseconds),
+                                 while: { current.withLock { $0 } }) {
+            current.withLock { $0 = false }
+            return .value(1)
+        }
         guard case .unavailable(.timedOut) = result else { Issue.record("Late match must expire"); return }
-        #expect(timeouts == [0.025, 0.15])
     }
 
-    @Test func aNormalBudgetAlsoRestoresATimeoutShortenedByAnInnerRead() {
-        var timeouts: [Float] = []
-        let result: WindowRead<Int> = WindowSystemQuery.read(remainingSeconds: 0.150001,
-            setTimeout: { timeouts.append($0); return true }, isCurrent: { true },
-            read: { timeouts.append(0.149); return .value(1) })
-        guard case .value(1) = result else { Issue.record("Expected the value within budget"); return }
-        #expect(timeouts == [0.15, 0.149, 0.15])
+    @Test func aTimedOutReadCannotHoldUpOtherQueriesOrReplaceTheirResult() throws {
+        let started = DispatchSemaphore(value: 0)
+        let unblock = DispatchSemaphore(value: 0)
+        let done = DispatchSemaphore(value: 0)
+        let timeouts = OSAllocatedUnfairLock(initialState: [Float]())
+        let system = WindowSystemQuery { value in timeouts.withLock { $0.append(value) }; return true }
+        defer { unblock.signal() }
+        let expired = system.read(until: .now() + .milliseconds(100), while: { true }) {
+            started.signal()
+            _ = unblock.wait(timeout: .now() + .seconds(2))
+            done.signal()
+            return .value(1)
+        }
+        guard case .unavailable(.timedOut) = expired else { Issue.record("The short query must expire"); return }
+        try #require(started.wait(timeout: .now()) == .success)
+        for budget in [500, 120] {
+            let next = system.read(until: .now() + .milliseconds(budget), while: { true }) { .value(2) }
+            guard case .value(2) = next else { Issue.record("A stale query blocked its successor"); return }
+        }
+        #expect(done.wait(timeout: .now()) == .timedOut)
+        unblock.signal()
+        try #require(done.wait(timeout: .now() + .seconds(1)) == .success)
+        #expect(timeouts.withLock { $0 } == [0.15])
+    }
+
+    @Test func aLateWorkerOwnsItsSlotUntilItFinishes() throws {
+        let system = WindowSystemQuery(shortReadLimit: 1) { _ in true }
+        let started = DispatchSemaphore(value: 0)
+        let unblock = DispatchSemaphore(value: 0)
+        defer { unblock.signal() }
+        let expired = system.read(until: .now() + .milliseconds(85), while: { true }) {
+            started.signal()
+            _ = unblock.wait(timeout: .now() + .seconds(2))
+            return .value(1)
+        }
+        guard case .unavailable(.timedOut) = expired else { Issue.record("Expected timeout"); return }
+        try #require(started.wait(timeout: .now()) == .success)
+
+        let refused = system.read(until: .now() + .milliseconds(15), while: { true }) {
+            Issue.record("An expired caller cannot start work on the occupied slot")
+            return .value(2)
+        }
+        guard case .unavailable(.timedOut) = refused else { Issue.record("Admission exceeded the limit"); return }
+        let direct = system.read(until: .now() + .seconds(1), while: { true }) { .value(3) }
+        guard case .value(3) = direct else { Issue.record("Long budgets must bypass admission"); return }
+
+        // Drive cancellation from a monotonic clock, independent of unrelated test workers.
+        let cancelAt = DispatchTime.now() + .milliseconds(5)
+        let cancelled = system.read(until: .now() + .milliseconds(130), while: { .now() < cancelAt }) {
+            Issue.record("Cancelled work entered the reader")
+            return .value(4)
+        }
+        guard case .unavailable(.timedOut) = cancelled else { Issue.record("Cancellation was ignored"); return }
+
+        let releaseAt = DispatchTime.now() + .milliseconds(5)
+        let released = OSAllocatedUnfairLock(initialState: false)
+        let pending = system.read(until: .now() + .milliseconds(130), while: {
+            if DispatchTime.now() >= releaseAt {
+                released.withLock { once in
+                    if !once { once = true; unblock.signal() }
+                }
+            }
+            return true
+        }) { .value(5) }
+        #expect(released.withLock { $0 })
+        guard case .value(5) = pending else { Issue.record("A live waiter should acquire the released slot"); return }
+    }
+
+    @Test func nearExpiredRequestsLeaveCapacityForAFreshShortRead() throws {
+        let system = WindowSystemQuery(shortReadLimit: 2) { _ in true }
+        let started = DispatchSemaphore(value: 0)
+        let unblock = DispatchSemaphore(value: 0)
+        defer { unblock.signal() }
+        let first = system.read(until: .now() + .milliseconds(15), while: { true }) {
+            started.signal()
+            _ = unblock.wait(timeout: .now() + .seconds(2))
+            return .value(1)
+        }
+        guard case .unavailable(.timedOut) = first else { Issue.record("Expected a late read"); return }
+        try #require(started.wait(timeout: .now()) == .success)
+        let next = system.read(until: .now() + .milliseconds(10), while: { true }) {
+            Issue.record("The last slot must remain available for a fresh read")
+            return .value(2)
+        }
+        guard case .unavailable(.timedOut) = next else { Issue.record("Admission exceeded the short budget"); return }
+        let fresh = system.read(until: .now() + .milliseconds(100), while: { true }) { .value(3) }
+        guard case .value(3) = fresh else { Issue.record("The new query could not acquire the last slot"); return }
     }
 }

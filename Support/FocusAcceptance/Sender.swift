@@ -292,6 +292,13 @@ enum Probe {
     static func run() throws {
         let version = CommandLine.arguments[2]
         let phase = CommandLine.arguments[5]
+        // Both senders use today's expectations when comparing the frozen build 53
+        // archive with a new candidate. The old build 31 matrix keeps its refusals.
+        #if CLOSE_FOCUS_CANDIDATE
+        let supportsExtendedTargets = true
+        #else
+        let supportsExtendedTargets = false
+        #endif
         guard ["baseline", "candidate"].contains(version),
               var trial = Int(CommandLine.arguments[3]), let repeats = Int(CommandLine.arguments[4]),
               trial > 0, trial < 100_000, (1...20).contains(repeats), ["matrix", "benchmark"].contains(phase),
@@ -424,7 +431,7 @@ enum Probe {
                     }
                 }
                 let shouldDeliver = !["noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling"].contains(scenario) &&
-                    (scenario != "noValue-host-panel" || exactOrdinaryWindow) && (!newTargetCase || version == "candidate")
+                    (scenario != "noValue-host-panel" || exactOrdinaryWindow) && (!newTargetCase || supportsExtendedTargets)
                 let point = CGPoint(x: x, y: y)
                 let hit = PendingWindowShortcut.captureOnMain(until: .now() + .milliseconds(500)) {
                     PendingWindowShortcut.interactiveWindow(at: point)
@@ -438,6 +445,19 @@ enum Probe {
                     requiresOriginalForeground: false, isCurrent: {
                         Probe.state.withLock { $0.target?.trial == target.trial }
                     })
+                // The two modifier edges preserve non-key session flags. The main
+                // key must carry only Command, regardless of those ambient bits.
+                let modifierMask = UInt64(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)
+                let keysMask: CGEventFlags = [.maskCommand, .maskShift, .maskAlternate, .maskControl,
+                                              .maskAlphaShift, .maskSecondaryFn, .maskNumericPad, .maskHelp]
+                func ambientFlags() throws -> UInt64 {
+                    let flags = CGEventSource.flagsState(.combinedSessionState)
+                    guard flags.union(CGEventSource.flagsState(.hidSystemState)).intersection(keysMask).isEmpty else {
+                        throw Failure.failed("An active modifier invalidated the trial")
+                    }
+                    return flags.rawValue & modifierMask
+                }
+                let ambient = try ambientFlags()
                 let startedUptime = ProcessInfo.processInfo.systemUptime
                 let started = DispatchTime.now().uptimeNanoseconds
                 let deadline = DispatchTime.now() + .milliseconds(500)
@@ -465,7 +485,8 @@ enum Probe {
                 let hostEvents = receipts(trial: trial, host: true)
                 let keys = events.filter { [Int(CGEventType.keyDown.rawValue), Int(CGEventType.keyUp.rawValue)].contains($0["type"] as? Int ?? -1) }
                 let keyTypes = keys.compactMap { $0["type"] as? Int }
-                let modifierMask = UInt64(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)
+                let afterFlags = try ambientFlags()
+                guard ambient == afterFlags else { throw Failure.failed("Session flags changed during the trial") }
                 func modifierFlags(_ event: [String: Any]) -> UInt64? {
                     (event["flags"] as? UInt64).map { $0 & modifierMask }
                 }
@@ -477,11 +498,12 @@ enum Probe {
                 let modifierEvents = events.filter { $0["type"] as? Int == Int(CGEventType.flagsChanged.rawValue) }
                 let balanced = modifierEvents.isEmpty || (modifierEvents.count == 2 &&
                     modifierEvents.allSatisfy { $0["keyCode"] as? Int == 55 } &&
-                    modifierFlags(modifierEvents[0]) == CGEventFlags.maskCommand.rawValue && modifierFlags(modifierEvents[1]) == 0)
+                    modifierFlags(modifierEvents[0]) == (ambient | CGEventFlags.maskCommand.rawValue) &&
+                    modifierFlags(modifierEvents[1]) == ambient)
                 let completeChord = edges == [CGEventType.flagsChanged, .keyDown, .keyUp, .flagsChanged].map { Int($0.rawValue) } && balanced
                 let state = Probe.state.withLock { $0 }
                 let frontAfter = foregroundPID()
-                let mustPreserveHost = scenario == "panel" || (noValuePanel && version == "candidate")
+                let mustPreserveHost = scenario == "panel" || (noValuePanel && supportsExtendedTargets)
                 let preserved = frontAfter == frontBefore && events.allSatisfy { $0["foregroundPID"] as? Int32 == frontBefore }
                 let focusRefused = failure == .focusFailed || (failure == .timedOut && state.windowListReads > 0)
                 let correctDelivery = shouldDeliver ? sent && correctPair && completeChord : focusRefused && events.isEmpty
@@ -493,6 +515,7 @@ enum Probe {
                 let after = try observedState(trial: trial, phase: 4)
                 var result: [String: Any] = ["version": version, "trial": trial, "scenario": scenario, "phase": phase,
                     "outcome": outcomeName, "elapsedMS": elapsed, "passed": passed,
+                    "ambientFlags": ambient, "ambientAfter": afterFlags,
                     "iteration": iteration, "firstTrial": firstTrial, "expectedDelivery": shouldDeliver, "axBefore": ax,
                     "receiverStateBefore": observed.receiver, "hostStateBefore": observed.host,
                     "receiverStateAfter": after.receiver, "hostStateAfter": after.host,

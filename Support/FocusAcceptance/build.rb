@@ -9,7 +9,7 @@ require 'cgi'
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
 baseline_build = ARGV.fetch(1, '31')
-usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35|36]'
+usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35|36|53]'
 abort usage unless (1..2).cover?(ARGV.length)
 # Use the same fixture bytes to validate the CLI before creating any output and to build the replay package.
 fixtures = Dir[File.join(support, '*')].select { |file| File.file?(file) }.sort.to_h do |file|
@@ -70,12 +70,30 @@ begin
   require File.join(fixture, 'routing_source.rb')
   fixture_platform = File.join(fixture, 'FixtureRoutingPlatform.swift')
   RoutingSource.check_endpoints!(fixture_platform, File.binread(fixture_platform))
+  if baseline_build == '53'
+    # Pin the actual bytes before listing or reading members. Never substitute HEAD or the
+    # working tree if the verified archive is missing or a later build has replaced it.
+    archive = File.join(output, 'build-53-source-inputs.zip')
+    FileUtils.cp(File.join(repo, 'build.noindex/validation/build-53/source-inputs.zip'), archive)
+    raise 'Build 53 archive checksum mismatch' unless Digest::SHA256.file(archive).hexdigest == baseline
+    paths, status = Open3.capture2('/usr/bin/unzip', '-Z1', archive)
+    raise 'Cannot list build 53 source archive' unless status.success?
+    archived_paths = paths.lines.map(&:chomp)
+    raise 'Duplicate build 53 source' unless archived_paths.uniq == archived_paths
+    manifest['productionArchiveSHA256'] = baseline
+  end
   builds = %w[baseline candidate].map do |variant|
     legacy_bindings = variant == 'baseline' && %w[31 33].include?(baseline_build)
+    frozen = variant == 'baseline' && baseline_build == '53'
     destination = File.join(output, variant)
     FileUtils.mkdir_p(destination)
     read_source = lambda do |relative|
-      if variant == 'baseline'
+      if frozen
+        raise "Missing build 53 input #{relative}" unless archived_paths.include?(relative)
+        text, status = Open3.capture2('/usr/bin/unzip', '-p', archive, relative)
+        raise "Cannot read build 53 input #{relative}" unless status.success?
+        text
+      elsif variant == 'baseline'
         text, status = Open3.capture2('git', '-C', repo, 'show', "#{baseline}:#{relative}")
         raise "Missing baseline source #{relative}" unless status.success?
         text
@@ -84,7 +102,9 @@ begin
       end
     end
     inputs = {}
-    core_paths = if variant == 'baseline'
+    core_paths = if frozen
+      archived_paths.select { |p| File.fnmatch?('Sources/GestureCore/*.swift', p, File::FNM_PATHNAME) }.sort
+    elsif variant == 'baseline'
       paths, status = Open3.capture2('git', '-C', repo, 'ls-tree', '-r', '--name-only', baseline, '--', 'Sources/GestureCore')
       raise 'Cannot list baseline GestureCore sources' unless status.success?
       paths.lines.map(&:strip).select { |path| path.end_with?('.swift') }.sort
@@ -100,8 +120,13 @@ begin
       File.write(target, contents)
       target
     end
-    names = %w[GestureOutcome PointerWindow ShortcutSender WindowFocus]
-    names.concat(%w[CloseWindowEnvironment CloseWindowCoordinator]) if variant == 'candidate'
+    names = if frozen
+      RoutingSource::BUILD_53
+    elsif variant == 'candidate'
+      RoutingSource::CURRENT
+    else
+      %w[GestureOutcome PointerWindow ShortcutSender WindowFocus]
+    end
     sources = names.map do |name|
       relative = "Sources/BetterGestures/#{name}.swift"
       contents = read_source.call(relative)
@@ -152,7 +177,7 @@ begin
         '-o', File.join(destination, 'libGestureCore.a'))
     app = File.join(output, "#{variant.capitalize}Sender.app")
     bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender")
-    conditions = variant == 'candidate' ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
+    conditions = variant == 'candidate' || baseline_build == '53' ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
     run(*compiler, *conditions, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
         File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))

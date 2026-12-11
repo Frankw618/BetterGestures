@@ -20,10 +20,19 @@ enum Probe {
         var target: Target?
         var sent = 0
         var denied = 0
+        var bindingForeground: pid_t?
+        var globalPosts = 0
         var injectCommandChange = false
         var injectedReads: [TimeInterval] = []
+        var firstReturnRetry: TimeInterval?
     }
     static let state = OSAllocatedUnfairLock(initialState: Counters())
+    // A process-directed AppKit sample can be handled without incrementing the physical
+    // HID counters. Supplement one counter only after its tagged Receiver receipt exists.
+    static let inputOffsets = OSAllocatedUnfairLock(initialState: [UInt32:UInt32]())
+    static func inputCount(_ type: CGEventType, physical: UInt32) -> UInt32 {
+        inputOffsets.withLock { physical &+ ($0[type.rawValue] ?? 0) }
+    }
     static let directory = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
     static var point: CGPoint? { state.withLock { $0.target?.point } }
     static var closeModifierFlags: CGEventFlags {
@@ -48,6 +57,9 @@ enum Probe {
     }
     #endif
     static func recordWindowListRead() {}
+    static func recordReturnRetry() {
+        state.withLock { $0.firstReturnRetry = ProcessInfo.processInfo.systemUptime }
+    }
     static func recordFocus() {}
     static func recordHit() {}
     static func rejectGlobal(_ event: CGEvent) { state.withLock { $0.denied += 1 } }
@@ -68,6 +80,13 @@ final class Trial {
     var serial = Int(Date().timeIntervalSince1970 * 1000)
     let name: String
     var summary: Row = [:]
+    var wholeWindowPolicy: Bool {
+        #if HISTORICAL_39
+        false
+        #else
+        true
+        #endif
+    }
     init(_ name: String) { self.name = name }
     func url(_ name: String) -> URL { Probe.directory.appendingPathComponent(name) }
     func read(_ file: String) -> Row {
@@ -87,8 +106,15 @@ final class Trial {
     func check(_ condition: Bool, _ label: String) throws { if !condition { throw TrialFailure.failed(label) } }
     func snapshot(_ role: String) -> Row { read(role+"-state.json") }
     func pid(_ role: String) throws -> pid_t {
-        guard let pid = snapshot(role)["pid"] as? pid_t, Probe.known(pid) else { throw TrialFailure.failed("Unverified helper "+role) }
-        return pid
+        var verified: pid_t?
+        try wait("Unverified helper "+role, seconds:1) {
+            guard let pid = snapshot(role)["pid"] as? pid_t, Probe.known(pid),
+                  NSRunningApplication(processIdentifier:pid)?.bundleIdentifier == "local.bettergestures.focus29."+role else { return false }
+            verified = pid
+            return true
+        }
+        guard let verified else { throw TrialFailure.failed("Missing helper "+role) }
+        return verified
     }
     func window(_ role: String, _ key: String) throws -> Row {
         guard let rows = snapshot(role)["windows"] as? [String:Row], let row = rows[key] else { throw TrialFailure.failed("Missing "+role+"/"+key) }
@@ -99,7 +125,7 @@ final class Trial {
         return id
     }
     /// Only enumerate our own controlled Receiver. Capture attribute types and tree shape, never another application's content.
-    func tabDiagnostics(_ pid: pid_t) -> [Row] {
+    func tabDiagnostics(_ pid: pid_t, windowTitle: String? = nil) -> [Row] {
         guard Probe.known(pid), let expected = snapshot("receiver")["pid"] as? pid_t, pid == expected else { return [] }
         func get(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
             var object: CFTypeRef?
@@ -109,6 +135,7 @@ final class Trial {
         func visit(_ element: AXUIElement, parent: Int, depth: Int) {
             guard rows.count < 48, depth < 5 else { return }
             var row: Row = ["parent":parent, "role":get(element,kAXRoleAttribute) as? String ?? ""]
+            if let subrole = get(element,kAXSubroleAttribute) as? String { row["subrole"] = subrole }
             for attr in [kAXTabsAttribute,kAXSelectedChildrenAttribute,kAXValueAttribute,kAXSelectedAttribute] {
                 guard let value = get(element,attr) else { continue }
                 if CFGetTypeID(value) == CFArrayGetTypeID() { row[attr] = (value as? [Any])?.count ?? -1 }
@@ -119,7 +146,10 @@ final class Trial {
             rows.append(row)
             for child in (get(element,kAXChildrenAttribute) as? [AXUIElement] ?? []) { visit(child,parent:i,depth:depth+1) }
         }
-        for w in (get(AXUIElementCreateApplication(pid),kAXWindowsAttribute) as? [AXUIElement] ?? []) { visit(w,parent:-1,depth:0) }
+        for w in (get(AXUIElementCreateApplication(pid),kAXWindowsAttribute) as? [AXUIElement] ?? []) {
+            if let windowTitle, get(w,kAXTitleAttribute) as? String != windowTitle { continue }
+            visit(w,parent:-1,depth:0)
+        }
         return rows
     }
     func command(_ role: String, _ op: String, _ fields: Row = [:]) throws {
@@ -168,32 +198,47 @@ final class Trial {
         }
     }
     #if PRODUCTION
-    func tryFollowup(_ role: String, _ key: String, _ nextTag: Int64, keyCode: UInt16 = 17) throws -> (GestureOutcome, Int) {
+    func tryFollowup(_ role: String, _ key: String, _ nextTag: Int64, keyCode: UInt16 = 17,
+                     completion: (@Sendable (GestureOutcome) -> Void)? = nil) throws -> (GestureOutcome, Int) {
         let w = try window(role,key)
         guard let id = w["id"] as? UInt32, let x = w["x"] as? Double, let y = w["y"] as? Double else { throw TrialFailure.failed("Followup window missing") }
         let pid = try pid(role)
         Probe.state.withLock { $0 = .init(target: .init(pid:pid,id:id,point:CGPoint(x:x,y:y),tag:nextTag)) }
-        let ctx = ActionContext(excludedBundleIDs:[],frontmostPID:front(),requiresOriginalForeground:false,isCurrent:{true})
+        let ctx = ActionContext(excludedBundleIDs:[],frontmostPID:front(),requiresOriginalForeground:false,
+                                closeCompletion:completion,isCurrent:{true})
         let shortcut = KeyShortcut(modifiers:.command,keyCode:keyCode)
         let result = ShortcutSender.capture(.focusedShortcut(shortcut), context:ctx, until:.now() + .milliseconds(500))()
         return (result,Probe.state.withLock { $0.sent })
     }
-    func verifyRestoredHost(_ id: UInt32, tag: Int64) throws {
-        let host = try pid("host")
-        try check(front() == host && snapshot("host")["key"] as? UInt32 == id,"Host did not regain its original key window")
+    func verifyRestoredWindow(_ role: String, id: UInt32, tag: Int64) throws {
+        let owner = try pid(role)
+        // Receiver publishes a snapshot every 15 ms. Sample the first report from
+        // after dispatch, rather than using a file written before the return.
+        let began = ProcessInfo.processInfo.systemUptime
+        let initial = snapshot(role)
+        var observed = initial
+        try wait("No fresh key-window report", seconds: 0.2) {
+            observed = snapshot(role)
+            return (observed["time"] as? Double ?? 0) >= began
+        }
+        let live = front()
+        summary["keyProof"] = ["requestedAt": began, "previous": initial, "observed": observed, "front": live] as Row
+        try check(live == owner && observed["pid"] as? pid_t == owner &&
+                  observed["front"] as? pid_t == owner && observed["key"] as? UInt32 == id,
+                  "Expected window does not own the keyboard")
         let original = Probe.state.withLock { $0 }
         defer { Probe.state.withLock { $0 = original } }
-        Probe.state.withLock { $0 = .init(target: .init(pid:host,id:id,point:.zero,tag:tag)) }
+        Probe.state.withLock { $0 = .init(target: .init(pid:owner,id:id,point:.zero,tag:tag)) }
         for down in [true,false] {
             guard let event = CGEvent(keyboardEventSource:nil,virtualKey:0,keyDown:down) else { throw TrialFailure.failed("Failed to create key proof") }
             event.flags = []
-            Probe.post(event,recipient:host)
+            Probe.post(event,recipient:owner)
         }
-        try wait("Restored key did not reach Host A2's window handler") {
-            receipts("host",tag:tag).contains { $0["kind"] as? String == "restoredWindowKey" && $0["id"] as? UInt32 == id }
+        try wait("Marked key did not reach the expected window's handler") {
+            receipts(role,tag:tag).contains { $0["kind"] as? String == "restoredWindowKey" && $0["id"] as? UInt32 == id }
         }
-        try check(front() == host && snapshot("host")["key"] as? UInt32 == id,"Focus changed during Host key proof")
-        summary["restoredKeyEvents"] = receipts("host",tag:tag)
+        try check(front() == owner && snapshot(role)["key"] as? UInt32 == id,"Focus changed during the original-window key proof")
+        summary["restoredKeyEvents"] = receipts(role,tag:tag)
     }
     #endif
     static func preflight() -> Bool { AXIsProcessTrusted() && CGPreflightPostEventAccess() }
@@ -208,22 +253,41 @@ final class Trial {
         let combined = CGEventSource.flagsState(.combinedSessionState).rawValue & visibleMask
         let hid = CGEventSource.flagsState(.hidSystemState).rawValue & visibleMask
         let keys: CGEventFlags = [.maskCommand,.maskShift,.maskControl,.maskAlternate,.maskAlphaShift,.maskSecondaryFn,.maskNumericPad,.maskHelp]
-        try check(combined == hid && combined & keys.rawValue == 0, "Release physical modifiers before this test")
+        // The combined session may contain non-key bits absent from physical HID state.
+        // Keep the complete session snapshot for exact modifier-edge receipt checks below.
+        try check((combined | hid) & keys.rawValue == 0,
+                  "Release physical modifiers before this test (session=\(combined), HID=\(hid))")
         return Int(combined)
     }
 
     func run() throws {
         guard Self.preflight() else { throw TrialFailure.failed("No AX/event-post grants; no prompt shown") }
+        #if BINDING_ACCEPTANCE
+        if name.hasPrefix("binding-") { try runBinding(); return }
+        #endif
+        #if INPUT_INTERRUPTION_ACCEPTANCE
+        if name.hasPrefix("during-input-") { try runDuringInput(); return }
+        #endif
         #if PRODUCTION
         if name.hasPrefix("session-") { try runPersistent(); return }
+        if name.hasPrefix("native-tab-") || name == "overlapping-windows" {
+            try runWindowContainer()
+            return
+        }
         #endif
         let prototype = name == "unprotected"
+        let withdrawing = name.hasPrefix("cross-withdrawing")
+        let delayedSheet = name == "cross-withdrawing-sheet"
+        let delayedTakeover = name == "cross-withdrawing-takeover"
         let ambient = try ambientModifierFlags()
         let same = prototype || name.hasPrefix("same-") || name == "already" || name.hasPrefix("fenced-")
         let sourceRole = same ? "receiver" : "host", sourceKey = same ? "one" : "two"
         let behavior: String
         switch name {
         case "cross-profile": behavior = "profile"
+        case "cross-withdrawing": behavior = "windowHandlerWithdrawing"
+        case "cross-withdrawing-sheet": behavior = "windowHandlerWithdrawingSheet"
+        case "cross-withdrawing-takeover": behavior = "windowHandlerWithdrawingTakeover"
         case "same-tab", "cross-tab": behavior = "tab"
         case "cross-sheet": behavior = "sheet"
         case "retained-close", "retained-last-window": behavior = "retainedClose"
@@ -231,7 +295,8 @@ final class Trial {
         default: behavior = "close"
         }
         let delay: Int
-        if name == "retained-order-out" { delay = 1800 }
+        if withdrawing { delay = 330 }
+        else if name == "retained-order-out" { delay = 1800 }
         else if name.hasPrefix("fenced-") { delay = 1500 }
         else if name == "rapid-cross" { delay = 385 }
         else if name.contains("late") { delay = 1000 }
@@ -288,7 +353,7 @@ final class Trial {
             let callbacks = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
             let completion: @Sendable (GestureOutcome) -> Void = { outcome in callbacks.withLock { $0.append(outcome) } }
             let context = ActionContext(excludedBundleIDs:[], frontmostPID:sourcePID, requiresOriginalForeground:false,
-                                        closeCompletion:name == "rapid-cross" ? completion : nil, isCurrent:{true})
+                                        closeCompletion:name == "rapid-cross" || withdrawing ? completion : nil, isCurrent:{true})
             let prepared = ShortcutSender.capture(.focusedShortcut(shortcut), context:context, until:.now() + .milliseconds(500))
             if name == "user-switch" || name == "origin-gone" || name == "retained-order-out" {
                 let directory = Probe.directory
@@ -306,6 +371,42 @@ final class Trial {
                 }
             }
             var outcome = prepared()
+            if withdrawing {
+                let sibling = try id("receiver","one")
+                try check(outcome == .pending,"Background close did not start a return")
+                try wait("Did not observe the target gone from AX while WindowServer still showed it",seconds:0.8) {
+                    guard receipts("receiver",tag:tag).contains(where: { $0["kind"] as? String == "withdrawing" }) else { return false }
+                    let observation = receiverInventory(rpid)
+                    summary["lastWithdrawalObservation"] = observation
+                    guard observation["cgComplete"] as? Bool == true, let cg = observation["cgOwned"] as? [Row],
+                          cg.contains(where: { $0["id"] as? UInt32 == targetID && $0["visible"] as? Bool == true }),
+                          observation["appFocused"] as? UInt32 == sibling, observation["axWindowCount"] as? Int == 1,
+                          observation["axWindows"] as? [UInt32] == [sibling] else { return false }
+                    summary["duringWithdrawal"] = observation
+                    return true
+                }
+                if delayedSheet || delayedTakeover {
+                    try wait("Router did not witness the unsettled target", seconds: 0.8) {
+                        Probe.state.withLock { $0.firstReturnRetry != nil } || !callbacks.withLock { $0.isEmpty }
+                    }
+                    guard let observed = Probe.state.withLock({ $0.firstReturnRetry }), callbacks.withLock({ $0.isEmpty }) else {
+                        throw TrialFailure.failed("Return ended before intervention")
+                    }
+                    summary["withdrawalObservedAt"] = observed
+                    try check(front() == rpid, "Receiver lost foreground before withdrawal intervention")
+                    if delayedTakeover { try activate("third","one") }
+                    summary["releaseTime"] = ProcessInfo.processInfo.systemUptime
+                    try command("receiver","completeWithdrawal",["tag":tag])
+                }
+                try wait("Missing return after target withdrawal") { !callbacks.withLock { $0.isEmpty } }
+                let results = callbacks.withLock { $0 }
+                try check(results.count == 1,"Expected a single close completion")
+                outcome = results[0]
+                if delayedSheet {
+                    summary["sheetAXAtCompletion"] = tabDiagnostics(rpid)
+                    summary["sheetInventoryAtCompletion"] = receiverInventory(rpid)
+                }
+            }
             if name == "failed-after-activation" {
                 summary["outcome"] = outcome.receiptName
                 try check(outcome == .closeNotSent(.cancelled,.restored),"Expected cancelled chord and verified rollback")
@@ -338,13 +439,19 @@ final class Trial {
                 let first = Probe.state.withLock { $0 }
                 let c2 = try id("third","two")
                 let second = try tryFollowup("third","two",tag+1,keyCode:13)
-                try check(second.0 == .close(.restored) && second.1 == 4,"Second close did not return to the inherited origin")
+                try check(second.0 == .close(.restored) && second.1 == 4,"Second close did not restore its origin")
+                if wholeWindowPolicy {
+                    try wait("Close in a different target group did not restore its own origin") {
+                        front() == rpid && snapshot("receiver")["key"] as? UInt32 == targetID
+                    }
+                }
                 try wait("Second close didn't close its own target") {
                     receipts("third",tag:tag+1).contains { $0["kind"] as? String == "closed" && $0["id"] as? UInt32 == c2 }
                 }
                 try wait("First completion missing") { callbacks.withLock { !$0.isEmpty } }
                 let results = callbacks.withLock { $0 }
-                try check(results == [.close(.unconfirmed)],"Wrong number/class of first completions")
+                let superseded: GestureOutcome = wholeWindowPolicy ? .close(.userChanged) : .close(.unconfirmed)
+                try check(results == [superseded],"Wrong number/class of first completions")
                 outcome = results[0]
                 summary["secondOutcome"] = second.0.receiptName
                 summary["firstCallbackCount"] = results.count
@@ -415,12 +522,12 @@ final class Trial {
         let handlers = events.filter { $0["kind"] as? String == "handled" }
         summary["handler"] = handlers
         try check(handlers.count == 1 && handlers.first?["id"] as? UInt32 == expectedHandler,"Wrong or repeated handler")
-        if behavior == "close" || behavior == "profile" || behavior == "retainedClose" {
+        if behavior == "close" || behavior == "profile" || behavior == "retainedClose" || (withdrawing && !delayedSheet) {
             let expectedClosed = prototype ? sourceKey : targetKey
             try wait("Expected window still visible") { (try? window("receiver",expectedClosed)["visible"] as? Bool) == false }
         } else if behavior == "tab" {
             try wait("Expected original tab to close") { snapshot("receiver")["tabs"] as? Int == 1 && snapshot("receiver")["activeTab"] as? Int == 1 }
-        } else if behavior == "sheet" {
+        } else if behavior == "sheet" || delayedSheet {
             try wait("Expected sheet not attached") { snapshot("receiver")["sheet"] as? Bool == true }
         } else if name == "retained-order-out" {
             try check(try window("receiver","one")["visible"] as? Bool == true,"Late ignored W unexpectedly closed B1")
@@ -428,13 +535,20 @@ final class Trial {
         if prototype {
             try check(try window("receiver","two")["visible"] as? Bool == true,"Control did not preserve targeted window")
         }
-        if !(prototype || name == "already" || name == "same-late" || name == "fenced-late" || name == "origin-gone" || name.contains("sheet")) {
-            let finalRole = name == "user-switch" ? "third" : (name == "same-ignore" ? "receiver" : sourceRole)
-            let finalID = name == "user-switch" ? try id("third","one") : (name == "same-ignore" ? targetID : sourceID)
+        let staysOnTarget = name == "same-ignore" || (wholeWindowPolicy && (behavior == "tab" || name == "cross-ignore"))
+        let lateClose = wholeWindowPolicy && (name == "same-late" || name == "cross-late")
+        let newGroup = wholeWindowPolicy && name == "rapid-cross"
+        if !(prototype || name == "already" || name == "same-late" || lateClose || newGroup || name == "fenced-late" || name == "origin-gone" || name.contains("sheet")) {
+            let takeover = name == "user-switch" || delayedTakeover
+            let finalRole = takeover ? "third" : (staysOnTarget ? "receiver" : sourceRole)
+            let finalID = takeover ? try id("third","one") : (staysOnTarget ? targetID : sourceID)
             let finalPID = try pid(finalRole)
             try wait("Final focus is not original/explicit takeover") { front() == finalPID && snapshot(finalRole)["key"] as? UInt32 == finalID }
         }
         #if PRODUCTION
+        if withdrawing {
+            try check(try window("receiver","one")["visible"] as? Bool == true,"Surviving B1 also closed")
+        }
         if behavior == "retainedClose" {
             let target = try window("receiver",targetKey)
             try check(target["retained"] as? Bool == true && target["id"] as? UInt32 == targetID,"Closed NSWindow was released or reassigned")
@@ -442,7 +556,23 @@ final class Trial {
             if name == "retained-close" {
                 try check(receipts("receiver",tag:0).contains { $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == sibling && ($0["time"] as? Double ?? 0) >= started },"Surviving B1 never became key")
             } else { try check(try window("receiver","one")["visible"] as? Bool == false,"Last-window test retained another visible window") }
-            try verifyRestoredHost(sourceID,tag:tag+1)
+        }
+        if staysOnTarget && wholeWindowPolicy {
+            try verifyRestoredWindow("receiver",id:targetID,tag:tag+1)
+        } else if behavior == "retainedClose" || ["cross-withdrawing","cross-window","same-window","cross-tab","same-tab"].contains(name) {
+            try verifyRestoredWindow(sourceRole,id:sourceID,tag:tag+1)
+        }
+        if lateClose {
+            let atCompletion = summary["atCompletion"] as? Row
+            let oldWindows = atCompletion?["windows"] as? [String:Row]
+            try check(oldWindows?[targetKey]?["visible"] as? Bool == true &&
+                      atCompletion?["front"] as? pid_t == rpid && atCompletion?["key"] as? UInt32 == targetID,
+                      "Window should still have been visible and key when its observation ended")
+            try check(!receipts(sourceRole,tag:0).contains {
+                $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == sourceID &&
+                ($0["time"] as? Double ?? 0) > started &&
+                ($0["time"] as? Double ?? 0) < (summary["completionTime"] as? Double ?? 0)
+            }, "Old gesture raised the source before the delayed close")
         }
         #endif
         let sent = Probe.state.withLock { ($0.sent,$0.denied) }
@@ -450,19 +580,42 @@ final class Trial {
         try check(receipts("host",tag:tag).isEmpty && receipts("third",tag:tag).isEmpty,"Chord reached a different process")
         if !prototype {
             let expected: String
-            switch name {
-            case "already": expected = "close.alreadyFocused"
-            case "cross-sheet": expected = "close.prompt"
-            case "same-ignore","same-late","fenced-late","fenced-user-selected","rapid-cross": expected = "close.unconfirmed"
-            case "user-switch": expected = "close.userChanged"
-            case "origin-gone": expected = "close.originalUnavailable"
-            default: expected = "close.restored"
+            if wholeWindowPolicy && (staysOnTarget || lateClose) {
+                expected = "close.targetStillVisible"
+            } else if newGroup {
+                expected = "close.userChanged"
+            } else {
+                switch name {
+                case "already": expected = "close.alreadyFocused"
+                case "cross-sheet", "cross-withdrawing-sheet": expected = "close.prompt"
+                case "same-ignore","same-late","fenced-late","fenced-user-selected","rapid-cross": expected = "close.unconfirmed"
+                case "user-switch", "cross-withdrawing-takeover": expected = "close.userChanged"
+                case "origin-gone": expected = "close.originalUnavailable"
+                default: expected = "close.restored"
+                }
             }
             try check(summary["outcome"] as? String == expected,"Expected "+expected)
         }
-        Thread.sleep(forTimeInterval:name == "fenced-late" || name == "user-switch" ? 0.65 : 0.12)
-        if name == "cross-sheet" {
+        Thread.sleep(forTimeInterval:name == "fenced-late" || name == "user-switch" || delayedSheet || delayedTakeover ? 0.65 : 0.12)
+        if delayedSheet || delayedTakeover {
+            guard let retry = summary["withdrawalObservedAt"] as? Double else { throw TrialFailure.failed("Missing independently observed withdrawal") }
+            try check(!receipts(sourceRole,tag:0).contains {
+                $0["kind"] as? String == "becameKey" && $0["id"] as? UInt32 == sourceID && ($0["time"] as? Double ?? 0) >= retry
+            },"Old gesture reselected Host A2 after the intervention")
+            if delayedTakeover {
+                #if PRODUCTION
+                try verifyRestoredWindow("third",id:try id("third","one"),tag:tag+1)
+                #endif
+            }
+        }
+        if name == "cross-sheet" || delayedSheet {
             try check(front() == rpid && snapshot("receiver")["sheet"] as? Bool == true,"Save sheet lost foreground")
+            try check(snapshot("receiver")["sheetParent"] as? UInt32 == targetID,"Save sheet belonged to the wrong window")
+            if delayedSheet {
+                let receiver = snapshot("receiver")
+                guard let key = receiver["key"] as? UInt32, let sheet = receiver["sheetNumber"] as? UInt32,
+                      sheet > 0, key == sheet || key == targetID else { throw TrialFailure.failed("Save sheet lost key focus") }
+            }
             summary["promptBeforeDismiss"] = snapshot("receiver")
             #if PRODUCTION
             try command("receiver","dismissSheet")

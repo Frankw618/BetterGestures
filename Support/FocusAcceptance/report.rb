@@ -8,7 +8,7 @@ module FocusAcceptanceReport
               noValue-panel-sibling noValue-panel noValue-host-panel noValue-unlisted noValue-panel-t noValue-modal noValue-sheet].freeze
   BENCHMARK = %w[ordinary panel noValue].freeze
   STAGES = %w[captureCall targetResolved targetToFirstPost firstPostToMainPost mainPostToReceiver startToReceiver].freeze
-  CLOSE_RESULTS = %w[restored alreadyFocused originUnavailable prompt userChanged originalUnavailable unconfirmed restoreFailed].freeze
+  CLOSE_RESULTS = %w[restored alreadyFocused targetStillVisible originUnavailable prompt userChanged originalUnavailable unconfirmed restoreFailed].freeze
 
   def self.verify_stages(row)
     stages = row['stagesMS']
@@ -32,7 +32,7 @@ module FocusAcceptanceReport
       'minMS' => ordered.first, 'maxMS' => ordered.last }
   end
 
-  def self.expected_delivery(row)
+  def self.expected_delivery(row, modern)
     scenario = row.fetch('scenario')
     return true unless scenario.start_with?('noValue')
 
@@ -90,11 +90,20 @@ module FocusAcceptanceReport
           ax['roleValue'] == 'AXWindow' && ax['modalValue'] == true
         raise "Modal session ended during trial: #{trial}" unless row.fetch('receiverStateAfter')['modalWindow'] == window
       end
-      return row.fetch('version') == 'candidate'
+      return modern
     else
       raise "Ordinary key window was not established: #{trial}" unless ordinary
     end
     true
+  end
+
+  def self.compare(baseline, candidate)
+    %w[medianMS p95MS].to_h do |stat|
+      delta = candidate.fetch(stat) - baseline.fetch(stat)
+      threshold = [2.0, baseline.fetch(stat) * 0.2].max
+      [stat, { 'baselineMS' => baseline.fetch(stat), 'candidateMS' => candidate.fetch(stat),
+               'deltaMS' => delta, 'allowedIncreaseMS' => threshold, 'meetsThreshold' => delta <= threshold }]
+    end
   end
 
   def self.verify_cleanup(directory)
@@ -119,6 +128,7 @@ module FocusAcceptanceReport
     verify_cleanup(directory)
     inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
     baseline_revision = inputs.fetch('baseline')
+    same_generation = baseline_revision == FocusAcceptanceProtocol::BASELINES.fetch('53')
     timing_version = inputs.fetch('benchmarkTimingVersion', 1)
     raise "Unknown benchmark timing version: #{timing_version}" unless [1, 2].include?(timing_version)
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
@@ -136,7 +146,14 @@ module FocusAcceptanceReport
         raise "Failed trial: #{row['trial']}" unless row['passed'] == true && row['rejectedTargets'] == 0 && row['deniedPosts'] == 0 &&
           row.fetch('hostReceipts').empty? && row['modifiersBalanced'] == true
         scenario = row.fetch('scenario')
-        should_deliver = expected_delivery(row)
+        modern = version == 'candidate' || same_generation
+        should_deliver = expected_delivery(row, modern)
+        # A receiver keeps the existing non-key session state on Command's edges.
+        # Older archived reports did not record that state and required zero.
+        ambient = same_generation ? row.fetch('ambientFlags') : row.fetch('ambientFlags', 0)
+        after = same_generation ? row.fetch('ambientAfter') : row.fetch('ambientAfter', 0)
+        raise "Invalid ambient flags: #{row['trial']}" unless ambient.is_a?(Integer) &&
+          (ambient & 0xff000000) == ambient && after == ambient
         events = row.fetch('receipts')
         raise "Event-post count differs from receipts: #{row['trial']}" unless row['posts'] == events.length
         if %w[panel noValue-panel noValue-panel-t].include?(scenario)
@@ -150,10 +167,15 @@ module FocusAcceptanceReport
         end
         raise "Wrong independent case classification: #{row['trial']}" unless row['expectedDelivery'] == should_deliver
         if should_deliver
-          sent = row['outcome'] == 'sent' || (version == 'candidate' && CLOSE_RESULTS.any? { |r| row['outcome'] == "close.#{r}" })
+          close = modern && CLOSE_RESULTS.any? { |r| row['outcome'] == "close.#{r}" }
+          sent = if same_generation
+            scenario == 'noValue-panel-t' ? row['outcome'] == 'sent' : close
+          else
+            row['outcome'] == 'sent' || close
+          end
           raise "Missing intended key pair: #{row['trial']}" unless sent && row['correctKeyPair'] && row['completeChord']
           raise "Wrong shortcut sequence: #{row['trial']}" unless events.map { |event| event['type'] } == [12, 10, 11, 12]
-          expected_flags = [0x100000, 0x100000, 0x100000, 0]
+          expected_flags = [ambient | 0x100000, 0x100000, 0x100000, ambient]
           key_code = scenario == 'noValue-panel-t' ? 17 : 13
           events.each_with_index do |event, index|
             raise "Receipt belongs to a different trial: #{row['trial']}" unless event['trial'] == row['trial']
@@ -168,7 +190,7 @@ module FocusAcceptanceReport
           # A timeout before target capture says nothing about rejection at the focus gate.
           failure = row.fetch('outcome')
           fields = failure.split('.')
-          if version == 'candidate' && fields.length == 3 && fields.first == 'notSent' && CLOSE_RESULTS.include?(fields.last)
+          if modern && fields.length == 3 && fields.first == 'notSent' && CLOSE_RESULTS.include?(fields.last)
             failure = fields[1]
           end
           focus_refused = failure == 'focusFailed' || (failure == 'timedOut' && row.fetch('windowListReads').positive?)
@@ -183,7 +205,7 @@ module FocusAcceptanceReport
     ledger = File.readlines(File.join(directory, 'receipts.jsonl')).map { |line| JSON.parse(line) }
     raise 'Receiver event ledger differs from trial receipts' unless ledger == rows.flat_map { |row| row.fetch('receipts') }
     measured = rows.select { |row| row['phase'] == 'benchmark' }
-    staged = timing_version == 2 || measured.any? { |row| row.key?('stagesMS') }
+    staged = same_generation || timing_version == 2 || measured.any? { |row| row.key?('stagesMS') }
     measured.each { |row| verify_stages(row) } if staged
     summaries = measured.group_by { |row| [row['version'], row['scenario']] }.map do |(version, scenario), samples|
       warm = samples.reject { |row| row['iteration'] == 0 }
@@ -197,22 +219,27 @@ module FocusAcceptanceReport
       summary
     end
     comparisons = BENCHMARK.map do |scenario|
-      baseline = summaries.find { |row| row['version'] == 'baseline' && row['scenario'] == scenario }.fetch('dispatch')
-      candidate = summaries.find { |row| row['version'] == 'candidate' && row['scenario'] == scenario }.fetch('dispatch')
-      stats = %w[medianMS p95MS].to_h do |stat|
-        delta = candidate.fetch(stat) - baseline.fetch(stat)
-        threshold = [2.0, baseline.fetch(stat) * 0.2].max
-        [stat, { 'baselineMS' => baseline.fetch(stat), 'candidateMS' => candidate.fetch(stat),
-                 'deltaMS' => delta, 'allowedIncreaseMS' => threshold, 'meetsThreshold' => delta <= threshold }]
+      baseline = summaries.find { |row| row['version'] == 'baseline' && row['scenario'] == scenario }
+      candidate = summaries.find { |row| row['version'] == 'candidate' && row['scenario'] == scenario }
+      # Keep the existing dispatch statistics field for consumers of archived reports.
+      stats = compare(baseline.fetch('dispatch'), candidate.fetch('dispatch'))
+      receipt = compare(baseline.fetch('firstKeyReceipt'), candidate.fetch('firstKeyReceipt'))
+      comparison = { 'scenario' => scenario, 'statistics' => stats, 'firstKeyReceipt' => receipt }
+      gated = stats.values
+      if same_generation
+        entry = compare(baseline.fetch('stagesMS').fetch('startToReceiver'), candidate.fetch('stagesMS').fetch('startToReceiver'))
+        comparison['startToReceiver'] = entry
+        gated.concat(receipt.values).concat(entry.values)
       end
-      { 'scenario' => scenario, 'statistics' => stats, 'meetsThreshold' => stats.values.all? { |stat| stat['meetsThreshold'] } }
+      comparison.merge('meetsThreshold' => gated.all? { |stat| stat['meetsThreshold'] })
     end
     meets_threshold = comparisons.all? { |comparison| comparison['meetsThreshold'] }
     order = blocks.select { |_, _, _, phase| phase == 'benchmark' }.map { |version, *| version == 'baseline' ? 'A' : 'B' }.join
     { 'baseline' => baseline_revision, 'mode' => mode, 'order' => order, 'trials' => rows.length,
       'meetsThreshold' => meets_threshold, 'needsRepeat' => !meets_threshold,
       'timingScope' => 'Production capture through dispatch; first-key receipt uses monotonic receiver time. Setup and artifact writes are excluded.',
-      'interpretation' => 'Twenty warm samples per path exclude the first iteration in each block. The comparison threshold applies to dispatch median and p95. A dispatch increase above max(2 ms, 20% of baseline) requires a fresh benchmark run. A confirmed regression blocks delivery. The report also lists time to first key receipt. PASS covers functional checks and sample completeness.',
+      'gatedMetrics' => same_generation ? %w[dispatch firstKeyReceipt startToReceiver] : %w[dispatch],
+      'interpretation' => 'Twenty warm samples per path exclude the first iteration in each block. For each gated metric, an increase in median or p95 above max(2 ms, 20% of baseline) requires a fresh benchmark run. A confirmed regression blocks delivery. PASS covers functional checks and sample completeness.',
       'paths' => summaries, 'comparisons' => comparisons }
   end
 end

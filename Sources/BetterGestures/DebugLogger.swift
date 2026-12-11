@@ -25,6 +25,16 @@ final class DebugLogger: @unchecked Sendable {
         fileprivate var devices: [UInt64: DeviceState] = [:]
     }
 
+    /// Actual input-pipeline state for this frame. The device and host use different clocks.
+    struct RecognitionContext: Sendable {
+        let uptime: TimeInterval
+        let held: Bool
+        let waitingForLift: Bool
+        let effectiveCount: Int
+        let generation: UInt64
+        let permitsHeldTipTap: Bool
+    }
+
     private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.touchLog", qos: .utility)
     private let capacity = DispatchSemaphore(value: 64)
     private let writeLine: @Sendable (String) -> Void
@@ -33,8 +43,8 @@ final class DebugLogger: @unchecked Sendable {
         self.writeLine = writeLine
     }
 
-    func enqueue(_ frame: TouchFrame, in session: FrameSession) {
-        enqueue { [self] in log(frame, in: session) }
+    func enqueue(_ frame: TouchFrame, in session: FrameSession, context: RecognitionContext? = nil) {
+        enqueue { [self] in log(frame, in: session, context: context) }
     }
 
     func enqueue(_ line: String) {
@@ -49,7 +59,7 @@ final class DebugLogger: @unchecked Sendable {
         }
     }
 
-    private func log(_ frame: TouchFrame, in session: FrameSession) {
+    private func log(_ frame: TouchFrame, in session: FrameSession, context: RecognitionContext?) {
         var s = session.devices[frame.deviceID, default: DeviceState()]
         defer { session.devices[frame.deviceID] = s }
 
@@ -75,6 +85,11 @@ final class DebugLogger: @unchecked Sendable {
         s.maxFingers = max(s.maxFingers, frame.touches.count)
 
         var line = prefix + String(format: " dt=%5.1fms n=%d", dt ?? 0, frame.touches.count)
+        if let context {
+            line += String(format: " host=%.6f held=%d wait=%d effective=%d gen=%llu heldTipTap=%d",
+                           context.uptime, context.held ? 1 : 0, context.waitingForLift ? 1 : 0,
+                           context.effectiveCount, context.generation, context.permitsHeldTipTap ? 1 : 0)
+        }
         if skipped > 0 { line += " SKIPPED=\(skipped)" }
         for t in frame.touches.sorted(by: { $0.id < $1.id }) {
             line += String(format: " | id=%d %@ pos(%.3f,%.3f) v(%+.2f,%+.2f) p=%.1f",

@@ -98,6 +98,96 @@ struct CloseWindowEnvironmentTests {
         for change in changes { #expect(!change.closedSelectedTab(from: before)) }
     }
 
+    @Test func nativeWindowNumberChangeRequiresTheExactSurvivingTabs() {
+        let rebuilt = CloseWindowTabs(group: 9, tabs: [11, 13], selected: 13)
+        #expect(!rebuilt.closedSelectedTab(from: before))
+        #expect(rebuilt.closedSelectedTab(from: before, allowReplacedGroup: true))
+        let unrelated = CloseWindowTabs(group: 9, tabs: [21, 23], selected: 23)
+        #expect(!unrelated.closedSelectedTab(from: before, allowReplacedGroup: true))
+        let selectedSurvived = CloseWindowTabs(group: 9, tabs: [11, 12], selected: 11)
+        #expect(!selectedSurvived.closedSelectedTab(from: before, allowReplacedGroup: true))
+    }
+
+    @Test func collapsingTwoNativeTabsRequiresAUniqueReplacementInBothInventories() throws {
+        typealias Pair = NativeWindowTabPair
+        let frame = CGRect(x: 330, y: 73, width: 290, height: 142)
+        let otherFrame = CGRect(x: 20, y: 73, width: 290, height: 142)
+        let old = Pair.Record(id: 12, frame: frame, visible: true)
+        let hidden = Pair.Record(id: 13, frame: frame, visible: false)
+        let sibling = Pair.Record(id: 11, frame: otherFrame, visible: true)
+        let before = Pair.Inventory(windows: [old, hidden, sibling], ax: [12, 11])
+        let pair = try #require(Pair(target: 12, windowTitle: "B", selectedTitle: "B", otherTitle: "C", before: before))
+        let replacement = Pair.Record(id: 13, frame: frame, visible: true)
+        let after = Pair.Inventory(windows: [replacement, sibling], ax: [13, 11])
+        #expect(pair.matches(survivor: 13, title: "C", after: after))
+        #expect(!pair.matches(survivor: 13, title: "B", after: after))
+        #expect(!pair.matches(survivor: 13, title: "C", after: .init(windows: after.windows, ax: [13])))
+        #expect(!pair.matches(survivor: 13, title: "C", after: .init(windows: [replacement], ax: after.ax)))
+        #expect(!pair.matches(survivor: 13, title: "C", after: .init(windows: [replacement, sibling, old], ax: after.ax)))
+        let confusing = Pair.Inventory(windows: before.windows + [.init(id: 14, frame: frame, visible: false)], ax: before.ax)
+        #expect(Pair(target: 12, windowTitle: "B", selectedTitle: "B", otherTitle: "C", before: confusing) == nil)
+        #expect(Pair(target: 12, windowTitle: "B", selectedTitle: "B", otherTitle: "B", before: before) == nil)
+        #expect(Pair(target: 12, windowTitle: "different", selectedTitle: "B", otherTitle: "C", before: before) == nil)
+    }
+
+    @Test func retiringAWindowNumberDoesNotProveItsVisualTabGroupClosed() {
+        func exit(_ status: CloseWindowPresence, after: Set<CGWindowID>?, multiple: Bool = false,
+                  keyless: Bool = false, retained: Bool = false, retired: Bool = false) -> Bool {
+            status.exitDenial(allowRetained: retained, retiredFromAX: retired, visibleBefore: [4, 6],
+                              visibleAfter: after, hadMultipleTabs: multiple, keyless: keyless) == nil
+        }
+        #expect(exit(.destroyed, after: [6]))
+        #expect(!exit(.destroyed, after: [6, 8]))
+        #expect(!exit(.destroyed, after: nil))
+        #expect(!exit(.destroyed, after: [6], multiple: true))
+        #expect(exit(.destroyed, after: [], multiple: true, keyless: true))
+        #expect(!exit(.offscreen, after: [6], retained: true))
+        #expect(!exit(.offscreen, after: [6], retired: true))
+        #expect(exit(.offscreen, after: [6], retained: true, retired: true))
+        #expect(!exit(.visible, after: [6], retained: true, retired: true))
+        #expect(!exit(.unknown, after: [6], retained: true, retired: true))
+    }
+
+    @Test func onlyAnOwnedParentChainToTheInventoriedFinderDesktopCanOwnItsKeyboard() {
+        func matches(_ role: String = kAXGroupRole, next: Int? = 2, owner: Int? = nil) -> Bool {
+            CloseWindowEnvironment.isDesktopResponder(1, desktop: 2,
+                owned: { owner != $0 }, role: { _ in role }, parent: { _ in next })
+        }
+        #expect(matches())
+        #expect(!matches(next: nil))
+        #expect(!matches(next: 1))
+        #expect(!matches(owner: 1))
+        #expect(!matches(owner: 2))
+        for role in [kAXWindowRole, kAXApplicationRole, kAXSheetRole, kAXDrawerRole] {
+            #expect(!matches(role))
+        }
+    }
+
+    @Test func finderDesktopCanReportIllegalArgumentForItsMissingWindowNumber() {
+        #expect(CloseWindowEnvironment.desktopHasNoBackingWindow(.unavailable(.axError(AXError.illegalArgument.rawValue))))
+        #expect(!CloseWindowEnvironment.desktopHasNoBackingWindow(.unavailable(.axError(AXError.cannotComplete.rawValue))))
+        #expect(!CloseWindowEnvironment.desktopHasNoBackingWindow(.unavailable(.timedOut)))
+        #expect(!CloseWindowEnvironment.desktopHasNoBackingWindow(.value(42)))
+    }
+
+    @Test func hiddenFinderTabMustMoveIntoTheVacatedFrameAsTheSoleNewVisibleWindow() throws {
+        typealias Group = NativeWindowTabPair
+        let oldFrame = CGRect(x: 1136, y: 50, width: 580, height: 420)
+        let hiddenFrame = CGRect(x: 404, y: 188, width: 920, height: 464)
+        let old = Group.Record(id: 48, frame: oldFrame, visible: true)
+        let hidden = Group.Record(id: 47, frame: hiddenFrame, visible: false)
+        let before = Group.Inventory(windows: [old, hidden], ax: [48])
+        let group = try #require(Group(target: 48, windowTitle: "B", selectedTitle: "B", otherTitle: "A", before: before,
+            allowFinderFrameTransfer: true))
+        let after = Group.Inventory(windows: [.init(id: 47, frame: oldFrame, visible: true)], ax: [47])
+        #expect(group.matches(survivor: 47, title: "A", after: after))
+        let unmoved = Group.Inventory(windows: [.init(id: 47, frame: hiddenFrame, visible: true)], ax: [47])
+        #expect(!group.matches(survivor: 47, title: "A", after: unmoved))
+        let unrelated = Group.Inventory(windows: [.init(id: 99, frame: oldFrame, visible: true)], ax: [99])
+        #expect(!group.matches(survivor: 99, title: "A", after: unrelated))
+        #expect(Group(target: 48, windowTitle: "B", selectedTitle: "B", otherTitle: "A", before: before) == nil)
+    }
+
     @Test func distinguishesPhysicalClicksFromKeyDownChangesIncludingCounterWrap() {
         let first = CloseWindowEnvironment.InputStamp(leftDown: .max, rightDown: 2, otherDown: 3, keyDown: 4)
         let click = CloseWindowEnvironment.InputStamp(leftDown: 0, rightDown: 2, otherDown: 3, keyDown: 4)
@@ -106,6 +196,64 @@ struct CloseWindowEnvironmentTests {
         #expect(!click.hasKeyChange(since: first))
         #expect(!key.hasMouseChange(since: click))
         #expect(key.hasKeyChange(since: click))
+    }
+
+    private let cannotComplete = WindowReadFailure.axError(AXError.cannotComplete.rawValue)
+
+    @Test func coldOriginRequiresTheSameAppWindowAndAFreshKeyboardOwner() {
+        var reads = 0
+        let result = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
+            sameContext: { true }, ownerMatches: { reads == 0 ? nil : true }, wait: {}) {
+            reads += 1
+            return reads == 1 ? .unavailable(cannotComplete) : .value(24)
+        }
+        guard case .value(24) = result else { Issue.record("Cold AX origin should recover once corroborated"); return }
+        #expect(reads == 2)
+    }
+
+    @Test func transientOriginStopsOnWindowSwitchOwnerConflictOrChangedInput() {
+        for (finalWindow, owner, inputOrFocusChanged) in [(25, true, false), (24, false, false), (24, true, true)] {
+            var waited = false
+            let result = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
+                sameContext: { !(waited && inputOrFocusChanged) }, ownerMatches: { waited ? owner : true },
+                wait: { waited = true }, reread: { .value(finalWindow) })
+            guard case .selectionChanged = result else { Issue.record("A changed origin must cancel before target activation"); continue }
+        }
+        let unresolved = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
+            sameContext: { true }, ownerMatches: { nil }, wait: {}, reread: { .value(24) })
+        guard case .unavailable = unresolved else { Issue.record("The foreground PID alone cannot identify the keyboard owner"); return }
+    }
+
+    @Test func missingOriginAndPermanentAXFailuresDoNotDelayTheClose() {
+        for reason in [WindowReadFailure.noValue, .unsupported, .invalidValue, .timedOut, .axError(AXError.apiDisabled.rawValue)] {
+            var inspected = false
+            _ = CloseWindowEnvironment.retryOrigin(after: reason, reference: { inspected = true; return 24 },
+                sameContext: { true }, ownerMatches: { true }, wait: { inspected = true }, reread: { .value(24) })
+            #expect(!inspected)
+        }
+        var waits = 0
+        let missing = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { nil as Int? },
+            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1 }, reread: { .value(24) })
+        guard case .unavailable(.noValue) = missing else { Issue.record("Cannot reconstruct an absent original key window"); return }
+        #expect(waits == 0)
+        let exhausted = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
+            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1 }, reread: { .unavailable(cannotComplete) })
+        guard case .unavailable(let reason) = exhausted else { Issue.record("Retries must be bounded"); return }
+        #expect(reason == cannotComplete)
+        #expect(waits == 2)
+    }
+
+    @Test func inputDuringFailedOriginReadCancelsBeforeActivation() {
+        var sameContext = true
+        let interrupted = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
+            sameContext: { sameContext }, ownerMatches: { true }, wait: {}, reread: {
+                sameContext = false
+                return .unavailable(.noValue)
+            })
+        guard case .selectionChanged = interrupted else {
+            Issue.record("Input during AX read must cancel even if no keyboard window is returned")
+            return
+        }
     }
 
     @Test func missingWindowRequiresTwoCompleteInventoriesAndNeverTreatsMinimizingAsDestruction() {

@@ -12,6 +12,38 @@ struct WindowRoutingCancellationTests {
               timing: .init(recognition: 0))
     }
 
+    @Test func aReturnBetweenReservationAndCaptureUsesTheOriginalRecognitionTime() throws {
+        let action = GestureAction.focusedShortcut(.commandW)
+        let recognized = DispatchTime.now()
+        let returned = OSAllocatedUnfairLock<DispatchTime?>(initialState: nil)
+        let outcome = OSAllocatedUnfairLock<GestureOutcome?>(initialState: nil)
+        let delivered = DispatchSemaphore(value: 0)
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(2), captureAction: { _, context, _ in
+            guard let time = returned.withLock({ $0 }) else { return { .cancelled } }
+            #expect(context.recognizedAt == recognized)
+            #expect(context.frontmostPID == 7)
+            let restore = (from: pid_t(7), to: pid_t(9), time: time)
+            let accepted = CloseWindowCoordinator.acceptsForeground(9, context: context, lastReturn: restore)
+            #expect(!CloseWindowCoordinator.acceptsForeground(11, context: context, lastReturn: restore))
+            let stale = (from: pid_t(7), to: pid_t(9), time: recognized - .milliseconds(1))
+            #expect(!CloseWindowCoordinator.acceptsForeground(9, context: context, lastReturn: stale))
+            return { accepted ? .sent : .targetChanged }
+        }, logger: DebugLogger())
+        dispatcher.setEventHandler { event in
+            outcome.withLock { $0 = event.outcome }
+            delivered.signal()
+        }
+        dispatcher.updateForeground(7)
+        let capture = dispatcher.reserve(event(1, action: action), action: action, recognizedAt: recognized,
+                                         excludedBundleIDs: [], debug: false)
+        // B returns to A after reservation, but before this action finishes its window capture.
+        returned.withLock { $0 = .now() }
+        dispatcher.updateForeground(9)
+        capture()
+        try #require(delivered.wait(timeout: .now() + .seconds(1)) == .success)
+        #expect(outcome.withLock { $0 } == .sent)
+    }
+
     @Test func closeCompletionCanArriveBeforeThePreparedActionReturns() throws {
         let action = GestureAction.focusedShortcut(.commandW)
         let delivered = DispatchSemaphore(value: 0)
@@ -115,7 +147,7 @@ struct WindowRoutingCancellationTests {
                                     isCurrent: { current.withLock { $0 } })
         let check = DispatchCheck(context, .now() + .seconds(1))
         var attributes = 0
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), check: check,
+        let result = try ShortcutRouter.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"), check: check,
             focus: { allowed, _ in
                 let resolver = WindowSurfaceResolver<Int>(role: { _ in .value(kAXTextFieldRole) },
                     elementAttribute: { _, _ in
@@ -140,7 +172,7 @@ struct WindowRoutingCancellationTests {
         var posted: [(Int, CGEventType)] = []
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: target.pid, requiresOriginalForeground: false,
                                     isCurrent: { true })
-        let result = try ShortcutSender.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
+        let result = try ShortcutRouter.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
             check: .init(context, .now() + .seconds(1)), heldFlags: { [] }, focus: { current, allowed in
                 WindowFocus.ensure(isCurrent: current, readFocus: {
                     WindowGeometry.match(target, ownerPID: target.pid, windowNumber: nil) {

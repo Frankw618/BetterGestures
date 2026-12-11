@@ -1,7 +1,7 @@
 # Controlled window-focus acceptance
 
-This fixture compares pinned build 31 (`81af6f9677eec061e9a7d8a78a90bdef77f52f2c`) with the
-working-tree candidate. It exercises each version's production `ShortcutSender.capture` through
+This fixture compares the working-tree candidate with frozen build 53 or, by default,
+build 31 (`81af6f9677eec061e9a7d8a78a90bdef77f52f2c`). It exercises each version's production `ShortcutSender.capture` through
 window targeting and `postToPid` delivery, starting after recognition. It runs with a supplied
 gesture mapping. Actual Finder Quick Look PDF/TXT behavior is checked separately.
 
@@ -22,6 +22,19 @@ in the fixture. After signing, `inputs.json` records source, fixture and executa
 Failed builds retain partial output and `build-error.txt`; retries use a fresh
 output. Concurrent builders cannot mix sources.
 
+For a direct comparison with build 53, prepare two independent packages before running either.
+Both use the current fixture bindings and the same production source list for a given version.
+Build 53 comes from `build.noindex/validation/build-53/source-inputs.zip`. The builder copies
+that archive into each package and checks the pinned SHA-256 from `protocol.rb` before compiling.
+The `baseline` and `productionArchiveSHA256` manifest fields contain this digest. Check that the
+two packages have identical `variants` and `fixture` digests, and match the candidate source and
+fixture inputs to the passing `make verify` manifest before comparing results.
+
+```sh
+ruby Support/FocusAcceptance/build.rb "$run_root/forward" 53
+ruby Support/FocusAcceptance/build.rb "$run_root/reverse" 53
+```
+
 The fixture supplies a coordinate, restricts the resolved target to the expected window/PID,
 counts actual production reads of the application's AXWindows attribute, and tags keyboard events
 before posting to the validated Receiver bundle/PID. A rejected target or event fails its trial.
@@ -31,10 +44,21 @@ no direct-post probe bypassing these gates. The candidate compiles the productio
 byte-for-byte with the fixture's restricted system binding. The build 31 adapter and its original
 haptic event type are used only to compile the pinned baseline.
 
+Release keyboard modifiers before running. Each trial checks the physical and session modifiers,
+records the non-key session bits, and verifies that the two Command transitions preserve them.
+The main key events must still carry exactly Command.
+
 After permission to open controlled windows and generate fixture input, use the saved runner:
 
 ```sh
 zsh "$prepared/fixture/run.zsh" "$prepared"
+```
+
+For the two build 53 packages, run these sequentially in the authorized desktop session.
+
+```sh
+zsh "$run_root/forward/fixture/run.zsh" "$run_root/forward" full
+zsh "$run_root/reverse/fixture/run.zsh" "$run_root/reverse" benchmark-reverse
 ```
 
 Before opening windows, the runner verifies all four executable hashes, the actual and saved
@@ -47,7 +71,9 @@ fails acceptance. Successful delivery requires Command-down, main-key down and u
 device-independent modifier flags, the expected source/recipient PID, and both main-key events
 in the precise target window.
 
-Each matrix case runs three times on each version.
+Each matrix case runs three times on each version. Build 53 and the candidate follow the
+same expectations, including delivery in all four cases below where build 31 refuses.
+Both use the close outcome for pointer-targeted ⌘W and the ordinary sent outcome for ⌘T.
 
 | Case | Independently established condition | Expected receipt |
 |---|---|---|
@@ -92,7 +118,11 @@ samples per path per version**. Two first-iteration samples per path are listed 
 Timings cover production capture through dispatch and monotonic first-main-key receipt. Setup activation,
 artifact writes and receipt polling are outside the measured interval.
 
-`performance.json` reports median and p95 for dispatch and first main-key receipt. A dispatch increase above
+`performance.json` reports median and p95 for dispatch and first main-key receipt. The
+build 53 comparison gates three metrics independently on each path. `startToReceiver` ends
+on entry to the Receiver's key-down monitor. `firstKeyReceipt` includes the following
+event metadata reads. `dispatch` ends when the prepared action returns. Older comparisons
+retain the dispatch gate. An increase in any gated statistic above
 `max(2 ms, 20% of the corresponding baseline statistic)` sets `needsRepeat: true` and
 `meetsThreshold: false`. Confirm with a fresh immutable output from identical inputs:
 
@@ -104,7 +134,11 @@ Benchmark-only mode writes `BENCHMARK-PASS`, never the full `PASS`. Confirmed re
 delivery. PASS checks behavior and sample completeness; it does not override the timing gate
 or constitute real-app acceptance. Twenty warm samples are not a p99 guarantee.
 
-For direct timing comparisons, the builder accepts `33`, `34`, `35`, or `36` after the new output directory to select that pinned build. Run its saved runner in `benchmark` order (ABBA) and a separately prepared package in `benchmark-reverse` order (BAAB). Both exercise the same three routes and verify the same independent event ledger. Full functional acceptance uses the default build 31 baseline. Build 39's close path may continue observing the target after the key arrives. Use the first-key receipt for delivery latency and elapsed dispatch time for the whole operation.
+The builder also accepts `33`, `34`, `35`, or `36` for timing comparisons only.
+Run `benchmark` (ABBA) and a separately prepared package in `benchmark-reverse` order
+(BAAB). Both exercise the same three routes and verify the independent event ledger.
+The close path can continue observing the target after the key arrives. Use the first-key
+receipt for delivery latency and elapsed dispatch time for the whole operation.
 
 To preview the block order and trial IDs for a prepared package without starting the helpers, run `ruby "$prepared/fixture/protocol.rb" "$prepared/inputs.json" benchmark-reverse`.
 

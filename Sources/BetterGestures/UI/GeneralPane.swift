@@ -93,7 +93,7 @@ struct GeneralPane: View {
 
             Section {
                 LabeledContent("Dosya") {
-                    Text(ConfigStore.defaultFileURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    Text(state.configFileURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                         .textSelection(.enabled)
                         .foregroundStyle(.secondary)
                 }
