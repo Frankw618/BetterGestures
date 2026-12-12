@@ -318,139 +318,125 @@ rollback_fixture >"$fixture/repair.log" 2>&1 || { cat "$fixture/repair.log"; exi
 /usr/bin/codesign --verify --deep --strict "$previous"
 print 'OK: a verified rollback recovers a damaged installation'
 
-# Compile a publisher for a disposable "daily" destination. The shipped executable
-# cannot redirect its personal policy with environment settings or command-line flags.
-pinned="$fixture/Pinned Daily/BetterGestures.app"
-pinSlot="${pinned:h}/.bettergestures-rollback.noindex/BetterGestures.app"
-pinHistory=${pinSlot:h}
-pinSeed="$fixture/pinned-seed/BetterGestures.app"
-real36="$fixture/real36/BetterGestures.app"
-mkdir -p "${real36:h}" "${pinSeed:h}"
-ditto "$fixture/build-2/BetterGestures.app" "$real36"
-/usr/libexec/PlistBuddy -c 'Set CFBundleVersion 36' "$real36/Contents/Info.plist"
-/usr/bin/codesign -f -s - "$real36" 2>/dev/null
-export FIXTURE_PINNED_DESTINATION="$pinned" FIXTURE_PINNED_SEED="$pinSeed"
-export FIXTURE_PINNED_SHA256=$(shasum -a 256 "$real36/Contents/MacOS/BetterGestures" | cut -d' ' -f1)
-/usr/bin/xcrun swiftc -D PINNED_INSTALL_FIXTURE Support/publish-app.swift -o "$fixture/pinned-publisher"
-pin_publish() { "$fixture/pinned-publisher" "$1" "$pinned"; }
-pin_verify() {
-    [[ $(version "$pinSlot") == 36 && $(stat -f '%i' "$pinSlot") == "$pinInode" ]] &&
-        check_bundle_copy "$real36" "$pinSlot"
+# Only the test executable accepts a disposable daily location.
+daily="$fixture/Daily Apps/BetterGestures.app"
+dailyHistory="${daily:h}/.bettergestures-rollback.noindex"
+dailyBackup="$dailyHistory/BetterGestures.app"
+legacyPin="$dailyHistory/pinned-executable.sha256"
+export FIXTURE_DAILY_DESTINATION="$daily"
+/usr/bin/xcrun swiftc -D DAILY_INSTALL_FIXTURE Support/publish-app.swift -o "$fixture/daily-publisher"
+daily_publish() { "$fixture/daily-publisher" "$1" "$daily"; }
+check_daily_pair() {
+    [[ ! -e "$legacyPin" && ! -L "$legacyPin" && ! -e "$dailyHistory/transaction" ]]
+    check_bundle_copy "$fixture/build-$1/BetterGestures.app" "$daily"
+    check_bundle_copy "$fixture/build-$2/BetterGestures.app" "$dailyBackup"
 }
+# Keeping a test archive at the former seed path must never select it for rollback.
+oldArchive="$project/build.noindex/candidates/build-36/BetterGestures.app"
+mkdir -p "${oldArchive:h}"
+ditto "$fixture/build-1/BetterGestures.app" "$oldArchive"
+/usr/libexec/PlistBuddy -c 'Set CFBundleVersion 36' "$oldArchive/Contents/Info.plist"
+/usr/bin/codesign -f -s - "$oldArchive" 2>/dev/null
 reject_reserved_output() {
-    if FIXTURE_PUBLISHER="$fixture/pinned-publisher" "$@" >"$fixture/reserved-output.log" 2>&1; then
+    if FIXTURE_PUBLISHER="$fixture/daily-publisher" "$@" >"$fixture/reserved-output.log" 2>&1; then
         print -u2 "Allowed a reserved output: $*"; return 1
     fi
     grep -Fq 'Reserved rollback directory cannot be used as an output' "$fixture/reserved-output.log" ||
         { cat "$fixture/reserved-output.log"; return 1; }
 }
 
-# First install on a machine that has never had this personal stable build.
-pin_publish "$fixture/build-1/BetterGestures.app"
-[[ $(version "$pinned") == 1 && ! -e "$pinSlot" && ! -e "$pinHistory/pinned-executable.sha256" ]]
-ln -s "$pinned/Contents" "$fixture/daily-contents"
-for dailyOutput in "${pinned:h}" "$pinned" "$fixture/daily-contents/scratch"; do
-    if FIXTURE_PUBLISHER="$fixture/pinned-publisher" make -s verify-build APP_BUILD_DIR="$dailyOutput" > "$fixture/daily-check.log" 2>&1; then
+# First install has no previous version, even if an older archive is present.
+daily_publish "$fixture/build-1/BetterGestures.app"
+[[ $(version "$daily") == 1 && ! -e "$dailyBackup" && ! -e "$legacyPin" ]]
+ln -s "$daily/Contents" "$fixture/daily-contents"
+for dailyOutput in "${daily:h}" "$daily" "$fixture/daily-contents/scratch"; do
+    if FIXTURE_PUBLISHER="$fixture/daily-publisher" make -s verify-build APP_BUILD_DIR="$dailyOutput" > "$fixture/daily-check.log" 2>&1; then
         print -u2 'Verification wrote into the daily install'; exit 1
     fi
     grep -Eq 'inside the installed BetterGestures app|separate from the daily installation' "$fixture/daily-check.log" ||
         { cat "$fixture/daily-check.log"; exit 1; }
 done
-[[ ! -e "$pinned/validation" && ! -e "$pinned/Contents/scratch" && ! -e "${pinned:h}/validation" ]]
-/usr/bin/codesign --verify --strict --deep "$pinned"
-pin_publish "$fixture/build-2/BetterGestures.app"
-[[ $(version "$pinned") == 2 && $(version "$pinSlot") == 1 ]]
+[[ ! -e "$daily/validation" && ! -e "$daily/Contents/scratch" && ! -e "${daily:h}/validation" ]]
+/usr/bin/codesign --verify --strict --deep "$daily"
+daily_publish "$fixture/build-2/BetterGestures.app"
+[[ $(version "$daily") == 2 && $(version "$dailyBackup") == 1 ]]
 
-# A misleading build number is not sufficient to establish a pin.
-ditto "$fixture/build-1/BetterGestures.app" "$pinSeed"
-/usr/libexec/PlistBuddy -c 'Set CFBundleVersion 36' "$pinSeed/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c 'Add ForgedBuild bool true' "$pinSeed/Contents/Info.plist"
-/usr/bin/codesign -f -s - "$pinSeed" 2>/dev/null
-pin_publish "$fixture/build-3/BetterGestures.app"
-[[ ! -e "$pinHistory/pinned-executable.sha256" && $(version "$pinSlot") == 2 ]]
-mv "$pinSeed" "$fixture/impostor36.app"
-
-# Migrate an existing test installation whose rollback already contains the real
-# stable bundle. Establishing the policy must preserve that exact directory in place.
-mv "$pinSlot" "$fixture/previously-rolling.app"
-ditto "$real36" "$pinSlot"
-pinInode=$(stat -f '%i' "$pinSlot")
-print 'damaged resource' >> "$pinSlot/Contents/Resources/LICENSE"
-if pin_publish "$fixture/build-1/BetterGestures.app" >"$fixture/damaged-stable.log" 2>&1; then
-    print -u2 'An unverified stable bundle was rotated away'; exit 1
-fi
-[[ $(stat -f '%i' "$pinSlot") == "$pinInode" && $(version "$pinned") == 3 ]]
-cp "$real36/Contents/Resources/LICENSE" "$pinSlot/Contents/Resources/LICENSE"
-pin_publish "$fixture/build-1/BetterGestures.app"
-pin_verify
-[[ $(cat "$pinHistory/pinned-executable.sha256") == "$FIXTURE_PINNED_SHA256" ]]
-ln -s "$pinHistory" "$fixture/history-alias"
-ln -s "$pinSlot/Contents" "$fixture/contents-alias"
-mkdir "$pinHistory/probe"
-ln -s "$fixture/build-1/BetterGestures.app" "$pinHistory/probe/BetterGestures.app"
-reject_reserved_output make -s install-built APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$pinHistory/probe"
-[[ ! -e "$pinHistory/probe/.bettergestures-rollback.noindex" ]]
-unlink "$pinHistory/probe/BetterGestures.app"
-rmdir "$pinHistory/probe"
-slotEntries=$(ls -A "$pinHistory")
-reject_reserved_output make -s install-built APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$pinHistory"
+ln -s "$dailyHistory" "$fixture/history-alias"
+ln -s "$dailyBackup/Contents" "$fixture/contents-alias"
+mkdir "$dailyHistory/probe"
+ln -s "$fixture/build-1/BetterGestures.app" "$dailyHistory/probe/BetterGestures.app"
+reject_reserved_output make -s install-built APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$dailyHistory/probe"
+[[ ! -e "$dailyHistory/probe/.bettergestures-rollback.noindex" ]]
+unlink "$dailyHistory/probe/BetterGestures.app"
+rmdir "$dailyHistory/probe"
+slotEntries=$(ls -A "$dailyHistory")
+reject_reserved_output make -s install-built APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$dailyHistory"
 reject_reserved_output make -s rollback INSTALL_DIR="$fixture/history-alias"
-reject_reserved_output make -s app APP_BUILD_DIR="$pinHistory"
+reject_reserved_output make -s app APP_BUILD_DIR="$dailyHistory"
 reject_reserved_output make -s verify APP_BUILD_DIR="$fixture/contents-alias/new/output"
-reject_reserved_output make -s release APP_BUILD_DIR="$pinSlot"
-if [[ -d "${pinHistory:h}/.BETTERGESTURES-ROLLBACK.NOINDEX" ]]; then
-    reject_reserved_output make -s app APP_BUILD_DIR="${pinHistory:h}/.BETTERGESTURES-ROLLBACK.NOINDEX"
+reject_reserved_output make -s release APP_BUILD_DIR="$dailyBackup"
+if [[ -d "${dailyHistory:h}/.BETTERGESTURES-ROLLBACK.NOINDEX" ]]; then
+    reject_reserved_output make -s app APP_BUILD_DIR="${dailyHistory:h}/.BETTERGESTURES-ROLLBACK.NOINDEX"
 fi
-[[ $(version "$pinned") == 1 && $(ls -A "$pinHistory") == "$slotEntries" ]]
-pin_verify
-print 'OK: install, rollback, build, verify and release reject reserved outputs before changing the stable copy or its directory'
-pin_publish "$fixture/build-1/BetterGestures.app"
-pin_verify
-(umask 077; pin_publish --rollback)
-[[ $(version "$pinned") == 36 ]]
-check_bundle_copy "$real36" "$pinned"
-pin_verify
-pin_publish "$fixture/build-2/BetterGestures.app" & firstPinned=$!
-pin_publish "$fixture/build-3/BetterGestures.app" & secondPinned=$!
-wait "$firstPinned"; wait "$secondPinned"
-pin_verify
+[[ $(ls -A "$dailyHistory") == "$slotEntries" ]]
+check_daily_pair 2 1
+print 'OK: the daily installation and rotating rollback remain protected from nested and aliased outputs'
 
-# A legacy journal must not rotate a previously installed test build into this slot.
-mkdir "$pinHistory/transaction"
-ditto "$fixture/build-2/BetterGestures.app" "$pinHistory/transaction/BetterGestures.app"
-stat -f '%i' "$pinHistory/transaction/BetterGestures.app" > "$pinHistory/transaction/previous-inode"
-pin_publish "$pinned"
-[[ ! -e "$pinHistory/transaction" ]]
-pin_verify
+# Never rotate an unrelated or incompletely retired fixed backup. Check the
+# directory entry itself so a dangling symlink cannot silently disable this guard.
+for kind in file link; do
+    if [[ $kind == file ]]; then
+        shasum -a 256 "$dailyBackup/Contents/MacOS/BetterGestures" | cut -d' ' -f1 > "$legacyPin"
+    else
+        ln -s "$fixture/missing-pin" "$legacyPin"
+    fi
+    for request in --rollback "$fixture/build-3/BetterGestures.app"; do
+        if daily_publish "$request" > "$fixture/legacy-pin.log" 2>&1; then
+            print -u2 'A legacy marker was silently ignored'; exit 1
+        fi
+        grep -Fq 'legacy pin' "$fixture/legacy-pin.log"
+        [[ $(version "$daily") == 2 && $(version "$dailyBackup") == 1 && ! -e "$dailyHistory/transaction" ]]
+    done
+    unlink "$legacyPin"
+done
+print 'OK: a remaining legacy marker is detected before touching either copy'
 
-# An established missing pin fails closed and can be repaired from the signed seed.
-mv "$pinSlot" "$fixture/recoverable36.app"
+# Retry, upgrade and rollback on the daily path use the same ordinary exchange.
+backupInode=$(stat -f '%i' "$dailyBackup")
+daily_publish "$fixture/build-2/BetterGestures.app"
+[[ $(stat -f '%i' "$dailyBackup") == "$backupInode" ]]
+(umask 077; daily_publish "$fixture/build-3/BetterGestures.app")
+check_daily_pair 3 2
+daily_publish --rollback
+check_daily_pair 2 3
+daily_publish --rollback
+check_daily_pair 3 2
+
+# Finish the interrupted move of a valid former installation into the slot.
+mkdir "$dailyHistory/transaction"
+ditto "$fixture/build-1/BetterGestures.app" "$dailyHistory/transaction/BetterGestures.app"
+stat -f '%i' "$dailyHistory/transaction/BetterGestures.app" > "$dailyHistory/transaction/previous-inode"
+daily_publish "$daily"
+check_daily_pair 3 1
+mv "$dailyBackup" "$fixture/missing-backup.app"
+ln -s "$fixture/missing-target" "$dailyBackup"
+if daily_publish "$fixture/build-2/BetterGestures.app" >"$fixture/dangling-backup.log" 2>&1; then
+    print -u2 'An occupied rollback name allowed the installation to change'; exit 1
+fi
+[[ -L "$dailyBackup" && $(version "$daily") == 3 && ! -e "$dailyHistory/transaction" ]]
+unlink "$dailyBackup"
 reject_reserved_output make -s install-built APP_BUILD_DIR="$fixture/build-3" INSTALL_DIR="$fixture/history-alias"
-[[ ! -e "$pinSlot" && ! -d "$pinHistory/.bettergestures-rollback.noindex" ]]
-ditto "$fixture/impostor36.app" "$pinSeed"
-savedVersion=$(version "$pinned")
-if pin_publish "$fixture/build-1/BetterGestures.app" >"$fixture/pin-refusal.log" 2>&1; then
-    print -u2 'A different signed build 36 replaced the pinned baseline'; exit 1
+if daily_publish --rollback >"$fixture/empty-rollback.log" 2>&1; then
+    print -u2 'An empty slot restored an unrelated archive'; exit 1
 fi
-[[ $(version "$pinned") == "$savedVersion" && ! -e "$pinSlot" ]]
-mv "$pinSeed" "$fixture/rejected-seed.app"
-ditto "$real36" "$pinSeed"
-pin_publish "$fixture/build-1/BetterGestures.app"
-pinInode=$(stat -f '%i' "$pinSlot")
-pin_verify
-
-# A missing daily installation can also bootstrap from the exact baseline, and
-# rerunning rollback while already on 36 keeps that original slot.
-mv "$pinned" "$fixture/before-bootstrap.app"
-mv "$pinHistory" "$fixture/before-bootstrap-history"
-(umask 077; pin_publish --rollback)
-pinInode=$(stat -f '%i' "$pinSlot")
-[[ $(version "$pinned") == 36 ]]
-check_bundle_copy "$real36" "$pinned"
-pin_verify
-pin_publish --rollback
-pin_verify
-print 'OK: fresh installs rotate normally; pinned updates, retries, rollback and interrupted installs preserve the verified stable build'
+grep -Fq 'No previous bundle' "$fixture/empty-rollback.log"
+[[ ! -e "$dailyBackup" && ! -e "$legacyPin" && $(version "$daily") == 3 ]]
+daily_publish "$fixture/build-2/BetterGestures.app"
+check_daily_pair 2 3
+mv "$daily" "$fixture/missing-daily.app"
+(umask 077; daily_publish --rollback)
+check_daily_pair 3 3
+print 'OK: daily upgrades rotate the prior build, retries preserve it and rollback does not search archives'
 
 releaseDir="$fixture/build-1"
 export MOCK_NOTARY_LOG="$fixture/notary-calls"

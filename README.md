@@ -6,7 +6,7 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 59** replaced build 56 at `~/Applications/BetterGestures.app` on December 12, 2026. The installation check matched the complete installed bundle and running executable to the signed candidate. The app detected the built-in trackpad, loaded five saved bindings and registered an active input event tap. Configuration and preferences were unchanged. Builds 55 and 56 remain available as separate copies. **Build 36** remains the [pinned stable rollback](#roll-back).
+**BetterGestures 1.1.16 build 59** replaced build 56 at `~/Applications/BetterGestures.app` on December 12, 2026. The installation check matched the complete installed bundle and running executable to the signed candidate. The app detected the built-in trackpad, loaded five saved bindings and registered an active input event tap. Configuration and preferences were unchanged. Builds 55 and 56 remain available as separate copies. The [rotating rollback](#roll-back) currently holds **build 56**, the previous daily version.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
 
@@ -101,6 +101,7 @@ The personal branch descends from upstream v1.1 (`4889439`). Both editions use t
 2. For an executable or bundled resource change, increment the build number in `Support/Info.plist`. Use a fresh output directory separate from `~/Applications`. For example, from the repository root, set `output="$PWD/build.noindex/candidates/build-$(plutil -extract CFBundleVersion raw Support/Info.plist)"`. If this directory already holds a verified bundle, choose a fresh path so that the old record remains reproducible.
 3. Run `make verify APP_BUILD_DIR="$output"` with no listener running. To let the verifier temporarily quit and reopen the running daily app, use `make verify APP_BUILD_DIR="$output" VERIFY_RESTART_DAILY=1` instead. Review the [startup requirements](#signed-startup-check) and the matching acceptance results before installing.
 4. Quit the running app and wait for it to exit. Use `make install-built APP_BUILD_DIR="$output"` to install the verified bundle without rebuilding it. Open `~/Applications/BetterGestures.app`. Compare the entire installed bundle to the candidate, including permissions and symlink targets. Verify its signature and that the single running process maps the installed executable. Check configuration, device detection and event tap readiness.
+5. Check that the complete rollback app matches the previous healthy installation after an update. An identical retry should leave the rollback copy unchanged. Record both versions and update the [current build](#current-personal-build) and [maintenance guide](docs/architecture-backlog.md#文档与验收记录同步).
 
 The publisher preserves the source app directory's access permissions even under a restrictive `umask`. If only the installed directory mode differs, quit the listener and repeat `make install-built` with the same verified source. This repair keeps the last distinct rollback copy. If macOS refuses to move a read-only app directory, the publisher cleans up its own unpublished copy and leaves the original permissions intact.
 
@@ -116,18 +117,19 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. The next distinct update from build 59 will move 59 into the slot. Check the stored version before restoring it.
 
-Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks. The normal `make rollback` command reads the stable copy from that directory and restores it to `~/Applications`.
+Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
 Use a separate build directory outside the installed bundle. The verifier also rejects symbolic links at either level of `validation/build-<number>` before creating a run directory.
 
-The publisher recognizes the stable bundle by its build, executable digest and signature. It records the pin in the daily rollback directory. The verified copy in `build.noindex/candidates/build-36/BetterGestures.app` can seed a missing slot. An established pin prevents further rotation if the stable bundle is unavailable. A clean machine with no pin and no copy of that personal baseline uses the ordinary installation flow. To install an archived test build, run `make install-built` from this checkout with `APP_BUILD_DIR` pointing to the archived bundle's parent. Historical publisher scripts rotate the slot.
+The publisher never seeds an empty rollback slot from the candidate archives. If a legacy pin is present, it stops before rotating any files. Use the current checkout for updates and restores. Older versions of the publisher may automatically select an archived build.
 
 ```sh
 plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
 ```
 
-Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. For the pinned daily installation the publisher restores a copy of build 36 and keeps the stable bundle in its slot. Ordinary build directories and unpinned installations use the previous signed version as a rotating rollback. Gesture bindings live separately in `~/.config/better-gestures/config.json`.
+Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. With two healthy bundles, this exchanges the installed app and the rollback copy. Running the same procedure again reverses the exchange. If the installed app is missing or damaged, the publisher restores a copy and keeps the valid backup. Gesture bindings live separately in `~/.config/better-gestures/config.json`.
 
 <details>
 <summary>Restore an older signed archive</summary>
@@ -158,7 +160,7 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 | `make app` | Build and sign the local app bundle |
 | `make install` | Build, sign and install a fresh bundle. To keep the exact tested artifact use `make install-built` |
 | `make install-built` | Install the signed bundle already in `APP_BUILD_DIR` to `INSTALL_DIR` (default `~/Applications`) |
-| `make rollback` | Restore the signed copy in the rollback slot; the pinned daily slot keeps build 36 |
+| `make rollback` | Exchange the app with its previous signed installation, or restore a missing or damaged installation from the backup |
 | `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
 | `make run` / `make settings` | Install and launch the app, optionally opening Settings |
 | `make debug` / `make logs` | Build, install and launch with raw touch logging, or follow the running app's unified logs |
@@ -316,7 +318,7 @@ Pointer-targeted shortcuts can follow a full-screen toolbar to its document wind
 
 ### Build 49 installation record
 
-BetterGestures 1.1.16 build 49 replaced build 47 in `~/Applications` on December 5, 2026. This was a local installation of the personal test build. The daily app runs as a single process. The running executable and complete installed bundle matched the signed candidate. All five bindings loaded and the configuration and preferences files were unchanged. The original build 36 remains pinned as the stable rollback. Installation record · [Rollback instructions](#roll-back)
+BetterGestures 1.1.16 build 49 replaced build 47 in `~/Applications` on December 5, 2026. This was a local installation of the personal test build. The daily app runs as a single process. The running executable and complete installed bundle matched the signed candidate. All five bindings loaded and the configuration and preferences files were unchanged. The original build 36 remained pinned at that time. Installation record · [Rollback instructions](#roll-back)
 
 Build 49 keeps build 48’s input and window protections. On a frame with no new fingers, pending TipTap or palm evidence to check, it skips that part of recognition. The recorded touch replay took about 17 ns less per frame with identical actions. A separate attempt to skip a window-focus query did not consistently improve actual key receipt and was discarded. Measurements and verification
 
@@ -338,7 +340,7 @@ Build 46 introduced left and right TipTaps with three resting fingers and kept e
 
 ### Previous daily build 45
 
-BetterGestures 1.1.16 build 45 was installed in `~/Applications` on December 2, 2026. Its running executable matched the verified signed candidate. The formal rollback slot still holds the original build 36 App. Installation record
+BetterGestures 1.1.16 build 45 was installed in `~/Applications` on December 2, 2026. Its running executable matched the verified signed candidate. The formal rollback slot held the original build 36 at that time. Installation record
 
 If you type or click in the same target window immediately after a close gesture, that gesture stops trying to return focus. A subsequent gesture can still return to the original window once the entire target closes. A verified surviving native tab keeps its identity when its window moves or its title changes. Switching away and back clears the association. Build 45 passed 37 controlled AppKit scenarios and five automated Messages-to-Finder trials. Acceptance report
 
@@ -372,7 +374,7 @@ The `codex/restore-focus-after-close` branch began at `37c8806` using build 36's
 
 Build 40 removed the pending-close block. Starting with build 44, the automatic return required evidence that the entire target window had closed. The earlier background-delivery candidates are preserved on `personal/multitouch-mappings`.
 
-### Stable rollback build 36
+### Former rollback build 36
 
 Build 36 retries an unsuccessful unnumbered window match once after activation, when focus identifies the original candidate. Queued actions stop waiting when their gesture becomes invalid. Window identity, visibility and balanced input checks still apply.
 
