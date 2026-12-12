@@ -81,8 +81,12 @@ write_manifest() {
                               BaselineSender.app/Contents/MacOS/sender CandidateSender.app/Contents/MacOS/sender]
         executables = executable_paths.to_h { |name| [name, Digest::SHA256.file(name).hexdigest] }
         fixtures = %w[run.zsh protocol.rb report.rb].to_h { |name| [name, Digest::SHA256.file("fixture/" + name).hexdigest] }
-        File.write("inputs.json", JSON.generate(baseline: ARGV.fetch(1), executables: executables, fixture: fixtures))
-    ' "$output" "${1:-81af6f9677eec061e9a7d8a78a90bdef77f52f2c}"
+        baseline = ARGV.fetch(1)
+        inputs = { baseline: baseline, executables: executables, fixture: fixtures }
+        inputs[:productionArchiveSHA256] = baseline if baseline.length == 64
+        inputs[:pipeline] = true if ARGV[2] == "pipeline"
+        File.write("inputs.json", JSON.generate(inputs))
+    ' "$output" "${1:-81af6f9677eec061e9a7d8a78a90bdef77f52f2c}" "${2:-direct}"
 }
 new_case() {
     case_name=$1
@@ -225,7 +229,7 @@ check test ! -e "$output/PASS"
 check test -f "$output/BENCHMARK-PASS"
 check test "$(rg '^block:' "$output/events")" = $'block:candidate:1000:11:benchmark\nblock:baseline:2000:11:benchmark\nblock:baseline:3000:11:benchmark\nblock:candidate:4000:11:benchmark'
 
-for build in 53 56 57 58; do
+for build in 53 56 57 58 59; do
     new_case "archived_full_$build"
     archive_digest=$(ruby -r "${runner:h}/protocol.rb" -e 'print FocusAcceptanceProtocol::BASELINES.fetch(ARGV.fetch(0))' "$build")
     write_manifest "$archive_digest"
@@ -233,7 +237,27 @@ for build in 53 56 57 58; do
     check test "$result" -eq 0
     check test -f "$output/PASS"
     check test "$(rg '^block:' "$output/events")" = "$expected_blocks"
+    if [[ $build == 53 ]]; then
+        new_case unsupported_pipeline_benchmark
+        write_manifest "$archive_digest" pipeline
+        run_mode=benchmark
+        expect_no_start
+    fi
 done
+
+new_case mismatched_archive
+write_manifest "$archive_digest"
+ruby -rjson -e 'f=ARGV[0]; File.write(f, JSON.generate(JSON.parse(File.read(f)).merge("productionArchiveSHA256"=>"0"*64)))' "$output/inputs.json"
+expect_no_start
+
+new_case missing_archive_digest
+write_manifest "$archive_digest"
+ruby -rjson -e 'f=ARGV[0]; m=JSON.parse(File.read(f)); m.delete("productionArchiveSHA256"); File.write(f, JSON.generate(m))' "$output/inputs.json"
+expect_no_start
+
+new_case full_pipeline_rejected
+write_manifest "$archive_digest" pipeline
+expect_no_start
 
 new_case interactions_without_pipeline
 write_manifest "$archive_digest"
@@ -241,8 +265,7 @@ run_mode=interactions
 expect_no_start
 
 new_case interactions_with_pipeline
-write_manifest "$archive_digest"
-ruby -rjson -e 'f=ARGV[0]; File.write(f, JSON.generate(JSON.parse(File.read(f)).merge("pipeline"=>true)))' "$output/inputs.json"
+write_manifest "$archive_digest" pipeline
 run_mode=interactions-reverse
 capture
 check test "$result" -eq 0

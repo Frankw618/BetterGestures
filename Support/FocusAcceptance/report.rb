@@ -188,14 +188,9 @@ module FocusAcceptanceReport
     timing_version = inputs.fetch('benchmarkTimingVersion', 1)
     raise "Unknown benchmark timing version: #{timing_version}" unless [1, 2].include?(timing_version)
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
-    blocks = FocusAcceptanceProtocol.blocks(baseline_revision, mode)
+    blocks = FocusAcceptanceProtocol.plan(inputs, mode)
     interactions = mode.start_with?('interactions')
     pipeline = inputs.fetch('pipeline', false)
-    raise 'Missing pipeline in interaction run' if interactions && pipeline != true
-    raise 'Invalid pipeline mode' unless [true, false].include?(pipeline)
-    if pipeline && (!FocusAcceptanceProtocol::PIPELINE_ARCHIVES.include?(baseline_revision) || mode == 'full')
-      raise 'Unsupported pipeline test configuration'
-    end
     paths = interactions ? INTERACTIONS : BENCHMARK
     receiver = JSON.parse(File.read(File.join(directory, 'receiver.json'))).fetch('pid')
     rows = blocks.flat_map do |version, first, repeats, phase|
@@ -334,9 +329,7 @@ module FocusAcceptanceReport
     reports = [forward, reverse].zip(%w[ABBA BAAB]).map do |directory, order|
       inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
       revision = inputs.fetch('baseline')
-      unless FocusAcceptanceProtocol::ARCHIVES.value?(revision) && inputs.fetch('productionArchiveSHA256') == revision
-        raise 'Pair comparison requires a pinned source archive'
-      end
+      raise 'Pair comparison requires a pinned source archive' unless FocusAcceptanceProtocol::ARCHIVES.value?(revision)
       variants = inputs.fetch('variants')
       [inputs.fetch('fixture'), variants.fetch('baseline'), variants.fetch('candidate')].each do |hashes|
         unless hashes.is_a?(Hash) && !hashes.empty? && hashes.values.all? { |h| h.is_a?(String) && h.match?(/\A[0-9a-f]{64}\z/) }

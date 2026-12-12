@@ -5,7 +5,7 @@ module RoutingSource
                 CloseWindowEnvironment CloseWindowCoordinator CloseFocusContinuity].freeze
   BUILD_56 = (BUILD_53 + %w[KeyboardEventSender CommandClickSender ShortcutRouter ActionContext
                             WindowLookup CloseWindowEvidence]).freeze
-  ARCHIVED = { '53' => BUILD_53, '56' => BUILD_56, '57' => BUILD_56, '58' => BUILD_56 }.freeze
+  ARCHIVED = { '53' => BUILD_53, '56' => BUILD_56, '57' => BUILD_56, '58' => BUILD_56, '59' => BUILD_56 }.freeze
   CURRENT = BUILD_56
 
   def self.replace_once(source, original, replacement)

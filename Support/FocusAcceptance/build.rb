@@ -11,17 +11,18 @@ repo = File.expand_path('../..', support)
 pipeline = ARGV[2] == '--pipeline'
 ARGV.pop if pipeline
 baseline_build = ARGV.fetch(1, '31')
-usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35|36|53|56|57|58] [--pipeline (56, 57 or 58)]'
-abort usage unless (1..2).cover?(ARGV.length)
 # Use the same fixture bytes to validate the CLI before creating any output and to build the replay package.
 fixtures = Dir[File.join(support, '*')].select { |file| File.file?(file) }.sort.to_h do |file|
   [File.basename(file), File.binread(file)]
 end
 protocol = Module.new
 protocol.module_eval(fixtures.fetch('protocol.rb'), File.join(support, 'protocol.rb'), 1)
-baseline = protocol::FocusAcceptanceProtocol::BASELINES[baseline_build]
-abort usage unless baseline
-abort usage if pipeline && !protocol::FocusAcceptanceProtocol::PIPELINE_ARCHIVES.include?(baseline)
+rules = protocol::FocusAcceptanceProtocol
+usage = "usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [#{rules::BASELINES.keys.join('|')}] " \
+        "[--pipeline (#{rules::PIPELINE_BUILDS.join(', ')})]"
+baseline = rules::BASELINES[baseline_build]
+abort usage unless (1..2).cover?(ARGV.length) && baseline
+abort usage if pipeline && !rules::PIPELINE_BUILDS.include?(baseline_build)
 output = File.expand_path(ARGV.fetch(0))
 claimed_output = false
 begin
@@ -77,7 +78,7 @@ begin
   if pipeline
     RoutingSource.check_endpoints!('PipelineTrial.swift', fixtures.fetch('PipelineTrial.swift'))
   end
-  archived = protocol::FocusAcceptanceProtocol::ARCHIVES.key?(baseline_build)
+  archived = rules::ARCHIVES.key?(baseline_build)
   if archived
     # Pin the actual bytes before listing or reading members. Never substitute HEAD or the
     # working tree if the verified archive is missing or a later build has replaced it.
@@ -202,7 +203,7 @@ begin
         '-o', File.join(app, 'Contents/MacOS/sender'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)
   end
-  manifest['executables'] = protocol::FocusAcceptanceProtocol::EXECUTABLES.to_h do |path|
+  manifest['executables'] = rules::EXECUTABLES.to_h do |path|
     [path, Digest::SHA256.file(File.join(output, path)).hexdigest]
   end
   File.write(File.join(output, 'inputs.json'), JSON.pretty_generate(manifest) + "\n")

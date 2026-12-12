@@ -12,7 +12,7 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ### Build 59 verification and installation
 
-The signed build 59 candidate was installed without rebuilding. Its verified inputs include local changes on top of `473efd7`. Use the frozen source archive for the exact inputs. The [review](docs/architecture-backlog.md#build-59) and offline timing report describe the pre-installation comparison with builds 56 and 58. Build 56 was the daily version during that testing.
+The signed build 59 candidate was installed without rebuilding. Its build record lists the starting revision and local changes. Local commit `e53a4e5` preserves all 151 inputs from the frozen source archive. The [review](docs/architecture-backlog.md#build-59) and offline timing report describe the pre-installation comparison with builds 56 and 58. Build 56 was the daily version during that testing.
 
 - Pointer actions yield to a new physical click even if the same window remains focused. A reported loss of Accessibility access retires earlier work. Restoring access allows new gestures without replaying old ones.
 - A newly shown AX window can briefly lack a WindowServer entry. Within the original time budget, the app can recheck a specifically identified original window before a close. It requires fresh focus, identity, owner and visibility checks. A missing focused window still gives no safe place to return. Matching a window by geometry requires an explicitly absent or unsupported number and complete, unambiguous inventories.
@@ -172,7 +172,7 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 | Check | What it establishes |
 |---|---|
 | [Settings editor](Support/GestureSettingsAcceptance/README.md) | Real row interactions and independent readback of a temporary configuration |
-| [Window focus](Support/FocusAcceptance/README.md) | Exact recipients, dispatch and event receipt. The five-gesture comparison uses a pinned build 56 or 57 archive. Build 31 remains the default for the historical matrix |
+| [Window focus](Support/FocusAcceptance/README.md) | Exact recipients, dispatch and event receipt. The five-gesture comparison supports the frozen archives for builds 56–59. Use 59 for the daily reference. Build 31 remains the default for the historical matrix |
 | [Close and return](Support/RestoreCloseAcceptance/README.md) | Selected windows, tabs, dialogs, user takeover and return to the original window. Check the actual case list in `PASS` |
 | [Finder Quick Look](Support/QuickLookAcceptance/README.md) | Closure of sample previews and preservation of Finder windows. Uses build 31 and a matching full verification of the candidate |
 

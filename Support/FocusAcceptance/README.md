@@ -28,12 +28,13 @@ The candidate always comes from the working tree, including uncommitted changes.
 | 56 | Local `build.noindex/validation/build-56/source-inputs.zip` | Full matrix, benchmarks and interactions |
 | 57 | Local `build.noindex/validation/build-57/source-inputs.zip` | Full matrix, benchmarks and interactions |
 | 58 | Local `build.noindex/validation/build-58/source-inputs.zip` | Full matrix, benchmarks and interactions |
+| 59 | Local `build.noindex/validation/build-59/source-inputs.zip` | Full matrix, benchmarks and interactions |
 
 ### Pipeline comparison
 
-For builds 56, 57 and 58, append `--pipeline` to **both** build commands to include the
+For builds 56, 57, 58 and 59, append `--pipeline` to **both** build commands to include the
 recognizer, TouchPipeline, dispatcher, history callback and normal logging policy. For example
-`ruby Support/FocusAcceptance/build.rb "$pair_root/forward" 56 --pipeline`. Prepare a fresh
+`ruby Support/FocusAcceptance/build.rb "$pair_root/forward" 59 --pipeline`. Prepare a fresh
 reverse package the same way. Use a matching pair of benchmark or interaction modes below. Keep the full matrix in
 separate default packages. A pair must use a single measurement mode.
 
@@ -58,15 +59,16 @@ focus_package="$focus_root/controlled" &&
 ruby Support/FocusAcceptance/build.rb "$focus_package"
 ```
 
-For build 56, 57 or 58, prepare two packages for the two benchmark orders. To reproduce the
-earlier reference, set `baseline=53` below. Each archive has its own routing source list. A fresh Git clone needs
+For the installed build 59 reference, prepare two packages for the two benchmark orders.
+Set `baseline` to 53, 56, 57 or 58 for an earlier direct routing comparison.
+Each archive has its own routing source list. A fresh Git clone needs
 the original ZIP at the path above. The builder copies it into each package and checks
 its pinned SHA-256 before reading the source list. Missing or mismatched archives stop
 the build. The `baseline` and `productionArchiveSHA256` fields both record this digest.
 
 ```sh
 mkdir -p build.noindex/validation &&
-baseline=56 &&
+baseline=59 &&
 pair_root=$(mktemp -d "$PWD/build.noindex/validation/focus-pair.XXXXXXXX") &&
 ruby Support/FocusAcceptance/build.rb "$pair_root/forward" "$baseline" &&
 ruby Support/FocusAcceptance/build.rb "$pair_root/reverse" "$baseline"
@@ -160,11 +162,13 @@ the local report and protocol hashes, run order, completion markers and original
 ledgers. The output retains both source lists. The pair report does not reread source ZIPs. Exit status 0 means both
 orders passed their timing gates. Status 2 lists the orders requiring a fresh measurement
 in `repeatOrders`. An invalid or incomplete comparison fails with status 1. The two orders
-stay separate. This command accepts builds 53, 56, 57 and 58 as baselines. It does not infer
+stay separate. This command accepts builds 53, 56, 57, 58 and 59 as baselines. It does not infer
 a candidate version from the checkout. Compare its source hashes with the intended archive.
 
 Before opening windows, the runner verifies all four executable hashes, the actual and saved
-runner scripts, the saved protocol and report, and the helper bundle signatures.
+runner scripts, the saved protocol and report, and the helper bundle signatures. Both the runner
+and the offline report check that a frozen baseline matches the recorded archive digest and
+that the requested mode is supported by the package.
 
 A held modifier or Caps Lock stops input generation. Both
 apps record and swallow tagged events before any shortcut can close a window. Any Host receipt
@@ -233,14 +237,14 @@ on entry to the Receiver's key-down monitor. `firstKeyReceipt` includes the foll
 event metadata reads. `dispatch` ends when the prepared action returns. Older comparisons
 retain the dispatch gate. An increase in any gated statistic above
 `max(2 ms, 20% of the corresponding baseline statistic)` sets `needsRepeat: true` and
-`meetsThreshold: false`. For either archive, confirm in an authorized desktop session with a new package from identical inputs
+`meetsThreshold: false`. For any archive, confirm in an authorized desktop session with a new package from identical inputs
 and the same benchmark order. For a BAAB repeat, use `benchmark-reverse` on the last line.
 
 ```sh
 mkdir -p build.noindex/validation &&
 repeat_root=$(mktemp -d "$PWD/build.noindex/validation/focus-repeat.XXXXXXXX") &&
 repeat_package="$repeat_root/controlled" &&
-ruby Support/FocusAcceptance/build.rb "$repeat_package" "${baseline:?Choose 53, 56, 57 or 58}" &&
+ruby Support/FocusAcceptance/build.rb "$repeat_package" "${baseline:?Choose 53, 56, 57, 58 or 59}" &&
 zsh "$repeat_package/fixture/run.zsh" "$repeat_package" benchmark
 ```
 

@@ -60,8 +60,6 @@ trap 'exit 143' TERM
 plan=$(ruby -rjson -rdigest - "$output" "${0:A}" "$mode" <<'RUBY'
 directory, runner, mode = ARGV
 inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
-abort 'Pipeline packages do not support full' if inputs['pipeline'] && mode == 'full'
-abort 'Interaction runs require --pipeline' if mode.start_with?('interactions') && inputs['pipeline'] != true
 fixture = inputs.fetch('fixture')
 verify = lambda do |path, expected|
   abort "Replay input differs from inputs.json: #{path}" unless Digest::SHA256.file(path).hexdigest == expected
@@ -77,7 +75,7 @@ executables = inputs.fetch('executables')
 FocusAcceptanceProtocol::EXECUTABLES.each do |path|
   verify.call(File.join(directory, path), executables.fetch(path))
 end
-FocusAcceptanceProtocol.blocks(inputs.fetch('baseline'), mode).each { |block| puts block.join(' ') }
+FocusAcceptanceProtocol.plan(inputs, mode).each { |block| puts block.join(' ') }
 RUBY
 )
 for app in Receiver Host BaselineSender CandidateSender; do

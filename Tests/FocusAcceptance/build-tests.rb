@@ -173,7 +173,13 @@ failures = 0
     end
   end,
   'frozen baselines pin all archives, select modern outcomes and isolate source lists' => lambda do
-    { '53' => RoutingSource::BUILD_53, '56' => RoutingSource::BUILD_56, '57' => RoutingSource::BUILD_56, '58' => RoutingSource::BUILD_56 }.each do |build, archive_names|
+    expected = %w[53 56 57 58 59]
+    assert(FocusAcceptanceProtocol::ARCHIVES.keys.sort == expected && RoutingSource::ARCHIVED.keys.sort == expected,
+           'Frozen archive pins and source lists must cover the same builds')
+    assert(FocusAcceptanceProtocol::ARCHIVES['59'] == '7c334df67cf15106030445dd6525c327aed8ad7ab9f99df3035fed1ec58f0c1e',
+           'Build 59 must use the verified installation inputs')
+    expected.each do |build|
+      archive_names = build == '53' ? RoutingSource::BUILD_53 : RoutingSource::BUILD_56
       Dir.mktmpdir("focus-build-#{build}-") do |root|
         repo = fixture(root, builder)
         archive = File.join(repo, "build.noindex/validation/build-#{build}/source-inputs.zip")
@@ -208,7 +214,7 @@ failures = 0
           original = compiled.fetch(File.join(output, variant, 'ShortcutSender.swift'))
           assert(original.include?('candidate only') == (variant == 'candidate'), 'Live source leaked into frozen baseline')
         end
-        if %w[56 57 58].include?(build)
+        if build != '53'
           extra = %w[TouchPipeline TouchPipeline+Live GestureHistory GestureActionDispatcher DebugLogger
                      NativeDragReleaseTracker StationaryThreeAnchorPress TrackpadFrameSample InputFilter]
           extra_files = extra.map { |n| "Sources/BetterGestures/#{n}.swift" }
@@ -220,13 +226,21 @@ failures = 0
           dir = File.join(root, 'pipeline')
           _, error, result = invoke(loader, repo, dir, trace, 'BG_TEST_BASELINE' => build, 'BG_TEST_PIPELINE' => '1')
           assert(result.success?, "Failed to build both pipeline variants: #{error}")
-          assert(JSON.parse(File.read(File.join(dir, 'inputs.json')))['pipeline'], 'Pipeline mode missing from manifest')
+          pipeline = JSON.parse(File.read(File.join(dir, 'inputs.json')))
+          assert(pipeline['pipeline'] && pipeline['baseline'] == Digest::SHA256.file(archive).hexdigest &&
+                 pipeline['baseline'] == pipeline['productionArchiveSHA256'] &&
+                 pipeline.dig('variants', 'baseline').keys.sort == (archived + extra_files).sort,
+                 'Pipeline must retain all frozen source identities')
           %w[baseline candidate].each do |variant|
             args = JSON.parse(File.read(trace)).find { |c| c['arguments'].include?(File.join(dir, "#{variant.capitalize}Sender.app/Contents/MacOS/sender")) }
             assert(args['arguments'].include?('PIPELINE_ACCEPTANCE'), 'Missing pipeline condition')
             assert(args['inputs'].fetch(File.join(dir, variant, 'TouchPipeline.swift')).include?('candidate') == (variant == 'candidate'), 'Wrong input snapshot')
             assert(!args['inputs'].fetch(File.join(dir, variant, 'InputFilter.swift')).include?('post(tap:'), 'Real event filter linked')
           end
+        else
+          unsupported = File.join(root, 'unsupported-pipeline')
+          _, error, result = invoke(loader, repo, unsupported, trace, 'BG_TEST_BASELINE' => build, 'BG_TEST_PIPELINE' => '1')
+          assert(!result.success? && error.include?('usage:') && !File.exist?(unsupported), 'Build 53 does not have pipeline inputs')
         end
         File.open(archive, 'ab') { |f| f.write('modified') }
         bad_trace = File.join(root, 'bad-trace')

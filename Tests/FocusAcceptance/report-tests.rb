@@ -3,6 +3,8 @@ require 'tmpdir'
 require 'json'
 require_relative '../../Support/FocusAcceptance/report'
 
+FROZEN_BUILDS = %w[53 56 57 58 59].freeze
+
 def assert(condition, message)
   raise message unless condition
 end
@@ -11,6 +13,7 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => mode))
   revision = FocusAcceptanceProtocol::BASELINES.fetch(baseline)
   inputs = { 'baseline' => revision }
+  inputs['productionArchiveSHA256'] = revision if FROZEN_BUILDS.include?(baseline)
   inputs['benchmarkTimingVersion'] = 2 if staged
   File.write(File.join(directory, 'inputs.json'), JSON.generate(inputs))
   File.write(File.join(directory, 'original-foreground.json'), JSON.generate('pid' => 5, 'bundleURL' => '/Original.app'))
@@ -26,7 +29,7 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
       scenarios.map do |scenario|
         blocked = %w[noValue-blocked noValue-sheet-parent noValue-panel-sibling].include?(scenario)
         new_case = %w[noValue-panel noValue-panel-t noValue-modal noValue-sheet].include?(scenario)
-        delivered = !blocked && (!new_case || version == 'candidate' || %w[53 56 57 58].include?(baseline))
+        delivered = !blocked && (!new_case || version == 'candidate' || FROZEN_BUILDS.include?(baseline))
         panel = %w[panel noValue-panel noValue-panel-t].include?(scenario)
         key_panel = panel || scenario == 'noValue-panel-sibling'
         sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
@@ -37,7 +40,7 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
         receipt = elapsed + (version == 'candidate' ? receipt_delta : 0.0)
         outcome = delivered ? 'sent' : 'timedOut'
-        if %w[53 56 57 58].include?(baseline) && scenario != 'noValue-panel-t'
+        if FROZEN_BUILDS.include?(baseline) && scenario != 'noValue-panel-t'
           outcome = if blocked
             'notSent.focusFailed.restored'
           elsif %w[sibling noValue-sibling].include?(scenario)
@@ -143,7 +146,7 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     assert(rejects { FocusAcceptanceReport.build(directory) }, 'Ambient change or physical modifier escaped detection')
   end
 
-  %w[53 56 57 58].each do |build|
+  FROZEN_BUILDS.each do |build|
     { 'full' => ['ABBA', 234], 'benchmark' => ['ABBA', 132], 'benchmark-reverse' => ['BAAB', 132] }.each do |mode, expected|
       artifacts(directory, baseline: build, mode: mode, staged: true)
       paired = FocusAcceptanceReport.build(directory)
@@ -316,7 +319,6 @@ Dir.mktmpdir('focus-pair-tests-') do |root|
               receipt_delta: dir == forward ? 0.0 : 3.0)
     path = File.join(dir, 'inputs.json')
     inputs = JSON.parse(File.read(path))
-    inputs['productionArchiveSHA256'] = inputs.fetch('baseline')
     inputs['fixture'] = %w[report.rb protocol.rb].to_h do |file|
       [file, Digest::SHA256.file(File.expand_path("../../Support/FocusAcceptance/#{file}", __dir__)).hexdigest]
     end
@@ -327,6 +329,17 @@ Dir.mktmpdir('focus-pair-tests-') do |root|
   end
   pair = FocusAcceptanceReport.pair(forward, reverse)
   assert(pair['baselineBuild'] == '56' && pair['repeatOrders'] == ['BAAB'], 'A failed order must remain visible')
+  [forward, reverse].each do |dir|
+    path = File.join(dir, 'inputs.json')
+    inputs = JSON.parse(File.read(path))
+    inputs['baseline'] = inputs['productionArchiveSHA256'] = FocusAcceptanceProtocol::BASELINES.fetch('59')
+    File.write(path, JSON.generate(inputs))
+    if dir == forward
+      assert(rejects { FocusAcceptanceReport.pair(forward, reverse) }, 'Accepted two different archived builds')
+    end
+  end
+  pair = FocusAcceptanceReport.pair(forward, reverse)
+  assert(pair['baselineBuild'] == '59' && pair['repeatOrders'] == ['BAAB'], 'The current daily baseline lost its repeat gate')
   assert(rejects { FocusAcceptanceReport.pair(forward, forward) }, 'Two forward runs are not a pair')
   path = File.join(reverse, 'inputs.json')
   original = File.read(path)
@@ -357,6 +370,8 @@ Dir.mktmpdir('focus-pipeline-tests-') do |directory|
   artifacts(directory, baseline: '56', mode: 'benchmark', staged: true)
   path = File.join(directory, 'inputs.json')
   inputs = JSON.parse(File.read(path))
+  File.write(path, JSON.generate(inputs.merge('productionArchiveSHA256' => '0' * 64)))
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'A mismatched archive digest passed a single report')
   File.write(path, JSON.generate(inputs.merge('pipeline' => true)))
   assert(rejects { FocusAcceptanceReport.build(directory) }, 'A direct trial passed as a pipeline trial')
   files = Dir[File.join(directory, '*-results.json')]
@@ -382,7 +397,7 @@ end
 Dir.mktmpdir('focus-interactions-') do |directory|
   revision = FocusAcceptanceProtocol::BASELINES.fetch('57')
   artifacts(directory, baseline: '57', mode: 'benchmark', staged: true)
-  inputs = { 'baseline' => revision, 'pipeline' => true, 'benchmarkTimingVersion' => 2 }
+  inputs = { 'baseline' => revision, 'productionArchiveSHA256' => revision, 'pipeline' => true, 'benchmarkTimingVersion' => 2 }
   File.write(File.join(directory, 'inputs.json'), JSON.generate(inputs))
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => 'interactions'))
   keys = { 'close' => 13, 'new' => 17, 'back' => 33, 'forward' => 30, 'click' => -1, 'activate' => 30 }
