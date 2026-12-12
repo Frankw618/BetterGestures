@@ -46,6 +46,14 @@ build 49 提出的[四项解耦任务](#已实施的四项任务)已完成。bui
 - 评估将[常规手势派发](../Sources/BetterGestures/GestureActionDispatcher.swift)和[关闭窗口与焦点归还](../Sources/BetterGestures/CloseWindowCoordinator.swift)的正常成功明细移至调试模式。跳过无需输出的日志格式化，保留[最近 80 条内存历史](../Sources/BetterGestures/GestureHistory.swift)和界面反馈。
 - 用相同输入与 build 56 对照日志量、CPU 占用和实际收键延迟。复测正常、失败和慢操作，确认仍能定位异常，手势识别、按键收件和焦点归还行为保持一致。
 
+#### 日常版隐藏 Debug 入口（观察期后）
+
+日常使用无需手动开启调试。下一轮与日志精简一起处理，build 56 在观察期内保持原样。
+
+- 从[通用设置](../Sources/BetterGestures/UI/GeneralPane.swift)隐藏“记录原始触摸”开关及空出的“开发者”分组。简化 [AppState](../Sources/BetterGestures/AppState.swift) 的调试状态，普通启动忽略旧的 `debug` 偏好，不再保存开关状态。即使旧值为真，也不能在没有明确请求时记录触点或维持额外监听。
+- 保留 `--debug` 作为单次启动的诊断入口。排查时显式启用，退出后正常启动即关闭。同步更新 [README](../README.md) 的设置与诊断说明。现有 `make debug` 会重新构建并安装，验证时用独立候选，避免覆盖日常版。
+- 用隔离偏好分别验证旧值为真、旧值为假、没有旧值、带参数启动及随后普通重启。检查普通模式不输出原始触帧、不创建 `RouteTrace`，关闭手势并关掉设置窗口后不因旧偏好继续监听。确认基础异常日志、内存历史和手势反馈正常，显式调试时仍能定位故障。
+
 ### P2 按实际维护需要调整模块，避免过度设计
 
 **以下四个模块默认保持现状。** 文件长度、模块数量和观察期结束都不构成拆分理由。把共享状态、需要按顺序执行、通常一起修改的逻辑放在一起，让维护者能在一处看清完整行为。
@@ -58,6 +66,18 @@ build 49 提出的[四项解耦任务](#已实施的四项任务)已完成。bui
 | [InputFilter](../Sources/BetterGestures/InputFilter.swift) | 按压归属、提前释放与续拖共同决定一次拖移的状态。优先在原处理清状态转换。只有某项判断能独立验证，且无需在多处同步按压状态时，才考虑提取。 | 中断、迟到回执、重复释放和新按压接管时，按下与释放仍正确配对。 |
 | [TouchPipeline](../Sources/BetterGestures/TouchPipeline.swift) | 设备变化和手势识别共用触帧状态。若修改设备处理反复牵连识别规则，可评估提取独立计算。避免在每帧处理时增加状态复制、锁或队列切换。 | 保留动作顺序、设备代次和拖移锁的保护范围。用同一批触帧核对识别帧、动作和耗时。 |
 | [PointerWindow](../Sources/BetterGestures/PointerWindow.swift) | 命中、工具栏归属、几何匹配与激活需要一致的窗口身份。若某项规则重复实现或难以单独验证，先检查现有查询逻辑能否复用，再考虑提取。 | 在无编号窗口、同框兄弟窗口、遮挡和取消场景中核对目标身份与最终收件，保留必要的重新验证。 |
+
+#### 本轮审查发现的五项精简机会（观察期后）
+
+结合日常反馈和复测结果逐项判断，优先在现有模块内简化。每项单独验证，保留涉及输入变化、收件窗口和焦点的必要复核。
+
+| 项目 | 拟议调整 | 验证重点 |
+|---|---|---|
+| 1. 统一 ⌘W 判定 | 让 [GestureActionDispatcher](../Sources/BetterGestures/GestureActionDispatcher.swift) 和 [ShortcutRouter](../Sources/BetterGestures/ShortcutRouter.swift) 共用同一条规则，确保分配焦点归还回调与选择关窗流程的条件一致。 | 仅开启指针选窗的精确 ⌘W 进入该流程。普通 ⌘W、⇧⌘W 和 ⌘T 不进入。验证早到、重复及取消后的回调只产生一次最终结果。 |
+| 2. 复用普通快捷键的验证对象 | 评估将捕获时已创建的 [DispatchCheck](../Sources/BetterGestures/ActionContext.swift) 直接传给 `postPlainShortcut`，避免同一动作再次分配失败状态。 | 只在本次动作内复用对象。保留发送前对权限、前台变化、取消和截止时间的实时检查，确认失败原因准确。 |
+| 3. 清理旧同步重试方法 | [RetryDelay.attemptIfDue](../Sources/BetterGestures/TrackpadMonitoring.swift) 只剩[旧测试](../Tests/BetterGesturesTests/InputFilterTests.swift)调用。先改测 `AppState.syncInputFilter` 实际使用的异步安装流程，再删除旧方法。 | 验证连续设置变更不会绕过重试间隔，安装中不会重复请求，成功后重置退避，停用后迟到回调不会恢复监听。 |
+| 4. 简化测试依赖注入 | 评估合并 [TouchPipeline](../Sources/BetterGestures/TouchPipeline.swift) 与派发器中重复的 `captureAction` 测试构造逻辑。[InputFilter](../Sources/BetterGestures/InputFilter.swift) 的初次安装和故障重建共用同一端口创建方式。 | 生产路径的发送和取消仍使用同一协调器。模拟端口重启失败时不得意外创建真实端口，旧端口通知不能打断新按压。确认现有重放工具仍可用。 |
+| 5. 精简分阶段诊断 | 配合 P1 的日志调整，复查 build 56 中分散在 7 个文件的 53 处 `trace?.mark`。合并重复标记，删除对定位无帮助的记录，避免新增转发层。 | 调试时仍能区分捕获、排队、目标解析、焦点确认与激活、最终验证、发键和焦点归还。分别测量普通模式和调试模式的开销。 |
 
 ### P3 工程质量
 
