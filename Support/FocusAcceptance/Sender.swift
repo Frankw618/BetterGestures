@@ -292,7 +292,7 @@ enum Probe {
     static func run() throws {
         let version = CommandLine.arguments[2]
         let phase = CommandLine.arguments[5]
-        // Both senders use today's expectations when comparing the frozen build 53
+        // Both senders use today's expectations when comparing a frozen source
         // archive with a new candidate. The old build 31 matrix keeps its refusals.
         #if CLOSE_FOCUS_CANDIDATE
         let supportsExtendedTargets = true

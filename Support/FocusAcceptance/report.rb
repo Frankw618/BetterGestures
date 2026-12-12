@@ -1,6 +1,7 @@
 #!/usr/bin/env ruby
 # Read only run artifacts, validate the declared matrix, then save compact timing evidence.
 require 'json'
+require 'digest'
 require_relative 'protocol'
 
 module FocusAcceptanceReport
@@ -128,7 +129,7 @@ module FocusAcceptanceReport
     verify_cleanup(directory)
     inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
     baseline_revision = inputs.fetch('baseline')
-    same_generation = baseline_revision == FocusAcceptanceProtocol::BASELINES.fetch('53')
+    same_generation = FocusAcceptanceProtocol::ARCHIVES.value?(baseline_revision)
     timing_version = inputs.fetch('benchmarkTimingVersion', 1)
     raise "Unknown benchmark timing version: #{timing_version}" unless [1, 2].include?(timing_version)
     mode = JSON.parse(File.read(File.join(directory, 'run-mode.json'))).fetch('mode')
@@ -242,10 +243,51 @@ module FocusAcceptanceReport
       'interpretation' => 'Twenty warm samples per path exclude the first iteration in each block. For each gated metric, an increase in median or p95 above max(2 ms, 20% of baseline) requires a fresh benchmark run. A confirmed regression blocks delivery. PASS covers functional checks and sample completeness.',
       'paths' => summaries, 'comparisons' => comparisons }
   end
+
+  # Recompute from the ledgers. Never pool the two orders or trust a stale performance.json.
+  def self.pair(forward, reverse)
+    reference = nil
+    reports = [forward, reverse].zip(%w[ABBA BAAB]).map do |directory, order|
+      inputs = JSON.parse(File.read(File.join(directory, 'inputs.json')))
+      revision = inputs.fetch('baseline')
+      unless FocusAcceptanceProtocol::ARCHIVES.value?(revision) && inputs.fetch('productionArchiveSHA256') == revision
+        raise 'Pair comparison requires a pinned source archive'
+      end
+      variants = inputs.fetch('variants')
+      [inputs.fetch('fixture'), variants.fetch('baseline'), variants.fetch('candidate')].each do |hashes|
+        unless hashes.is_a?(Hash) && !hashes.empty? && hashes.values.all? { |h| h.is_a?(String) && h.match?(/\A[0-9a-f]{64}\z/) }
+          raise 'Missing or invalid fixture or source hashes'
+        end
+      end
+      %w[report.rb protocol.rb].each do |file|
+        unless Digest::SHA256.file(File.join(__dir__, file)).hexdigest == inputs.fetch('fixture').fetch(file)
+          raise "Use the matching archived #{file} for this pair"
+        end
+      end
+      identity = inputs.slice('baseline', 'variants', 'fixture').merge('benchmarkTimingVersion' => inputs.fetch('benchmarkTimingVersion'))
+      reference ||= identity
+      raise 'Different baseline, timing protocol, sources or fixture' unless identity == reference
+      report = build(directory)
+      raise "Expected #{order} in #{directory}" unless report.fetch('order') == order
+      marker = report.fetch('mode') == 'full' ? 'PASS' : 'BENCHMARK-PASS'
+      passed = File.join(directory, marker)
+      raise "Unfinished run in #{directory}" unless File.file?(passed) && File.read(passed).strip == 'PASS' &&
+        File.file?(File.join(directory, 'done')) && !File.exist?(File.join(directory, 'active'))
+      report
+    end
+    { 'baselineBuild' => FocusAcceptanceProtocol::ARCHIVES.key(reference.fetch('baseline')), 'inputs' => reference,
+      'repeatOrders' => reports.select { |report| report.fetch('needsRepeat') }.map { |report| report.fetch('order') },
+      'runs' => reports }
+  end
 end
 
 if $PROGRAM_NAME == __FILE__
-  abort 'usage: ruby report.rb OUTPUT_DIRECTORY' unless ARGV.length == 1
+  if ARGV.length == 3 && ARGV.first == '--pair'
+    pair = FocusAcceptanceReport.pair(*ARGV.drop(1))
+    puts JSON.pretty_generate(pair)
+    exit(pair.fetch('repeatOrders').empty? ? 0 : 2)
+  end
+  abort 'usage: ruby report.rb OUTPUT_DIRECTORY | --pair FORWARD REVERSE' unless ARGV.length == 1
   report = FocusAcceptanceReport.build(ARGV.fetch(0))
   File.write(File.join(ARGV.fetch(0), 'performance.json'), JSON.pretty_generate(report) + "\n")
   puts "Validated #{report.fetch('trials')} trials and 20 warm timing samples per benchmark path. meetsThreshold=#{report.fetch('meetsThreshold')} needsRepeat=#{report.fetch('needsRepeat')}"

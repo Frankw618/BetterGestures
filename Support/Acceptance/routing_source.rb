@@ -3,8 +3,10 @@
 module RoutingSource
   BUILD_53 = %w[GestureOutcome PointerWindow ShortcutSender WindowFocus
                 CloseWindowEnvironment CloseWindowCoordinator CloseFocusContinuity].freeze
-  CURRENT = (BUILD_53 + %w[KeyboardEventSender CommandClickSender ShortcutRouter ActionContext
-                           WindowLookup CloseWindowEvidence]).freeze
+  BUILD_56 = (BUILD_53 + %w[KeyboardEventSender CommandClickSender ShortcutRouter ActionContext
+                            WindowLookup CloseWindowEvidence]).freeze
+  ARCHIVED = { '53' => BUILD_53, '56' => BUILD_56 }.freeze
+  CURRENT = BUILD_56
 
   def self.replace_once(source, original, replacement)
     raise "Expected exactly one acceptance seam: #{original}" unless source.scan(original).length == 1

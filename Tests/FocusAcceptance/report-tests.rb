@@ -26,7 +26,7 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
       scenarios.map do |scenario|
         blocked = %w[noValue-blocked noValue-sheet-parent noValue-panel-sibling].include?(scenario)
         new_case = %w[noValue-panel noValue-panel-t noValue-modal noValue-sheet].include?(scenario)
-        delivered = !blocked && (!new_case || version == 'candidate' || baseline == '53')
+        delivered = !blocked && (!new_case || version == 'candidate' || %w[53 56].include?(baseline))
         panel = %w[panel noValue-panel noValue-panel-t].include?(scenario)
         key_panel = panel || scenario == 'noValue-panel-sibling'
         sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
@@ -37,7 +37,7 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
         receipt = elapsed + (version == 'candidate' ? receipt_delta : 0.0)
         outcome = delivered ? 'sent' : 'timedOut'
-        if baseline == '53' && scenario != 'noValue-panel-t'
+        if %w[53 56].include?(baseline) && scenario != 'noValue-panel-t'
           outcome = if blocked
             'notSent.focusFailed.restored'
           elsif %w[sibling noValue-sibling].include?(scenario)
@@ -142,11 +142,15 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     assert(rejects { FocusAcceptanceReport.build(directory) }, 'Ambient change or physical modifier escaped detection')
   end
 
-  { 'full' => ['ABBA', 234], 'benchmark' => ['ABBA', 132], 'benchmark-reverse' => ['BAAB', 132] }.each do |mode, expected|
-    artifacts(directory, baseline: '53', mode: mode, staged: true)
-    paired = FocusAcceptanceReport.build(directory)
-    assert(paired.values_at('order', 'trials') == expected && paired['meetsThreshold'], 'Incorrect build 53 ordering or matrix')
-    assert(paired['gatedMetrics'] == %w[dispatch firstKeyReceipt startToReceiver], 'All three timings must be gated')
+  %w[53 56].each do |build|
+    { 'full' => ['ABBA', 234], 'benchmark' => ['ABBA', 132], 'benchmark-reverse' => ['BAAB', 132] }.each do |mode, expected|
+      artifacts(directory, baseline: build, mode: mode, staged: true)
+      paired = FocusAcceptanceReport.build(directory)
+      assert(paired.values_at('order', 'trials') == expected && paired['meetsThreshold'], "Incorrect build #{build} ordering or matrix")
+      assert(paired['gatedMetrics'] == %w[dispatch firstKeyReceipt startToReceiver], 'All three timings must be gated')
+    end
+    artifacts(directory, baseline: build)
+    assert(rejects { FocusAcceptanceReport.build(directory) }, "Build #{build} cannot silently omit entry timings")
   end
   artifacts(directory, baseline: '53', staged: true)
   path = File.join(directory, 'candidate-benchmark-2000-results.json')
@@ -164,8 +168,6 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
          ordinary['startToReceiver']['medianMS']['meetsThreshold'] && !ordinary['startToReceiver']['p95MS']['meetsThreshold'] &&
          %w[statistics firstKeyReceipt].all? { |metric| ordinary.fetch(metric).values.all? { |s| s['meetsThreshold'] } },
          'An isolated regression at the key-down monitor entry must trigger a repeat')
-  artifacts(directory, baseline: '53')
-  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Build 53 cannot silently omit entry timings')
   artifacts(directory, baseline: '53', staged: true, receipt_delta: 3.0)
   paired = FocusAcceptanceReport.build(directory)
   assert(paired['needsRepeat'] && !paired['meetsThreshold'] && paired['comparisons'].all? { |c|
@@ -298,5 +300,48 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
   assert(rejects { FocusAcceptanceReport.build(directory) }, 'A BAAB ledger cannot be reported as ABBA')
   File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => 'full'))
   assert(rejects { FocusAcceptanceReport.build(directory) }, 'The full historical functional matrix must still require build 31')
+end
+Dir.mktmpdir('focus-pair-tests-') do |root|
+  forward, reverse = %w[forward reverse].map { |name| File.join(root, name) }
+  [forward, reverse].each do |dir|
+    Dir.mkdir(dir)
+    artifacts(dir, baseline: '56', staged: true, mode: dir == forward ? 'full' : 'benchmark-reverse',
+              receipt_delta: dir == forward ? 0.0 : 3.0)
+    path = File.join(dir, 'inputs.json')
+    inputs = JSON.parse(File.read(path))
+    inputs['productionArchiveSHA256'] = inputs.fetch('baseline')
+    inputs['fixture'] = %w[report.rb protocol.rb].to_h do |file|
+      [file, Digest::SHA256.file(File.expand_path("../../Support/FocusAcceptance/#{file}", __dir__)).hexdigest]
+    end
+    File.write(File.join(dir, 'done'), '')
+    inputs['variants'] = { 'baseline' => { 'Example.swift' => 'b' * 64 }, 'candidate' => { 'Example.swift' => 'c' * 64 } }
+    File.write(path, JSON.generate(inputs))
+    File.write(File.join(dir, dir == forward ? 'PASS' : 'BENCHMARK-PASS'), "PASS\n")
+  end
+  pair = FocusAcceptanceReport.pair(forward, reverse)
+  assert(pair['baselineBuild'] == '56' && pair['repeatOrders'] == ['BAAB'], 'A failed order must remain visible')
+  assert(rejects { FocusAcceptanceReport.pair(forward, forward) }, 'Two forward runs are not a pair')
+  path = File.join(reverse, 'inputs.json')
+  original = File.read(path)
+  [
+    ->(inputs) { inputs['productionArchiveSHA256'] = '0' * 64 },
+    ->(inputs) { inputs['fixture']['Sender.swift'] = 'd' * 64 },
+    ->(inputs) { inputs['variants']['candidate']['Example.swift'] = 'd' * 64 },
+    ->(inputs) { inputs['variants'].delete('baseline') },
+    ->(inputs) { inputs['benchmarkTimingVersion'] = 1 }
+  ].each do |change|
+    inputs = JSON.parse(original)
+    change.call(inputs)
+    File.write(path, JSON.generate(inputs))
+    assert(rejects { FocusAcceptanceReport.pair(forward, reverse) }, 'Different inputs must not be paired')
+  end
+  File.write(path, original)
+  File.unlink(File.join(reverse, 'done'))
+  assert(rejects { FocusAcceptanceReport.pair(forward, reverse) }, 'Missing cleanup marker accepted')
+  File.write(File.join(reverse, 'done'), '')
+  File.write(File.join(reverse, 'BENCHMARK-PASS'), '')
+  assert(rejects { FocusAcceptanceReport.pair(forward, reverse) }, 'Empty pass marker accepted')
+  File.unlink(File.join(reverse, 'BENCHMARK-PASS'))
+  assert(rejects { FocusAcceptanceReport.pair(forward, reverse) }, 'Unfinished pair accepted')
 end
 puts 'Passed focus report tests (strict AX premises, recipient leakage, expected outcomes, warm samples, thresholds, repeat scope).'

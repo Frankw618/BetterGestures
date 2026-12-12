@@ -14,6 +14,8 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 - Verification ran a real signed startup check, keyboard allocation failure tests, a separate queue stress test and five controlled per-gesture delivery cases. At the end of verification, the test runner restored the then-installed build 55.
 - Installation subsequently replaced build 55 with the verified build 56 candidate. This record identifies the running build. Older timing studies and physical gesture observations retain their original build numbers.
 
+The [engineering follow-up](docs/architecture-backlog.md#build-56-工程复核) used frozen build 53 and 56 sources for 1,422 controlled trials, including five pairs of ABBA and BAAB runs. It also exercised the editor, all 42 close and return cases, Finder previews, simulated built-in device recovery and the archived touch frames. The follow-up changed test tooling and documentation only. No new daily build was installed.
+
 Links under `build.noindex/` refer to local archives kept outside Git. The [module guide](docs/architecture-backlog.md) records current responsibilities, test requirements and follow-up work.
 
 > [!WARNING]
@@ -123,7 +125,7 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 | Command | Effect |
 |---|---|
 | `make test` | Run the regression tests |
-| `make test-tools` | Exercise startup readiness and cleanup offline, plus the Focus, Quick Look and close/return tools using isolated fixtures |
+| `make test-tools` | Exercise startup readiness, settings launch and cleanup offline, plus the Focus, Quick Look and close/return tools using isolated fixtures |
 | `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
 | `make verify` | Verify the signed candidate including [a desktop startup check](#signed-startup-check) |
 | `make verify-build` | Test the inputs and signed bundle without launching the candidate |
@@ -145,13 +147,13 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 | Check | What it establishes |
 |---|---|
 | [Settings editor](Support/GestureSettingsAcceptance/README.md) | Real row interactions and independent readback of a temporary configuration |
-| [Window focus](Support/FocusAcceptance/README.md) | Exact keyboard recipients and dispatch versus receipt latency. Build 31 is the default baseline. Build 53 requires its pinned local archive |
+| [Window focus](Support/FocusAcceptance/README.md) | Exact keyboard recipients and dispatch versus receipt latency. Build 31 is the default baseline. Builds 53 and 56 each require their own pinned local archive |
 | [Close and return](Support/RestoreCloseAcceptance/README.md) | Selected windows, tabs, dialogs, user takeover and return to the original window. Check the actual case list in `PASS` |
 | [Finder Quick Look](Support/QuickLookAcceptance/README.md) | Closure of sample previews and preservation of Finder windows. Uses build 31 and a matching full verification of the candidate |
 
 The build 31 fixtures require the pinned Git revision `81af6f9`. Local frozen sources and evidence under `build.noindex/` do not travel with a Git clone. The verification manifest includes files under `Support/`, including these guides. Use the saved fixtures and the matching verified app for historical runs. A new Quick Look package needs a matching full verification at the recorded path. After moving the project, create a fresh package and verification there.
 
-The build 56 delivery record covers the five per-gesture keyboard routing cases. The build 54 window study and the earlier physical trackpad session describe their respective historical builds.
+The build 56 delivery record covers the five per-gesture keyboard routing cases. The later build 56 evidence separates functional checks, timing gates and replication attempts. The build 54 window study and the earlier physical trackpad session describe their respective historical builds.
 
 The optional queue stress test simulates stalled capture and UI delivery in memory. Run it separately to keep its results.
 

@@ -282,15 +282,44 @@ private final class Trial: NSObject {
         ]
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        later(0.8) { self.next() }
+        // SwiftUI can defer publishing its accessibility children until the
+        // application's first AX read. Request only this fixture's own windows.
+        DispatchQueue.global().async {
+            var windows: CFTypeRef?
+            let app = AXUIElementCreateApplication(getpid())
+            _ = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &windows)
+        }
+        let deadline = DispatchTime.now() + .seconds(5)
+        later(0) { self.next(until: deadline) }
     }
 
-    func next() {
+    // SwiftUI can publish its accessibility children after the window becomes key,
+    // and rebuild them after a menu change. Only retry the read, never a step.
+    private func pendingRow() -> String? {
+        guard NSApp.isActive, window.isVisible, window.isKeyWindow, NSApp.keyWindow === window else {
+            return "fixture window to become key in the foreground"
+        }
+        for gesture in [left, right, hold, paused, empty] {
+            let id = "record-" + gesture.rawValue
+            guard let marker = Marker.rows[gesture], marker.window === window,
+                  !marker.bounds.isEmpty else { return "layout of " + id }
+            guard BGHasControl(window, id) else { return id }
+        }
+        return nil
+    }
+
+    func next(until deadline: DispatchTime = .now() + .seconds(5)) {
         guard menuExpectation == nil else { fail("native menu failed to open") }
         guard !steps.isEmpty else {
             do { try model.directory.removeAfterSuccess() } catch { fail("isolated-directory cleanup failed: \(error)") }
             print("PASS row menus, focus option in both directions, bare Escape, Cancel, click-away, re-record, clear, other-row isolation, recorded and preset conflicts, left/right/both conflict instructions, imported paused mappings and owned-directory cleanup")
             exit(0)
+        }
+        let waiting = pendingRow()
+        guard DispatchTime.now() < deadline else { fail("timed out waiting for \(waiting ?? "settings rows")") }
+        if waiting != nil {
+            later(0.05) { self.next(until: deadline) }
+            return
         }
         steps.removeFirst()()
         later { self.next() }

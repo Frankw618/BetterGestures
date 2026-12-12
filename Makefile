@@ -58,6 +58,7 @@ test-tools:
 	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
 	    xcrun swiftc -swift-version 6 -parse-as-library -DSTARTUP_TESTS Support/StartupAcceptance.swift \
 	        Tests/Packaging/StartupAcceptanceTests.swift -o "$$fixture/startup-tests"; "$$fixture/startup-tests"
+	zsh Tests/Packaging/settings-acceptance.zsh
 	zsh Tests/FocusAcceptance/runner-tests.zsh
 	ruby Tests/FocusAcceptance/build-tests.rb
 	ruby Tests/QuickLookAcceptance/build-tests.rb

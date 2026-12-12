@@ -1,12 +1,14 @@
+import CoreGraphics
 import Foundation
 import GestureCore
 import Testing
+import os
 @testable import BetterGestures
 
 @MainActor
 struct TrackpadMonitoringTests {
     private final class Devices: TrackpadDeviceSource {
-        let pipeline = TouchPipeline()
+        let pipeline: TouchPipeline
         var isListening = false
         var hasFailedDevices = false
         var active = [TrackpadDevice(id: 1, familyID: 1, builtIn: true, width: 155, height: 95)]
@@ -15,6 +17,8 @@ struct TrackpadMonitoringTests {
         var ids: [UInt64: [[UInt64]]] = [1: [[100, 101]]]
         var maps: [([UInt64: UInt64], UInt64)] = []
         var change: (@MainActor () -> Void)?
+
+        init(pipeline: TouchPipeline = TouchPipeline()) { self.pipeline = pipeline }
 
         func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) { change = onChange }
         func start() -> [TrackpadDevice] {
@@ -37,9 +41,12 @@ struct TrackpadMonitoringTests {
             hasFailedDevices = false
             return active
         }
-        func monitor() -> TrackpadMonitoring {
+        func monitor(filter: InputFilter? = nil) -> TrackpadMonitoring {
             TrackpadMonitoring(source: self, pipeline: pipeline,
-                publishSenders: { self.maps.append(($0, $1)) }, readPaths: { self.ids },
+                publishSenders: { senders, generation in
+                    self.maps.append((senders, generation))
+                    filter?.setClickDevices(senders, generation: generation)
+                }, readPaths: { self.ids },
                 schedule: { work in self.scheduled.append(work); return DispatchWorkItem {} })
         }
     }
@@ -110,5 +117,105 @@ struct TrackpadMonitoringTests {
         #expect(input.isListening && input.starts == 2)
         monitor.poll(at: 6)
         #expect(input.starts == 3)
+    }
+
+    @Test func wakeRestoresClicksAfterTheBuiltInTouchStreamReturnsBeforeHID() throws {
+        let pipeline = TouchPipeline(captureAction: { _, _, _ in
+            Issue.record("Preview dispatched a shortcut")
+            return { .cancelled }
+        }, hardwareButtonDown: { _ in false })
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerClick: .commandClick]))
+        let filter = InputFilter(handlePress: pipeline.handlePress, observeButtons: pipeline.observeButtons,
+                                 hardwareButtonDown: { _ in false })
+        filter.setCaptureClicks(true)
+        let input = Devices(pipeline: pipeline)
+        let monitor = input.monitor(filter: filter)
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+        func press(_ sender: Int64, _ number: Int64) throws -> CGEvent {
+            let event = try #require(CGEvent(source: nil))
+            event.type = .leftMouseDown
+            event.setIntegerValueField(try #require(CGEventField(rawValue: 87)), value: sender)
+            event.setIntegerValueField(.mouseEventNumber, value: number)
+            return event
+        }
+        monitor.setListening(true)
+        pipeline.handle(.init(timestamp: 1.1, deviceID: 1, builtIn: true, touches: fingers))
+        let old = try press(100, 10)
+        #expect(filter.shouldDrop(.leftMouseDown, old))
+        #expect(pipeline.latestEventID() == 1)
+
+        // AppState forwards didWake to this entry point. Reuse the hardware ID, but
+        // simulate a missing registry path followed by a different sender.
+        input.ids = [:]
+        monitor.devicesDidChange()
+        let rescan = try #require(input.scheduled.first)
+        rescan()
+        #expect(input.maps.last?.0.isEmpty == true && input.maps.last?.1 == 1)
+        #expect(pipeline.liveSnapshot().heldButtons.isEmpty)
+        pipeline.handle(.init(timestamp: 2.1, deviceID: 1, builtIn: true, touches: fingers))
+        let gap = try press(300, 11)
+        #expect(!filter.shouldDrop(.leftMouseDown, gap))
+        #expect(!filter.shouldDrop(.leftMouseUp, gap))
+        #expect(pipeline.latestEventID() == 1)
+
+        input.ids = [1: [[300]]]
+        monitor.poll(at: .greatestFiniteMagnitude)
+        #expect(input.starts == 2 && input.drains == 1)
+        #expect(input.maps.last?.0 == [300: 1] && input.maps.last?.1 == 1)
+        let fresh = try press(300, 12)
+        #expect(filter.shouldDrop(.leftMouseDown, fresh))
+        #expect(filter.shouldDrop(.leftMouseUp, old))
+        #expect(pipeline.liveSnapshot().heldButtons == [1: [.left]])
+        #expect(filter.shouldDrop(.leftMouseUp, fresh))
+        #expect(pipeline.liveSnapshot().heldButtons.isEmpty)
+        #expect(pipeline.latestEventID() == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func aMissedPressStaysBlockedAcrossWakeAndAnEmptyScan(recoverTapFirst: Bool) throws {
+        let held = OSAllocatedUnfairLock(initialState: true)
+        let actions = OSAllocatedUnfairLock(initialState: [String]())
+        let pipeline = TouchPipeline(captureAction: { action, _, _ in
+            actions.withLock { $0.append(action.text) }
+            return { .sent }
+        }, hardwareButtonDown: { $0 == .left && held.withLock { $0 } })
+        pipeline.apply(.init(enabled: true, bindings: [.threeAnchorTipTapLeft: try .init(parsing: "f6")],
+                             nativeThreeFingerDragEnabled: true))
+        let input = Devices(pipeline: pipeline)
+        let monitor = input.monitor()
+        monitor.setListening(true)
+        let pad = input.active
+        pipeline.observeButtons(.interrupted)
+        if recoverTapFirst { pipeline.observeButtons(.resumed) }
+        input.active = []
+        monitor.devicesDidChange()
+        let rescan = try #require(input.scheduled.first)
+        rescan()
+        #expect(monitor.devices.isEmpty && input.maps.last?.0.isEmpty == true)
+        input.active = pad
+        monitor.poll(at: .greatestFiniteMagnitude)
+        #expect(monitor.devices == pad && pipeline.clickDeviceGeneration == 2)
+        #expect(input.maps.last?.0 == [100: 1, 101: 1] && input.maps.last?.1 == 2)
+
+        // There was no attributable mouseDown. Resetting the touch generation must
+        // not erase the independent HID evidence even before the tap recovers.
+        let anchors = [0.4, 0.5, 0.6].enumerated().map { TouchPoint(id: $0, phase: .touching, x: $1, y: 0.55) }
+        let tip = TouchPoint(id: 9, phase: .touching, x: 0.24, y: 0.55)
+        func sample(_ time: Double, tap: Bool = false) {
+            pipeline.handle(.init(timestamp: time, deviceID: 1, builtIn: true,
+                                  touches: tap ? anchors + [tip] : anchors))
+        }
+        sample(4)
+        sample(4.2, tap: true)
+        sample(4.25)
+        if !recoverTapFirst { pipeline.observeButtons(.resumed) }
+        sample(4.3, tap: true)
+        sample(4.35)
+        #expect(actions.withLock { $0.isEmpty })
+        held.withLock { $0 = false }
+        pipeline.observeButtons(.nativeUp)
+        sample(4.4, tap: true)
+        sample(4.45)
+        #expect(actions.withLock { $0 } == ["f6"])
     }
 }

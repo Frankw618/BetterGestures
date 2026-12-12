@@ -96,4 +96,5 @@ Choose a build mode in place of `production` and select compatible cases before 
 
 The builder checks the pinned SHA-256 of each required `build.noindex/validation/build-<number>/source-inputs.zip` for builds 43 and 44. The 42-case production selection excludes the three retired cases and the `unprotected` control.
 
-Local examples show how coverage differs. The build 54 routing run covered 42 cases. The build 56 delivery run covered the five binding cases. The build 40 physical trial used Messages and ChatGPT. The build 44 real-window trial used Messages and Finder starting after gesture recognition.
+Local examples show how coverage differs. The build 54 routing run covered 42 cases. The build 56 delivery run covered the five binding cases. The subsequent build 56 run
+covered all 42 cases with the current test harness. The build 40 physical trial used Messages and ChatGPT. The build 44 real-window trial used Messages and Finder starting after gesture recognition.

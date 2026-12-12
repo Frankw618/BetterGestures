@@ -13,8 +13,10 @@ samples in Finder Quick Look and sends ⌘W from five supplied coordinates.
 **Build 56 coverage.** The offline builder tests
 passed for `df566b4`. Its desktop checks
 covered signed startup and five binding cases in the close and return fixture.
-The Finder observations
-are from build 54. Build 56 did not repeat this Finder trial. Paths under
+The subsequent Finder trial
+used build 56’s original fixture, verified input manifest and signed app. It passed all five
+positions with Finder in front. The build 54 observations
+remain separate. Paths under
 `build.noindex/` refer to local evidence outside Git.
 
 ## Build the trial without opening Finder
@@ -70,7 +72,11 @@ It also checks the app signature, executable digest, helper digests and package 
 
 This step opens real Finder windows, changes focus and sends ⌘W to Finder. Use an idle,
 visible desktop and leave the keyboard and trackpad alone until both variants finish.
-Release modifiers and turn off Caps Lock first. Each helper checks Accessibility and event
+Release modifiers and turn off Caps Lock first. Start with Finder in the foreground on the
+test desktop when possible. In the build 56 follow-up, a sample browser that was absent
+from a background inventory reappeared when Finder came forward. After each run, bring
+Finder to the front and check for sample browsers named by the package’s `sampleFolder`.
+Resolve any leftover sample window before another attempt, preserving unrelated windows. Each helper checks Accessibility and event
 posting access without requesting a permission dialog.
 
 Use an English-language Finder session with the **File** menu, **Quick Look** command

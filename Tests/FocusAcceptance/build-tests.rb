@@ -171,43 +171,48 @@ failures = 0
       assert(File.binread(File.join(output, 'fixture/report.rb')) == "// original report.rb\n", 'Matching report validator was not retained')
     end
   end,
-  'build 53 pins its archive, chooses modern expectations and isolates the two source lists' => lambda do
-    Dir.mktmpdir('focus-build-53-') do |root|
-      repo = fixture(root, builder)
-      archive = File.join(repo, 'build.noindex/validation/build-53/source-inputs.zip')
-      FileUtils.mkdir_p(File.dirname(archive))
-      File.write(File.join(repo, 'Sources/GestureCore/Archived.swift'), '// archived gesture source')
-      archived = ['Sources/GestureCore/Archived.swift'] +
-        (RoutingSource::BUILD_53 + ['ShortcutRoutingPlatform']).map { |name| "Sources/BetterGestures/#{name}.swift" }
-      system('/usr/bin/zip', '-q', archive, *archived, chdir: repo) or raise 'Cannot prepare frozen test archive'
-      File.unlink(File.join(repo, 'Sources/GestureCore/Archived.swift'))
-      File.write(File.join(repo, 'Sources/BetterGestures/ShortcutSender.swift'), '// candidate only')
-      digest = Digest::SHA256.file(archive).hexdigest
-      protocol = File.join(repo, 'Support/FocusAcceptance/protocol.rb')
-      File.write(protocol, File.read(protocol).sub(FocusAcceptanceProtocol::BASELINES.fetch('53'), digest))
-      output = File.join(root, 'output')
-      trace = File.join(root, 'trace')
-      _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => '53')
-      assert(status.success?, "Builder failed: #{err}")
-      manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
-      assert(manifest.fetch('baseline') == digest && manifest.fetch('productionArchiveSHA256') == digest &&
-             manifest.fetch('variants').fetch('baseline').keys.sort == archived.sort, 'Wrong frozen source identities')
-      calls = JSON.parse(File.read(trace))
-      %w[baseline candidate].each do |variant|
-        call = calls.find { |c| c.fetch('arguments').include?(File.join(output, "#{variant.capitalize}Sender.app/Contents/MacOS/sender")) }
-        assert(call.fetch('arguments').include?('CLOSE_FOCUS_CANDIDATE'), 'Both variants need the modern outcome parser')
-        compiled = call.fetch('inputs')
-        names = variant == 'baseline' ? RoutingSource::BUILD_53 : RoutingSource::CURRENT
-        assert(compiled.keys.map { |p| File.basename(p, '.swift') }.sort == (names + %w[Sender FixtureRoutingPlatform]).sort,
-               "Incorrect #{variant} compiler inputs")
-        original = compiled.fetch(File.join(output, variant, 'ShortcutSender.swift'))
-        assert(original.include?('candidate only') == (variant == 'candidate'), 'Live source leaked into frozen baseline')
+  'frozen baselines pin both archives, select modern outcomes and isolate source lists' => lambda do
+    { '53' => RoutingSource::BUILD_53, '56' => RoutingSource::BUILD_56 }.each do |build, archive_names|
+      Dir.mktmpdir("focus-build-#{build}-") do |root|
+        repo = fixture(root, builder)
+        archive = File.join(repo, "build.noindex/validation/build-#{build}/source-inputs.zip")
+        missing_trace = File.join(root, 'missing-trace')
+        _, _, status = invoke(loader, repo, File.join(root, 'missing'), missing_trace, 'BG_TEST_BASELINE' => build)
+        assert(!status.success? && !File.exist?(missing_trace), 'Missing archive must not fall back to working sources')
+        FileUtils.mkdir_p(File.dirname(archive))
+        File.write(File.join(repo, 'Sources/GestureCore/Archived.swift'), '// archived gesture source')
+        archived = ['Sources/GestureCore/Archived.swift'] +
+          (archive_names + ['ShortcutRoutingPlatform']).map { |name| "Sources/BetterGestures/#{name}.swift" }
+        system('/usr/bin/zip', '-q', archive, *archived, chdir: repo) or raise 'Cannot prepare frozen test archive'
+        File.unlink(File.join(repo, 'Sources/GestureCore/Archived.swift'))
+        File.write(File.join(repo, 'Sources/BetterGestures/ShortcutSender.swift'), '// candidate only')
+        digest = Digest::SHA256.file(archive).hexdigest
+        protocol = File.join(repo, 'Support/FocusAcceptance/protocol.rb')
+        File.write(protocol, File.read(protocol).sub(FocusAcceptanceProtocol::BASELINES.fetch(build), digest))
+        output = File.join(root, 'output')
+        trace = File.join(root, 'trace')
+        _, err, status = invoke(loader, repo, output, trace, 'BG_TEST_BASELINE' => build)
+        assert(status.success?, "Builder failed: #{err}")
+        manifest = JSON.parse(File.read(File.join(output, 'inputs.json')))
+        assert(manifest.fetch('baseline') == digest && manifest.fetch('productionArchiveSHA256') == digest &&
+               manifest.fetch('variants').fetch('baseline').keys.sort == archived.sort, 'Wrong frozen source identities')
+        calls = JSON.parse(File.read(trace))
+        %w[baseline candidate].each do |variant|
+          call = calls.find { |c| c.fetch('arguments').include?(File.join(output, "#{variant.capitalize}Sender.app/Contents/MacOS/sender")) }
+          assert(call.fetch('arguments').include?('CLOSE_FOCUS_CANDIDATE'), 'Both variants need the modern outcome parser')
+          compiled = call.fetch('inputs')
+          names = variant == 'baseline' ? archive_names : RoutingSource::CURRENT
+          assert(compiled.keys.map { |p| File.basename(p, '.swift') }.sort == (names + %w[Sender FixtureRoutingPlatform]).sort,
+                 "Incorrect #{variant} compiler inputs")
+          original = compiled.fetch(File.join(output, variant, 'ShortcutSender.swift'))
+          assert(original.include?('candidate only') == (variant == 'candidate'), 'Live source leaked into frozen baseline')
+        end
+        File.open(archive, 'ab') { |f| f.write('modified') }
+        bad_trace = File.join(root, 'bad-trace')
+        _, err, status = invoke(loader, repo, File.join(root, 'changed'), bad_trace, 'BG_TEST_BASELINE' => build)
+        assert(!status.success? && err.include?('checksum mismatch') && !File.exist?(bad_trace),
+               'Changed archive was not rejected before compilation')
       end
-      File.open(archive, 'ab') { |f| f.write('modified') }
-      bad_trace = File.join(root, 'bad-trace')
-      _, err, status = invoke(loader, repo, File.join(root, 'changed'), bad_trace, 'BG_TEST_BASELINE' => '53')
-      assert(!status.success? && err.include?('checksum mismatch') && !File.exist?(bad_trace),
-             'Changed archive was not rejected before compilation')
     end
   end,
   'performance baselines compile the pinned sources with restricted fixture bindings' => lambda do

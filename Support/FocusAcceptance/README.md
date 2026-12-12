@@ -8,8 +8,9 @@ close behavior and the [Finder trial](../QuickLookAcceptance/README.md) for Quic
 **Build 56 coverage.** The local verification record
 for `df566b4` covers signed startup and five binding cases in the close and return fixture.
 The Focus builder, runner and report passed their offline tests.
-The controlled Focus measurements
-compare builds 53 and 54. Build 56 did not repeat that desktop matrix or benchmark.
+The original controlled comparison
+used builds 53 and 54. The [engineering follow-up](../../docs/architecture-backlog.md)
+tracks separate build 56 measurements and their scope.
 Evidence under `build.noindex/` is local and excluded from Git.
 
 ## Choose a baseline and compile
@@ -24,6 +25,7 @@ The candidate always comes from the working tree, including uncommitted changes.
 | 31 (default) | Git commit `81af6f9677eec061e9a7d8a78a90bdef77f52f2c` | `full`, `benchmark`, `benchmark-reverse` |
 | 33, 34, 35, 36 | Corresponding Git commit pinned in [protocol.rb](protocol.rb) | `benchmark`, `benchmark-reverse` |
 | 53 | Local `build.noindex/validation/build-53/source-inputs.zip` | `full`, `benchmark`, `benchmark-reverse` |
+| 56 | Local `build.noindex/validation/build-56/source-inputs.zip` | `full`, `benchmark`, `benchmark-reverse` |
 
 For the default comparison with build 31, prepare one package.
 
@@ -34,16 +36,18 @@ focus_package="$focus_root/controlled" &&
 ruby Support/FocusAcceptance/build.rb "$focus_package"
 ```
 
-For build 53, prepare two packages for the two benchmark orders. A fresh Git clone needs
+For build 56, prepare two packages for the two benchmark orders. To reproduce the
+earlier reference, set `baseline=53` below. Each archive has its own routing source list. A fresh Git clone needs
 the original ZIP at the path above. The builder copies it into each package and checks
 its pinned SHA-256 before reading the source list. Missing or mismatched archives stop
 the build. The `baseline` and `productionArchiveSHA256` fields both record this digest.
 
 ```sh
 mkdir -p build.noindex/validation &&
+baseline=56 &&
 pair_root=$(mktemp -d "$PWD/build.noindex/validation/focus-pair.XXXXXXXX") &&
-ruby Support/FocusAcceptance/build.rb "$pair_root/forward" 53 &&
-ruby Support/FocusAcceptance/build.rb "$pair_root/reverse" 53
+ruby Support/FocusAcceptance/build.rb "$pair_root/forward" "$baseline" &&
+ruby Support/FocusAcceptance/build.rb "$pair_root/reverse" "$baseline"
 ```
 
 Each builder claims a fresh output directory, snapshots `fixture/`, `baseline/` and
@@ -54,8 +58,9 @@ compile their routing sources unchanged with the restricted `FixtureRoutingPlatf
 
 Before comparing the two benchmark orders, check that their `inputs.json` files have
 identical `variants` and `fixture` digests. To associate a result with a signed app,
-separately match candidate and fixture hashes against its `inputs-after.sha256` from
-`make verify-build` or `make verify`. The fixture keys are filenames. Look up
+match candidate routing hashes against its `inputs-after.sha256` from
+`make verify-build` or `make verify`. Record any later instrumentation and documentation
+changes separately. Only claim identical fixtures when those hashes also match. The fixture keys are filenames. Look up
 `routing_source.rb` and `FixtureRoutingPlatform.swift` under `Support/Acceptance/`
 and the remaining files under `Support/FocusAcceptance/`.
 The Focus runner checks the helper package directly and takes no app verification directory.
@@ -78,12 +83,26 @@ For the build 31 package, use its saved runner.
 zsh "${focus_package:?Prepare the build 31 package first}/fixture/run.zsh" "$focus_package" full
 ```
 
-For the two build 53 packages, run these sequentially in the authorized desktop session.
+For the two archive-based packages, run these sequentially in the authorized desktop session.
 
 ```sh
 zsh "${pair_root:?Prepare the two packages first}/forward/fixture/run.zsh" "$pair_root/forward" full &&
 zsh "$pair_root/reverse/fixture/run.zsh" "$pair_root/reverse" benchmark-reverse
 ```
+
+After both orders, revalidate the completed runs and print one JSON report.
+
+```sh
+ruby "$pair_root/forward/fixture/report.rb" --pair "$pair_root/forward" "$pair_root/reverse"
+```
+
+This checks the pinned baseline, matching source and fixture digests in both manifests,
+the local report and protocol hashes, run order, completion markers and original receipt
+ledgers. The output retains both source lists. The pair report does not reread source ZIPs. Exit status 0 means both
+orders passed their timing gates. Status 2 lists the orders requiring a fresh measurement
+in `repeatOrders`. An invalid or incomplete comparison fails with status 1. The two orders
+stay separate. This command is for builds 53 and 56 as baselines. It does not infer
+a candidate version from the checkout. Compare its source hashes with the intended archive.
 
 Before opening windows, the runner verifies all four executable hashes, the actual and saved
 runner scripts, the saved protocol and report, and the helper bundle signatures.
@@ -96,7 +115,7 @@ in the precise target window.
 
 ## Functional matrix
 
-Each of the 17 cases runs three times on each version. Build 53 and the candidate follow the
+Each of the 17 cases runs three times on each version. Builds 53, 56 and the candidate follow the
 same expectations, including delivery in all four cases below where build 31 refuses.
 Both use the close outcome for pointer-targeted ⌘W and the ordinary sent outcome for ⌘T.
 
@@ -150,19 +169,19 @@ Timings cover production capture through dispatch and monotonic first-main-key r
 Setup activation, sender result writes and receipt polling are outside the measured interval.
 
 `performance.json` reports median and p95 for dispatch and first main-key receipt. The
-build 53 comparison gates three metrics independently on each path. `startToReceiver` ends
+archive-based comparison gates three metrics independently on each path. `startToReceiver` ends
 on entry to the Receiver's key-down monitor. `firstKeyReceipt` includes the following
 event metadata reads. `dispatch` ends when the prepared action returns. Older comparisons
 retain the dispatch gate. An increase in any gated statistic above
 `max(2 ms, 20% of the corresponding baseline statistic)` sets `needsRepeat: true` and
-`meetsThreshold: false`. For build 53, confirm in an authorized desktop session with a new package from identical inputs
+`meetsThreshold: false`. For either archive, confirm in an authorized desktop session with a new package from identical inputs
 and the same benchmark order. For a BAAB repeat, use `benchmark-reverse` on the last line.
 
 ```sh
 mkdir -p build.noindex/validation &&
 repeat_root=$(mktemp -d "$PWD/build.noindex/validation/focus-repeat.XXXXXXXX") &&
 repeat_package="$repeat_root/controlled" &&
-ruby Support/FocusAcceptance/build.rb "$repeat_package" 53 &&
+ruby Support/FocusAcceptance/build.rb "$repeat_package" "${baseline:?Choose 53 or 56}" &&
 zsh "$repeat_package/fixture/run.zsh" "$repeat_package" benchmark
 ```
 
@@ -171,8 +190,8 @@ These markers cover the requested cases, receipt checks, sample completeness and
 Review `performance.json` separately. A confirmed regression blocks delivery.
 Twenty warm samples provide limited information about the slowest events.
 
-For a timing-only baseline, substitute its build number in both build 53 preparation
-commands and use `benchmark` for the forward package. The close path can keep observing
+For a timing-only baseline, substitute its build number in the two preparation
+commands above and use `benchmark` for the forward package. The close path can keep observing
 the target after the key arrives. Use `startToReceiver` for delivery latency and
 `dispatch` for the whole operation.
 
