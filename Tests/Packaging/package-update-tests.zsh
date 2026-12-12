@@ -86,6 +86,20 @@ install_fixture() {
 }
 rollback_fixture() { make -s rollback INSTALL_DIR="$installed"; }
 
+check_bundle_copy() {
+    local expected_app=$1 actual_app=$2 item expected_mode actual_mode
+    /usr/bin/diff -qr "$expected_app" "$actual_app" || return 1
+    for item in "$expected_app" "$expected_app"/**/*(DN); do
+        expected_mode=$(stat -f '%Lp' "$item") || return 1
+        actual_mode=$(stat -f '%Lp' "$actual_app${item#"$expected_app"}") || return 1
+        if [[ $actual_mode != "$expected_mode" ]]; then
+            print -u2 "Mode mismatch for $item: expected $expected_mode, got $actual_mode"
+            return 1
+        fi
+    done
+    /usr/bin/codesign --verify --strict --deep "$actual_app"
+}
+
 # Build three signed variants from the same fixture without touching the default build location.
 for build in 1 2 3; do
     /usr/libexec/PlistBuddy -c "Set CFBundleVersion $build" Support/Info.plist
@@ -98,6 +112,38 @@ install_fixture "$fixture/build-2" second
 install_fixture "$fixture/build-2" retry
 [[ $(version "$previous") == 1 ]]
 print 'OK: verified install and identical retry preserve the previous version'
+
+# The transaction pre-creates the app directory. ditto leaves an existing
+# directory's mode alone, even while copying all child modes correctly.
+(
+    installed="$fixture/Mode checks"
+    target="$installed/BetterGestures.app"
+    previous="$installed/.bettergestures-rollback.noindex/BetterGestures.app"
+    for spec in 1:755 2:750 3:700; do
+        source_dir="$fixture/mode-${spec%:*}"
+        ditto "$fixture/build-${spec%:*}" "$source_dir"
+        chmod "${spec#*:}" "$source_dir/BetterGestures.app"
+    done
+    (umask 077; install_fixture "$fixture/mode-1" mode-first)
+    check_bundle_copy "$fixture/mode-1/BetterGestures.app" "$target"
+    (umask 077; install_fixture "$fixture/mode-2" mode-update)
+    check_bundle_copy "$fixture/mode-2/BetterGestures.app" "$target"
+    check_bundle_copy "$fixture/mode-1/BetterGestures.app" "$previous"
+    prior_inode=$(stat -f '%i' "$previous")
+    chmod 700 "$target"
+    (umask 077; install_fixture "$fixture/mode-2" mode-repair)
+    check_bundle_copy "$fixture/mode-2/BetterGestures.app" "$target"
+    [[ $(stat -f '%i' "$previous") == "$prior_inode" ]]
+    target_inode=$(stat -f '%i' "$target")
+    (umask 022; install_fixture "$fixture/mode-2" mode-retry)
+    [[ $(stat -f '%i' "$target") == "$target_inode" && $(stat -f '%i' "$previous") == "$prior_inode" ]]
+    (umask 022; install_fixture "$fixture/mode-3" mode-private)
+    check_bundle_copy "$fixture/mode-3/BetterGestures.app" "$target"
+    (umask 077; rollback_fixture)
+    check_bundle_copy "$fixture/mode-2/BetterGestures.app" "$target"
+    check_bundle_copy "$fixture/mode-3/BetterGestures.app" "$previous"
+)
+print 'OK: install, mode-only repair, retry and rollback preserve the source modes across umasks'
 
 # A tampered signed source and a missing source exercise verification and copy failures.
 ditto "$fixture/build-3" "$fixture/damaged"
@@ -224,13 +270,40 @@ marker="$transaction/.publisher-v1-$(stat -f '%i' "$transaction")-$(stat -f '%i'
 print 'partial copy' > "$stage/part"
 mv "$stage" "$fixture/owned-partial"
 mkdir "$stage"; print keep > "$stage/keep.txt"
+chmod 555 "$stage"
 if rollback_fixture >"$fixture/refused.log" 2>&1; then print -u2 'Unexpected rollback with replaced stage'; exit 1; fi
-[[ $(cat "$stage/keep.txt") == keep && -f "$marker" && "$(version "$target")/$(version "$previous")" == "$pair" ]]
+[[ $(stat -f '%Lp' "$stage") == 555 && $(cat "$stage/keep.txt") == keep && -f "$marker" &&
+   "$(version "$target")/$(version "$previous")" == "$pair" ]]
+chmod 755 "$stage"
 mv "$stage" "$fixture/preserved-replacement"
 mv "$fixture/owned-partial" "$stage"
 install_fixture "${target:h}" recover-partial
 [[ ! -e "$transaction" && "$(version "$target")/$(version "$previous")" == "$pair" ]]
 print 'OK: a bound staging marker recovers an interrupted copy and preserves a replacement'
+
+# A read-only root prevents a cross-parent rename on macOS. A failed
+# publication must leave the original pair intact and the next retry usable.
+readonly_source="$fixture/read-only/BetterGestures.app"
+mkdir -p "${readonly_source:h}"
+ditto "$fixture/build-2/BetterGestures.app" "$readonly_source"
+chmod 555 "$readonly_source"
+if (( EUID != 0 )); then
+    if make -s install-built APP_BUILD_DIR="${readonly_source:h}" INSTALL_DIR="$installed" >"$fixture/read-only.log" 2>&1; then
+        print -u2 'Unexpected cross-directory swap of an unwritable app'; exit 1
+    fi
+    grep -Fq 'Cannot replace' "$fixture/read-only.log" || { cat "$fixture/read-only.log"; exit 1; }
+    [[ ! -e "$transaction" && "$(version "$target")/$(version "$previous")" == "$pair" ]]
+    [[ $(stat -f '%Lp' "$readonly_source") == 555 ]]
+fi
+chmod 755 "$readonly_source"
+mkdir -p "$stage"
+marker="$transaction/.publisher-v1-$(stat -f '%i' "$transaction")-$(stat -f '%i' "$stage")"
+(umask 077; touch "$marker")
+print 'interrupted' > "$stage/partial"
+chmod 555 "$stage"
+install_fixture "${target:h}" recover-read-only
+[[ ! -e "$transaction" && "$(version "$target")/$(version "$previous")" == "$pair" ]]
+print 'OK: a failed or interrupted read-only stage cannot block future installs'
 
 mkdir "$rollbackDir/transaction"
 mv "$previous" "$rollbackDir/transaction/BetterGestures.app"
@@ -262,8 +335,7 @@ export FIXTURE_PINNED_SHA256=$(shasum -a 256 "$real36/Contents/MacOS/BetterGestu
 pin_publish() { "$fixture/pinned-publisher" "$1" "$pinned"; }
 pin_verify() {
     [[ $(version "$pinSlot") == 36 && $(stat -f '%i' "$pinSlot") == "$pinInode" ]] &&
-        /usr/bin/diff -qr "$real36" "$pinSlot" >/dev/null &&
-        /usr/bin/codesign --verify --strict --deep "$pinSlot"
+        check_bundle_copy "$real36" "$pinSlot"
 }
 reject_reserved_output() {
     if FIXTURE_PUBLISHER="$fixture/pinned-publisher" "$@" >"$fixture/reserved-output.log" 2>&1; then
@@ -334,8 +406,9 @@ pin_verify
 print 'OK: install, rollback, build, verify and release reject reserved outputs before changing the stable copy or its directory'
 pin_publish "$fixture/build-1/BetterGestures.app"
 pin_verify
-pin_publish --rollback
+(umask 077; pin_publish --rollback)
 [[ $(version "$pinned") == 36 ]]
+check_bundle_copy "$real36" "$pinned"
 pin_verify
 pin_publish "$fixture/build-2/BetterGestures.app" & firstPinned=$!
 pin_publish "$fixture/build-3/BetterGestures.app" & secondPinned=$!
@@ -370,9 +443,10 @@ pin_verify
 # rerunning rollback while already on 36 keeps that original slot.
 mv "$pinned" "$fixture/before-bootstrap.app"
 mv "$pinHistory" "$fixture/before-bootstrap-history"
-pin_publish --rollback
+(umask 077; pin_publish --rollback)
 pinInode=$(stat -f '%i' "$pinSlot")
 [[ $(version "$pinned") == 36 ]]
+check_bundle_copy "$real36" "$pinned"
 pin_verify
 pin_publish --rollback
 pin_verify

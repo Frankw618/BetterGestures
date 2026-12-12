@@ -60,6 +60,14 @@ private func requireDirectory(_ directory: URL) throws {
     }
 }
 
+private func bundlePermissions(_ bundle: URL) throws -> mode_t {
+    var info = stat()
+    guard lstat(bundle.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+        throw PublishError("Expected an app directory at \(bundle.path)")
+    }
+    return info.st_mode & 0o777
+}
+
 // macOS can atomically exchange two nonempty directories. Both names always refer to whole bundles.
 private func moveOrExchange(_ candidate: URL, _ target: URL) throws {
     let exists = files.fileExists(atPath: target.path)
@@ -174,7 +182,7 @@ private struct Publisher {
 
     // The empty, private marker is bound to this transaction and the exact directory ditto fills.
     // A rename records the new directory's inode atomically, before any copy starts.
-    private func prepareStaging() throws {
+    private func prepareStaging() throws -> String {
         let prefix = try markerPrefix()
         let initial = transaction.appendingPathComponent(prefix + "0")
         let fd = open(initial.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -182,9 +190,28 @@ private struct Publisher {
         let permissions = fchmod(fd, 0o600)
         close(fd)
         guard permissions == 0 else { throw PublishError("Cannot secure the marker at \(initial.path)") }
-        try files.createDirectory(at: staged, withIntermediateDirectories: false)
-        let bound = transaction.appendingPathComponent(prefix + (try fileNumber(staged)))
+        // Keep an incomplete copy private, including when the source is owner-only.
+        guard mkdir(staged.path, 0o700) == 0 else {
+            throw PublishError("Cannot create the staging directory at \(staged.path)")
+        }
+        let id = try fileNumber(staged)
+        let bound = transaction.appendingPathComponent(prefix + id)
         try files.moveItem(at: initial, to: bound)
+        return id
+    }
+
+    // Change only the owned directory bound to the transaction marker. An
+    // unrelated replacement or the old installation after a swap is off limits.
+    private func setStagingPermissions(_ permissions: mode_t, inode: String) throws {
+        let fd = open(staged.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw PublishError("Cannot open the staging directory at \(staged.path)") }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), String(info.st_ino) == inode,
+              fchmod(fd, permissions) == 0, try bundlePermissions(staged) == permissions,
+              try fileNumber(staged) == inode else {
+            throw PublishError("Cannot set app directory permissions at \(staged.path)")
+        }
     }
 
     private func copyMarker(in names: Set<String>) throws -> (url: URL, inode: String)? {
@@ -282,7 +309,13 @@ private struct Publisher {
                     try requireAvailableRollbackSlot()
                     try moveOrExchange(staged, previous)
                 }
-            } else if marker?.inode != id {
+            } else if marker?.inode == id {
+                // A read-only source mode may prevent a cross-directory swap.
+                // Restore private access before removing this unpublished copy.
+                if try bundlePermissions(staged) & 0o200 == 0 {
+                    try setStagingPermissions(0o700, inode: id)
+                }
+            } else {
                 // An interruption between mkdir and binding the marker can only leave an empty stage.
                 if marker?.inode == "0" {
                     guard try files.contentsOfDirectory(atPath: staged.path).isEmpty else {
@@ -306,26 +339,35 @@ private struct Publisher {
         guard rmdir(transaction.path) == 0 else { throw PublishError("Cannot remove the transaction directory at \(transaction.path)") }
     }
 
+    // ditto preserves the permissions of a pre-existing destination directory.
+    // Correct only the directory we created, without changing the process umask.
+    private func stageCopy(from source: URL) throws -> mode_t {
+        let permissions = try bundlePermissions(source)
+        let id = try prepareStaging()
+        guard try run("/usr/bin/ditto", [source.path, staged.path]) == 0 else {
+            throw PublishError("Copy failed: \(source.path)")
+        }
+        try verify(staged)
+        try setStagingPermissions(permissions, inode: id)
+        return permissions
+    }
+
     func update(from source: URL, preserveRollback: Bool) throws {
         try files.createDirectory(at: transaction, withIntermediateDirectories: false)
         do {
-            try prepareStaging()
-            guard try run("/usr/bin/ditto", [source.path, staged.path]) == 0 else {
-                throw PublishError("Copy failed: \(source.path)")
-            }
-            try verify(staged)
+            let permissions = try stageCopy(from: source)
             if files.fileExists(atPath: target.path) {
                 try requireIdentity(target)
                 let healthy = (try? verify(target)) != nil
-                // A retry of an identical build must preserve the last distinct rollback copy.
-                if healthy, try run("/usr/bin/diff", ["-qr", staged.path, target.path], quiet: true) == 0 {
+                let sameContents = try healthy && run("/usr/bin/diff", ["-qr", staged.path, target.path], quiet: true) == 0
+                if sameContents, try bundlePermissions(target) == permissions {
                     try finishTransaction(preserveRollback: preserveRollback)
                     return
                 }
                 try requireStopped(target)
-                // A damaged installation can be repaired from a known-good archive. Keep
-                // its existing rollback instead of rotating the damaged bundle into that slot.
-                if healthy && !preserveRollback {
+                // Repairing a damaged bundle or just the directory mode must
+                // leave the last distinct rollback copy in place.
+                if healthy && !sameContents && !preserveRollback {
                     try requireAvailableRollbackSlot()
                     try fileNumber(target).write(to: journal, atomically: true, encoding: .utf8)
                 }

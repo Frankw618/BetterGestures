@@ -102,6 +102,8 @@ The personal branch descends from upstream v1.1 (`4889439`). Both editions use t
 3. Run `make verify APP_BUILD_DIR="$output"` with no listener running. To let the verifier temporarily quit and reopen the running daily app, use `make verify APP_BUILD_DIR="$output" VERIFY_RESTART_DAILY=1` instead. Review the [startup requirements](#signed-startup-check) and the matching acceptance results before installing.
 4. Quit the running app and wait for it to exit. Use `make install-built APP_BUILD_DIR="$output"` to install the verified bundle without rebuilding it. Open `~/Applications/BetterGestures.app`. Compare the entire installed bundle to the candidate, including permissions and symlink targets. Verify its signature and that the single running process maps the installed executable. Check configuration, device detection and event tap readiness.
 
+The publisher preserves the source app directory's access permissions even under a restrictive `umask`. If only the installed directory mode differs, quit the listener and repeat `make install-built` with the same verified source. This repair keeps the last distinct rollback copy. If macOS refuses to move a read-only app directory, the publisher cleans up its own unpublished copy and leaves the original permissions intact.
+
 ### Signed startup check
 
 Run `make verify` in a logged-in desktop session with a valid existing configuration, enabled gestures, a connected trackpad and Accessibility access. A foreground app on the exclusion list can prevent the listener from becoming ready. Choose a time when a short pause in gesture handling is acceptable.
