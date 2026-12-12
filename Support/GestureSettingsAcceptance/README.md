@@ -1,9 +1,42 @@
 # Gesture settings acceptance
 
-Build the helper from the project root with `zsh Support/GestureSettingsAcceptance/build.zsh /path/to/new-build-directory`. The build creates an exclusive directory, snapshots its source inputs, and records their SHA-256 digests. Compiling does not open a window.
+This helper opens an isolated AppKit window with the production shortcut recorder, row menus and [GestureConfigEditor](../../Sources/BetterGestures/GestureConfigEditor.swift). It uses [ConfigStore](../../Sources/BetterGestures/ConfigStore.swift) with a fresh temporary configuration for each invocation. It does not start the daily app, register global shortcuts, listen to the trackpad or send shortcuts to other applications.
 
-Run the printed executable during a desktop test session. It opens a temporary window with the production shortcut editor, records through its local event monitor, and inspects the actual tracking menus. Its accessibility actions and mouse events target its own window. It uses the production config store in a private directory created for this invocation. The directory is printed to stderr immediately and removed on success. If the trial fails or finds an unexpected file in the directory, it keeps the evidence. The build output and any caller-supplied directory remain untouched.
+## Build and check the fixture offline
 
-The trial checks recording and clearing assignments, saving bare Escape, canceling by button or clicking away, switching between rows, and preserving the focus option through recording and reload. It also exercises the single click preset, conflicts in both directions through recording and preset selection, imported inactive assignments, and coexistence of both three-anchor TipTaps. It reads the Hold row's accessibility text and checks the directions that need clearing for left-only, right-only and both-side assignments. A failed assertion or timeout exits with status 1.
+From the project root in zsh, choose a new output directory under an existing parent. The [builder](build.zsh) creates that directory with `mkdir`, copies source inputs to `inputs/` and compiles from that snapshot. These commands open no windows.
 
-Pass `--check-fixture` to the built executable for an offline lifecycle check. This creates no window, confirms that unexpected files are preserved, and checks that a successful run removes only its own temporary config directory.
+```zsh
+out="$PWD/build.noindex/gesture-settings-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$PWD/build.noindex" &&
+  zsh Support/GestureSettingsAcceptance/build.zsh "$out" &&
+  (cd "$out/inputs" && shasum -a 256 -c ../inputs.sha256) &&
+  "$out/GestureSettingsAcceptance" --check-fixture
+```
+
+`--check-fixture` loads the temporary configuration and checks cleanup. It adds a sentinel file, verifies that cleanup refuses to remove either file, removes the sentinel, then verifies that the helper removes its own configuration and directory. A passing run prints `PASS owned-directory cleanup and retention of unexpected files`. Run the window trial separately to exercise controls.
+
+## Run the window trial
+
+With desktop testing authorized, run the executable without arguments. It brings its own window to the foreground. Leave keyboard and pointer input idle while the menus open.
+
+```zsh
+"$out/GestureSettingsAcceptance"
+```
+
+[Window.swift](Window.swift) posts key and mouse events to its own AppKit event queue. The recorder uses a local event monitor. [Controls.m](Controls.m) walks the helper's in-process accessibility tree to press buttons and read row notices. These operations require no system-wide Accessibility grant.
+
+The trial checks the following behaviors.
+
+- Record and clear shortcuts, save bare Escape, cancel with the button or by clicking away, and switch recording between rows without changing unrelated assignments.
+- Toggle the per-row pointer-window option in both directions, preserve it through re-recording, and inspect the ⌘ + Click preset and the options available for each action.
+- Load a conflicting assignment as inactive. Reject conflicting three-finger Hold and three-anchor TipTap assignments in both directions through recording and preset selection. Allow both TipTap directions together once Hold is cleared.
+- Read the Hold row's accessibility text and verify the occupied directions and their order for left-only, right-only and both-side assignments.
+
+The editor loads once at initialization. After each attempted edit, the helper independently decodes the saved JSON, compares the resolved bindings and warnings with the editor, and checks specific stored shortcut strings at selected steps. The same editor stays alive throughout the trial. Delivery to an actual window is covered by the [binding trials](../RestoreCloseAcceptance/README.md#intervening-input-and-per-gesture-bindings).
+
+## Results and cleanup
+
+A successful window trial prints `PASS row menus, …` and exits with status 0. A failed assertion or the 30-second timeout exits with status 1. Each invocation prints its private directory to stderr as soon as it is created. On failure, inspect that directory and stderr. Cleanup verifies directory identity and expects only `config.json` before removing it. It leaves unexpected files and the compiled output directory in place.
+
+Local build 54 examples include the offline cleanup check and the window trial. They are separate runs with separate temporary configurations.

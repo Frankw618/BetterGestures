@@ -6,17 +6,267 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-Build 55 is the daily installation. The local build 55 source baseline is `434b300`. Build 56 is a separate verification candidate with keyboard event construction tests and a signed startup check. Links under `build.noindex/` refer to local validation archives kept outside Git.
 
-### Installed build 55 and stable rollback
+[Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
 
-Build 55 (1.1.16) was installed on December 11, 2026. It keeps the per-gesture routing options, timing thresholds and configuration format. The signed candidate and the installed app both started with all five bindings, the built-in trackpad and a ready event filter. The original build 36 remains pinned. Installation record · Startup checks · [Module guide](docs/architecture-backlog.md)
+### Build 56 verification and installation
+
+- Verification ran a real signed startup check, keyboard allocation failure tests, a separate queue stress test and five controlled per-gesture delivery cases. At the end of verification, the test runner restored the then-installed build 55.
+- Installation subsequently replaced build 55 with the verified build 56 candidate. This record identifies the running build. Older timing studies and physical gesture observations retain their original build numbers.
+
+Links under `build.noindex/` refer to local archives kept outside Git. The [module guide](docs/architecture-backlog.md) records current responsibilities, test requirements and follow-up work.
+
+> [!WARNING]
+> Raw touches come from Apple's private `MultitouchSupport.framework`. It is not public API and may break with a macOS update. The app is not sandboxed and is not meant for the App Store.
+
+## Local Multitouch mappings
+
+If the configuration file is missing, BetterGestures creates it with the **three gesture bindings** in the first three rows. The last two rows are independent application hotkeys. Updating an existing installation keeps its saved bindings.
+
+| Input | Action |
+|---|---|
+| Two fingers resting, third finger taps to their left | Focus the window under the pointer and send ⌘W |
+| Two fingers resting, third finger taps to their right | Focus the window under the pointer and send ⌘T |
+| Three fingers tap together | Command-click at the pointer |
+| ⌥⇧Space | Open or activate ChatGPT |
+| ⌃⇧Space | Open or activate Terminal |
+
+The saved configuration at the build 56 installation also mapped `tipTapLeft` to `focus+cmd+[` and `tipTapRight` to `focus+cmd+]`. These use one resting finger. The saved `tipTapAnchorMinHold` was 0.10 s and `tipTapMaxMovement` was 0.02. The [defaults](#config) are 0.15 s and 0.03.
+
+For TipTap, the resting fingers must settle before the tapping finger lands. After scrolling, you can pause with both fingers still down and resume left or right TipTaps. A tap between the resting fingers cancels that attempt and leaves you free to tap again. Lifting all fingers after that rejected attempt skips the three-finger Command-click.
+
+With two resting fingers, one can lift in the same frame as the tapping finger if the other stays steady. When both resting fingers stay down, one may momentarily shift a little farther on the tapper’s release frame. At a 2% resting-finger movement setting, that single-frame limit is 2.75%. Earlier movement and tapping-finger movement use their configured limits.
+
+### Window routing and focus
+
+An ordinary shortcut uses the foreground app. A keyboard shortcut with the per-gesture focus option enabled uses the window under the pointer. A Command-click uses the captured pointer location directly.
+
+For each window-focused shortcut, BetterGestures records the pointer position and the windows covering it when the gesture is recognized. AppKit identifies the window that would receive a click at that point. The result is checked against the original window order during capture. A detached toolbar can route to its document when its control, owning process, parent chain and document identity agree. The relationship is checked again before delivery. Each queued action keeps the captured window number and owner. A later action can target a newly exposed window when its own gesture occurs.
+
+If that window already has keyboard focus, BetterGestures sends the shortcut directly to its process. This also works with sheets and nonactivating panels. When the target is in the background, BetterGestures finds its Accessibility window, requests focus once and waits for the keyboard focus to reach it. If window numbers are unavailable, position and size can identify a unique window among the owner's windows, including offscreen siblings. The 500 ms delivery budget starts at recognition and includes queue time. If the target disappears or the focus change fails, the sender cancels delivery.
+
+For `focus+cmd+w`, BetterGestures can return the keyboard to the exact original window after it confirms that the target window closed. Once the shortcut is posted, a separate 500 ms deadline limits when an automatic return may begin. Closing only a tab or ignoring ⌘W does not trigger an automatic return. While that window or its verified native tab group stays selected, a later close gesture can still return to the original window. Typing or clicking inside the target stops the current automatic return. Choosing another window ends the association, including a switch away and back. Each close gesture sends at most one ⌘W. If the target asks whether to save or confirm closing, BetterGestures leaves the dialog focused for you to answer and ends that gesture's automatic return. Manually closing the remaining window never triggers a prior gesture's return.
+
+If the system explicitly reports that its focus API is unsupported, BetterGestures uses its application-level window check. When both the system and the application explicitly return `AXError.noValue` for the focused element, BetterGestures reads the application's `AXFocusedWindow` and `AXFrontmost`. A numbered window or sheet must match the captured PID and window number. A sheet must match its own number. An explicitly minimized target cancels the action. A missing or unsupported minimized attribute can be covered by the WindowServer visibility check. BetterGestures confirms the target is on screen, rereads the focused window and active state, and confirms the target is still on screen before sending.
+
+When the focused window has no readable window number, the double-`noValue` path still requires a unique geometry match, a standard nonmodal window and a valid nonminimized state. Invalid attribute values, conflicting focused elements and expired queries cannot authorize the shortcut. The receiving application decides how to handle each key combination.
+
+Window routing finishes before BetterGestures presses Command or another shortcut modifier. The main key gets a paired press and release, and BetterGestures releases only the modifiers it owns. Ordinary foreground shortcuts retain their own recipient checks.
+
+Command-click sends one left mouse-down and mouse-up with the Command flag at the original pointer position. The last hit test uses the remaining delivery budget. The sender then rechecks the window stack, foreground app and action policy before posting the pair. A background window can receive a Command-click. This action leaves keyboard modifiers under the user's control.
+
+For Bilibili in Safari, copy [Bilibili Recommendation Command Click.user.js](Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) into your Userscripts save directory, open the extension popup once, and reload the video page. The script lets Safari open Command-clicked recommendation covers and titles using its tab preference. A plain click still switches the video in the current player. The script works with the same gesture mapping and with a physical Command-click. [Userscripts installation and save directory](https://github.com/quoid/userscripts#scripts-directory)
+
+A mapped TipTap with two or three resting fingers gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. The action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
+
+The default `excludedBundleIDs` list contains the Chrome web app shown in the [configuration example](#config). Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
+
+## Install the personal build
+
+Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+, Icon Composer asset compilation, and the string catalog compiler. The userscript tests use Node.js with the built-in test runner. The acceptance tools also use Ruby. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
+
+1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
+2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to install that signed bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
+3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The menu bar icon is visible by default.
+
+The personal branch descends from upstream v1.1 (`4889439`). Both editions use the same configuration path. Keep a copy of your personal config before switching editions. [Upstream releases](https://github.com/ozberkdicle/BetterGestures/releases)
+
+## Update the personal build
+
+1. From the personal branch, check for upstream changes as described in [AGENTS.md](AGENTS.md). Compare relevant changes with the local implementation and select the commits or parts needed for the task.
+2. For an executable or bundled resource change, increment the build number in `Support/Info.plist`. Use a fresh output directory separate from `~/Applications`. For example, from the repository root, set `output="$PWD/build.noindex/candidates/build-$(plutil -extract CFBundleVersion raw Support/Info.plist)"`. If this directory already holds a verified bundle, choose a fresh path so that the old record remains reproducible.
+3. Run `make verify APP_BUILD_DIR="$output"` with no listener running. To let the verifier temporarily quit and reopen the running daily app, use `make verify APP_BUILD_DIR="$output" VERIFY_RESTART_DAILY=1` instead. Review the [startup requirements](#signed-startup-check) and the matching acceptance results before installing.
+4. Quit the running app and wait for it to exit. Use `make install-built APP_BUILD_DIR="$output"` to install the verified bundle without rebuilding it. Open `~/Applications/BetterGestures.app`. Compare the entire installed bundle to the candidate, including permissions and symlink targets. Verify its signature and that the single running process maps the installed executable. Check configuration, device detection and event tap readiness.
+
+### Signed startup check
+
+Run `make verify` in a logged-in desktop session with a valid existing configuration, enabled gestures, a connected trackpad and Accessibility access. A foreground app on the exclusion list can prevent the listener from becoming ready. Choose a time when a short pause in gesture handling is acceptable.
+
+The [startup verifier](Support/StartupAcceptance.swift) opens the signed candidate through LaunchServices. It checks the process and executable paths, the reported binding count, a detected device and the enabled session event tap. All readiness conditions must persist for three seconds. It then requests a normal quit and checks that the configuration bytes are unchanged. It generates no test gestures.
+
+A running listener blocks the launch unless `VERIFY_RESTART_DAILY=1` is set and the listener belongs to `~/Applications/BetterGestures.app`. With that option, the verifier attempts to restore the daily app even after a failed candidate check. Restoration failure prevents a full pass.
+
+Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` directory. A full pass includes `startup.json`, `startup.log`, matching input manifests, `executable.sha256` and `PASS`. For an offline run or a first build without permissions, `make verify-build` runs build and test checks without opening the candidate. Its marker is `BUILD-PASS`. Use separate tests for real shortcut recipients and physical gestures.
+
+## Roll back
+
+
+Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks. The normal `make rollback` command reads the stable copy from that directory and restores it to `~/Applications`.
+
+The publisher recognizes the stable bundle by its build, executable digest and signature. It records the pin in the daily rollback directory. The verified copy in `build.noindex/candidates/build-36/BetterGestures.app` can seed a missing slot. An established pin prevents further rotation if the stable bundle is unavailable. A clean machine with no pin and no copy of that personal baseline uses the ordinary installation flow. To install an archived test build, run `make install-built` from this checkout with `APP_BUILD_DIR` pointing to the archived bundle's parent. Historical publisher scripts rotate the slot.
+
+```sh
+plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
+```
+
+Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. For the pinned daily installation the publisher restores a copy of build 36 and keeps the stable bundle in its slot. Ordinary build directories and unpinned installations use the previous signed version as a rotating rollback. Gesture bindings live separately in `~/.config/better-gestures/config.json`.
+
+<details>
+<summary>Restore an older signed archive</summary>
+
+Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/`, each with an adjacent SHA-256 file. Build 27 was additionally archived before preparing the build 29 update, so rotating the regular rollback slot will not discard it. These backups survive `make clean`. Build 3, tagged `personal/v1.1.1-build.3`, is the last personally tested version before the icon update. To restore it, quit BetterGestures and run these commands from the repository.
+
+```sh
+(cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1.1-build-3-b6ddd77.zip.sha256) && (
+  restore_dir=$(mktemp -d) || exit 1
+  trap 'rm -rf "$restore_dir"' EXIT
+  ditto -x -k rollbacks.noindex/bettergestures-personal-1.1.1-build-3-b6ddd77.zip "$restore_dir" &&
+    codesign --verify --strict --deep "$restore_dir/BetterGestures.app" &&
+    make install-built APP_BUILD_DIR="$restore_dir"
+)
+```
+
+</details>
+
+## Development commands
+
+| Command | Effect |
+|---|---|
+| `make test` | Run the regression tests |
+| `make test-tools` | Exercise startup readiness and cleanup offline, plus the Focus, Quick Look and close/return tools using isolated fixtures |
+| `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
+| `make verify` | Verify the signed candidate including [a desktop startup check](#signed-startup-check) |
+| `make verify-build` | Test the inputs and signed bundle without launching the candidate |
+| `make app` | Build and sign the local app bundle |
+| `make install` | Build, sign and install a fresh bundle. To keep the exact tested artifact use `make install-built` |
+| `make install-built` | Install the signed bundle already in `APP_BUILD_DIR` to `INSTALL_DIR` (default `~/Applications`) |
+| `make rollback` | Restore the signed copy in the rollback slot; the pinned daily slot keeps build 36 |
+| `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
+| `make run` / `make settings` | Install and launch the app, optionally opening Settings |
+| `make debug` / `make logs` | Build, install and launch with raw touch logging, or follow the running app's unified logs |
+| `make strings` | Collect UI string keys and update the translation catalog |
+| `make clean` | Clear SwiftPM build products from its recognized `.build/` cache. Preserve staged apps, releases, ZIP links, validation records, rollbacks and other files under `build/` and `build.noindex/`. |
+| `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
+
+A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. An identical retry verifies the saved app, archive, source digest and executable before restoring the link. It skips a second notarization. Concurrent attempts to publish the same build share that result. A later build is verified before an older one can be added to the release directory. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
+
+### Acceptance runs
+
+| Check | What it establishes |
+|---|---|
+| [Settings editor](Support/GestureSettingsAcceptance/README.md) | Real row interactions and independent readback of a temporary configuration |
+| [Window focus](Support/FocusAcceptance/README.md) | Exact keyboard recipients and dispatch versus receipt latency. Build 31 is the default baseline. Build 53 requires its pinned local archive |
+| [Close and return](Support/RestoreCloseAcceptance/README.md) | Selected windows, tabs, dialogs, user takeover and return to the original window. Check the actual case list in `PASS` |
+| [Finder Quick Look](Support/QuickLookAcceptance/README.md) | Closure of sample previews and preservation of Finder windows. Uses build 31 and a matching full verification of the candidate |
+
+The build 31 fixtures require the pinned Git revision `81af6f9`. Local frozen sources and evidence under `build.noindex/` do not travel with a Git clone. The verification manifest includes files under `Support/`, including these guides. Use the saved fixtures and the matching verified app for historical runs. A new Quick Look package needs a matching full verification at the recorded path. After moving the project, create a fresh package and verification there.
+
+The build 56 delivery record covers the five per-gesture keyboard routing cases. The build 54 window study and the earlier physical trackpad session describe their respective historical builds.
+
+The optional queue stress test simulates stalled capture and UI delivery in memory. Run it separately to keep its results.
+
+```sh
+stress_dir=$(mktemp -d)
+BG_ROUTING_STRESS_OUTPUT="$stress_dir/queue.json" swift test --filter measureBlockedActionBursts
+```
+
+Completed controlled runs keep their original receipts and source snapshots. The build 54 helper index identifies its archive at the root of the validation directory. Earlier helper archives use the corresponding build’s `closeout/` directory. The build 50 closeout index includes the archive and original-path restore command for that build. The build 49 index records the paths and ZIP checksums for four focus-race helpers and five helpers in each of two A/B runs.
+
+## Gestures
+
+| Config key | Gesture |
+|---|---|
+| `threeFingerTap` / `fourFingerTap` / `fiveFingerTap` | Short, still tap with 3 / 4 / 5 fingers |
+| `threeFingerHold` / `fourFingerHold` / `fiveFingerHold` | Rest 3 / 4 / 5 fingers within the movement tolerance. Fires while they are still down |
+| `tipTapRight` / `tipTapLeft` | One finger rests, another taps to its right / left (repeatable) |
+| `twoAnchorTipTapRight` / `twoAnchorTipTapLeft` | Two fingers rest, a third taps to the right / left |
+| `threeAnchorTipTapRight` / `threeAnchorTipTapLeft` | Three fingers rest, a fourth finger taps outside them on the right / left |
+| `threeFingerClick` / `fourFingerClick` / `fiveFingerClick` | Physically press with 3 / 4 / 5 fingers. The input filter consumes a recognized mapped click from an identified trackpad |
+
+Only active bindings participate in recognition, including in Settings preview. Each completed single tap fires on lift. Two quick three-finger taps produce two separate Command-clicks on the default mapping. macOS handles trackpad swipes.
+
+Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate. On the built-in trackpad the palm filter examines the bottom 6%, the outer 6% on either side and the lower corners (outer 8% and bottom 12%). It considers how far apart the contacts are and when they landed. A hand resting at the edge can be confirmed after 100 ms when a small group of fingertips lands well inside the pad. A palm arriving during a gesture needs corroborating finger movement or landing order. Four contacts landing together and remaining still keep their four-finger count.
+
+A two-resting-finger TipTap can temporarily exclude a distant edge contact before it qualifies for all gestures. Live outlines that contact and shows separate TipTap and physical-click counts while they differ. A late correction cannot issue a shortcut by itself. A palm confirmed across gestures stays excluded until lift. External trackpads keep their ordinary finger counting. Magic Mouse is ignored.
+
+A hold requires the fingers to remain inside the movement tolerance throughout the hold. For a TipTap, every resting finger must settle before the tapping finger lands. Tap outside the resting fingers on either side and lift. You can repeat or alternate sides while the resting fingers stay down. An ambiguous four-contact attempt is skipped.
+
+A three-resting-finger TipTap during a stationary left press requires the built-in trackpad, macOS three-finger dragging and a binding for that direction. It works independently of the app’s **Optimize three-finger dragging** switch. The three original fingers must already have settled when the press starts. They must stay within 1.5 mm individually and within 1 mm of average translation. After movement exceeds these bounds, that press cannot qualify again after the movement stops. Other buttons, a mapped physical click, an uncertain palm or a break in the input sequence also block it. The fourth finger still has to make contact and lift inside the configured TipTap duration. Three-finger Hold and the three-resting-finger TipTaps cannot be assigned together. Both TipTap directions can be assigned independently. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
+
+## Settings window
+
+Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
+
+- **Gestures** groups the actions by gesture type and highlights recognized gestures. Click the field to record a physical key combination or use the adjacent menu to choose **⌘ + Click**. Escape can be recorded. Use **Cancel** or leave the field to abandon a recording. The × button clears the binding. When a keyboard shortcut is assigned, its menu also offers **Focus window under pointer first**. Re-recording preserves that setting. Only an enabled window option with exactly ⌘W can return focus after an entire target window closes. macOS can intercept a shortcut already assigned to a system action. On this Mac, F18 switched input sources and the test window received no F18 events. Changing only the temporary gesture binding to J delivered the key to the window. Physical shortcut test
+- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. A label shows which trackpad button is held. A queued action updates its original row when it finishes. Each row shows the outcome and any recorded recognition, capture, queue and dispatch durations. An arrow indicates the `sent` outcome. Close gestures show a separate outcome label alongside the keys.
+- **Tuning** applies slider changes immediately and saves them when you release the slider.
+- **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
+
+Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
+
+**Settings → General → Optimize three-finger dragging** is off by default. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation.
+
+While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. Preview consumes a physical click only when capture is active and an identified trackpad produces a recognized mapped click. Unassigned clicks and clicks from unidentified devices pass through. Capture requires Accessibility access. Ordinary contacts already on the trackpad must lift before starting another gesture. An active optimized drag can continue across the change of foreground, end on the first lift, and leave the other two fingers available for a fresh TipTap. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels queued ordinary shortcuts and Command-clicks. The two global application hotkeys remain active.
+
+## Config
+
+Use `cmd+w` for the foreground application or `focus+cmd+w` for the window under the pointer. The `focus+` prefix is the per-row keyboard option. Only a focused shortcut with exactly ⌘W can start a return. The pointer preset is written as `cmd+click`.
+
+Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement, debug logging and the app’s **Optimize three-finger dragging** switch. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
+
+A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
+
+This abbreviated example uses the three default gesture bindings. The generated file also writes the default `tuning` values.
+
+```json
+{
+  "gestures": {
+    "threeFingerTap": "cmd+click",
+    "twoAnchorTipTapLeft": "focus+cmd+w",
+    "twoAnchorTipTapRight": "focus+cmd+t"
+  },
+  "excludedBundleIDs": ["com.example.ExcludedApp"]
+}
+```
+
+Supported modifiers include `cmd` / `command` / ⌘, `shift` / ⇧, `alt` / `opt` / `option` / ⌥, `ctrl` / `control` / ⌃ and `fn`. Key names refer to physical US ANSI positions. For example, `]` and `keycode:30` identify the same key. On a different layout, record the physical key in Settings or use its raw key code. Arrow, function and numeric keypad keys carry their corresponding hardware flags when sent.
+
+Opening an existing configuration preserves its bytes, active shortcuts, per-row window options and tuning. A subsequent settings edit removes retired swipe, double-tap and two-tapper bindings and their obsolete thresholds. Their actions are never reassigned to a different gesture. If a hand-edited file assigns three-finger Hold and a three-resting-finger TipTap together, Hold remains active. Settings shows the conflicting assignments so you can clear either side.
+
+When saving from Settings, BetterGestures reads the current file and merges edits to different fields. If an external editor changed the same field, Settings keeps the value on disk and identifies the conflict. You can then reapply the change. Recording a shortcut transfers keyboard capture to that field; leaving the window ends recording.
+
+The optional `tuning` section overrides thresholds; missing fields keep their defaults. Times are in seconds. Horizontal distances are fractions of the trackpad width, and vertical distances are fractions of its height. Tuning automatically uses the first external trackpad with known dimensions, falling back to the first measured device. Without dimensions it displays percentages only. Out-of-range numeric thresholds produce a configuration error identifying the field.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `tapMaxDuration` | 0.35 | Tap: first finger down → last finger up |
+| `tapMaxMovement` | 0.03 | Tap: maximum movement of any finger |
+| `holdDuration` | 0.5 | Hold: time to stay still |
+| `holdMaxMovement` | 0.03 | Hold: maximum movement of any finger |
+| `tipTapAnchorMinHold` | 0.15 | Time the resting fingers must stay within the movement tolerance before a TipTap |
+| `tipTapAnchorMaxMovement` | 0.02 | Movement tolerance for each resting finger before and during a TipTap |
+| `tipTapMaxDuration` | 0.30 | TipTap: maximum time the tapping finger stays down |
+| `tipTapMaxMovement` | 0.03 | TipTap: maximum movement of the tapping finger |
+
+## Signing and Accessibility permission
+
+The local build script selects an Apple Development signing identity by default. Use `SIGN_IDENTITY="<name or SHA-1>" make app` to select another identity or `SIGN_IDENTITY=- make app` for ad-hoc signing. A change in the designated requirement can require a new Accessibility grant. Verify access on the copy you actually launch.
+
+`make debug` builds and installs the current checkout, then launches it with raw touch logging enabled and streams its output to Terminal. For the already installed app, enable logging in General and use `make logs`. Disable raw logging after diagnosis.
+
+The normal gesture log reports capture, queue and dispatch times. A dash indicates an unreached stage. Asynchronous close completion can add `return=`. Debug output includes touch data and a bounded timeline of routing stages, measured from recognition. Work on different queues can overlap. Use the controlled Receiver to measure key arrival independently.
+
+## Project layout
+
+- `Sources/GestureCore/` holds the touch-frame model, palm filtering, gesture recognition, configuration and shortcut parsing. It has no AppKit dependency.
+- `Sources/MultitouchBridge/` loads the private framework and delivers contact frames to Swift. While listening, the app schedules a rescan on connection changes or wake. Stopping or restarting invalidates old scan requests. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
+- `AppState` decides when to listen. `TrackpadMonitoring` owns device scans, retries and click maps. `GestureConfigEditor` applies edits through `ConfigStore` for Settings and its isolated test window. The settings list displays configured bindings, including conflicts, but the recognizer receives only active bindings. `ApplicationHotKeys` manages the two independent app-launch shortcuts.
+- `TouchPipeline` orders input and mode changes under a lock. Window capture and shortcut delivery occur outside that lock. The initial early release of a native drag pairs the final checks with posting the tagged mouse-up under the lock. `TouchPipeline+Live` coalesces updates for a visible Live pane. The UI does not issue the gesture’s keyboard or mouse events.
+- `InputFilter` and `DragOwnership` match native presses and releases. `TrackpadFrameSample` shares continuity checks between native dragging and stationary three-finger presses. The stationary exception requires numbered frames and retains the original finger identities in `StationaryThreeAnchorPress`. A gap in button observation revokes an old press’s eligibility.
+- `GestureActionDispatcher` reserves actions in recognition order. `ShortcutSender` pairs capture with cancellation. `ShortcutRouter` selects the route and shares its window coordinator with both input paths. `KeyboardEventSender` balances key chords and `CommandClickSender` posts tagged mouse pairs. Only exact pointer-targeted ⌘W enters the close-and-return path. `WindowLookup` reads Accessibility attributes. `PointerWindow` and `WindowFocus` verify the target. `CloseWindowCoordinator` owns the return decision and `CloseWindowEnvironment` reads live window and dialog state. Keep fresh checks across asynchronous work and focus changes.
+- `Support/` contains the bundle metadata, string catalog and editable Icon Composer document. `build-app.sh` assembles and signs the app, `verify-build.zsh` records the verification run, `publish-app.swift` handles local installation and rollback, and `release.sh` prepares the notarized distribution archive. The menu bar icon is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
 
 ## Previous builds
 
+These are historical observations. Use [current routing behavior](#window-routing-and-focus) for the installed version.
+
+### Build 55 installation record
+
+Build 55 (source baseline `434b300`) fixed an input-thread startup crash by passing explicitly sendable work to the event thread. It added a regression test for the handoff from the main actor to the event run loop and back. The signed candidate and the installed app started successfully on December 11, 2026. Installation · Startup checks
+
 ### Build 54 startup failure
 
-Build 54 crashed during input-filter installation because its event-thread callback inherited main-actor isolation. Build 53 was temporarily restored. Build 55 passes explicitly sendable work to the event thread and adds a run-loop regression test. Use build 55 for the refactor. Startup failure · Build 54 controlled routing measurements
+Build 54 passed controlled routing tests but crashed during the first installed launch. Its event-thread callback inherited main-actor isolation. Build 53 was temporarily restored. Startup failure
 
 ### Build 53 installation record
 
@@ -49,7 +299,7 @@ Build 48 revokes uncertain button ownership when the macOS input event tap is in
 
 ### Previous daily build 47
 
-BetterGestures 1.1.16 build 47 replaced build 45 in `~/Applications` on December 4, 2026. At that installation, the running process matched the verified candidate and loaded the four bindings then configured. The formal rollback slot retains the original build 36 app. Installation record · [Rollback instructions](#roll-back)
+BetterGestures 1.1.16 build 47 replaced build 45 in `~/Applications` on December 4, 2026. At that installation, the running process matched the verified candidate and loaded the four bindings then configured. The formal rollback slot retained the original build 36 app. Installation record · [Rollback instructions](#roll-back)
 
 Build 47 added recognition feedback for a mapped three-resting-finger TipTap, matching the two-resting-finger behavior. When macOS three-finger dragging is enabled on the built-in trackpad, a stationary trio can receive an outside tap even after the trackpad starts reporting the left button down. This path never posts a mouse event. A moving drag keeps its existing behavior. See the build 47 acceptance record.
 
@@ -85,17 +335,13 @@ BetterGestures 1.1.16 build 41 recorded the gesture recognition time before look
 
 During build 40 acceptance a single signed listener handled three physical left TipTaps from Messages, including a new close while the previous ChatGPT window was still listed offscreen. Each target closed, its sibling stayed open, and focus returned to the same Messages window. The build 40 installation record is `build.noindex/validation/build-40/installation.json`.
 
-Each pointer-targeted ⌘W captures the window under the pointer, verifies that exact window has keyboard focus and posts one native shortcut to its process. The next gesture starts independently, including after an ignored command, an offscreen window, or normal editing in another app. The sender never queues a skipped gesture to close a window later.
-
-If this gesture temporarily moved focus, a short return task can bring back the original window. Across apps it checks the foreground, keyboard window and dialogs. Within one app it also checks whether returning would prematurely change the key window. A new gesture can take over this temporary focus and inherit the original return window. History reports whether the key was posted and where focus ended. The receiving app decides what to close and when.
+Build 40 verified the captured window and posted one native shortcut per gesture. A later gesture could proceed independently after an ignored command, an offscreen window or editing in another app. The sender did not queue skipped gestures for later delivery. A new gesture could inherit the original return window if the association was still valid. The receiving app decided what to close and when.
 
 ### Previous test build 39
 
-`codex/restore-focus-after-close` starts at `37c8806`, the last commit before build 37. It uses build 36's window targeting. For `focus+cmd+w`, BetterGestures records the focused window, focuses the window under the pointer when needed, and sends one ⌘W. The receiving app decides whether to close its active tab or window, present a dialog, or ignore the shortcut.
+The `codex/restore-focus-after-close` branch began at `37c8806` using build 36's window targeting. In build 39, a verified tab close could trigger a return to the original window. Cross-app restoration could also follow an observation period. A pending same-app close could block gestures that would select a sibling window.
 
-When the target window closes, or its selected tab disappears and the remaining tabs can be verified, BetterGestures can return to the original window. Safari toolbar tabs are matched by their accessibility objects and owning window. Across apps, BetterGestures can also return after a short observation period while the temporary focus still belongs to this gesture. This includes apps that retain a closed window offscreen and select another window or have no key window. A save dialog keeps focus, and selecting another window takes precedence over automatic restoration.
-
-A same-app close with no observable completion leaves the current window selected. BetterGestures skips gestures that would automatically select a sibling in that process until it observes completion or the process exits. A shortcut can still go directly to a window you have already selected. Gesture history records delivery and the result of restoration. The earlier background-delivery candidates are preserved on `personal/multitouch-mappings`.
+Build 40 removed the pending-close block. Starting with build 44, the automatic return required evidence that the entire target window had closed. The earlier background-delivery candidates are preserved on `personal/multitouch-mappings`.
 
 ### Stable rollback build 36
 
@@ -188,221 +434,6 @@ On November 20, 2026, the installed **1.1.15 (build 27)** bundle matched the ver
 - The verification and hardware records are local to this checkout, under `build.noindex/validation/build-27/`. Start with `implementation.md` for the test scope, the isolated action-receiver results and the signed installation comparison. Finder file drops, text selection and Magic Trackpad were outside this build's hands-on acceptance run.
 
 </details>
-
-> [!WARNING]
-> Raw touches come from Apple's private `MultitouchSupport.framework`. It is not public API and may break with a macOS update. The app is not sandboxed and is not meant for the App Store.
-
-## Local Multitouch mappings
-
-The first launch creates these gesture bindings if the configuration file is missing. Existing configurations keep their saved bindings. The two application hotkeys register independently.
-
-| Input | Action |
-|---|---|
-| Two fingers resting, third finger taps to their left | Focus the window under the pointer and send ⌘W |
-| Two fingers resting, third finger taps to their right | Focus the window under the pointer and send ⌘T |
-| Three fingers tap together | Command-click at the pointer |
-| ⌥⇧Space | Open or activate ChatGPT |
-| ⌃⇧Space | Open or activate Terminal |
-
-For TipTap, the resting fingers must settle before the tapping finger lands. After scrolling, you can pause with both fingers still down and resume left or right TipTaps. A tap between the resting fingers cancels that attempt and leaves you free to tap again. Lifting all fingers after that rejected attempt skips the three-finger Command-click.
-
-With two resting fingers, one can lift in the same frame as the tapping finger if the other stays steady. When both resting fingers stay down, one may momentarily shift a little farther on the tapper’s release frame. At a 2% resting-finger movement setting, that single-frame limit is 2.75%. Earlier movement and tapping-finger movement use their configured limits.
-
-For each window-focused shortcut, BetterGestures records the pointer position and the windows covering it when the gesture is recognized. AppKit identifies the window that would receive a click at that point. The result is checked against the original window order during capture. Each queued action keeps the captured window number and owner. A later action can target a newly exposed window when its own gesture occurs.
-
-If that window already has keyboard focus, BetterGestures sends the shortcut directly to its process. This also works with sheets and nonactivating panels. When the target is in the background, BetterGestures finds its Accessibility window, requests focus once and waits for the keyboard focus to reach it. If window numbers are unavailable, position and size can identify a unique window among the owner's windows, including offscreen siblings. The 500 ms deadline starts at recognition and includes queue time. A disappeared target or an unsuccessful focus change cancels delivery.
-
-For `focus+cmd+w`, BetterGestures can return the keyboard to the exact original window after it confirms that the target window closed. Closing one tab or ignoring ⌘W leaves focus on the target. While that window or its verified native tab group stays selected, a later close gesture can still return to the original window. Typing or clicking inside the target stops the current automatic return. Choosing another window ends the association, including a switch away and back. Each close gesture sends at most one ⌘W. If the target asks whether to save or confirm closing, BetterGestures leaves the dialog focused for you to answer and ends that gesture's automatic return. Manually closing the remaining window never triggers a prior gesture's return.
-
-If the system explicitly reports that its focus API is unsupported, BetterGestures uses its application-level window check. When both the system and the application explicitly return `AXError.noValue` for the focused element, BetterGestures reads the application's `AXFocusedWindow` and `AXFrontmost`. A numbered window or sheet must match the captured PID and window number. A sheet must match its own number. An explicitly minimized target cancels the action. A missing or unsupported minimized attribute can be covered by the WindowServer visibility check. BetterGestures confirms the target is on screen, rereads the focused window and active state, and confirms the target is still on screen before sending.
-
-When the focused window has no readable window number, the double-`noValue` path still requires a unique geometry match, a standard nonmodal window and a valid nonminimized state. Invalid attribute values, conflicting focused elements and expired queries cannot authorize the shortcut. The receiving application decides how to handle each key combination.
-
-Window routing finishes before BetterGestures presses Command or another shortcut modifier. The main key gets a paired press and release, and BetterGestures releases only the modifiers it owns. Ordinary foreground shortcuts retain their own recipient checks.
-
-Starting with build 52, Command-click sends one left mouse-down and mouse-up with the Command flag at the original pointer position. It checks the receiving window, foreground app and action policy before posting the pair. A background window can receive a Command-click. This action leaves keyboard modifiers under the user's control.
-
-For Bilibili in Safari, copy [Bilibili Recommendation Command Click.user.js](Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) into your Userscripts save directory, open the extension popup once, and reload the video page. The script lets Safari open Command-clicked recommendation covers and titles using its tab preference. A plain click still switches the video in the current player. The script works with the same gesture mapping and with a physical Command-click. [Userscripts installation and save directory](https://github.com/quoid/userscripts#scripts-directory)
-
-A mapped TipTap with two or three resting fingers gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. The action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
-
-The config's `excludedBundleIDs` list contains the individual Chrome web app excluded in the original settings. Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
-
-## Install the personal build
-
-Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+, Icon Composer asset compilation, and the string catalog compiler. The userscript tests use Node.js with the built-in test runner. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
-
-1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
-2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to install that signed bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
-3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The menu bar icon is visible by default.
-
-The personal branch descends from upstream v1.1 (`4889439`). Both editions use the same configuration path. Keep a copy of your personal config before switching editions. [Upstream releases](https://github.com/ozberkdicle/BetterGestures/releases)
-
-## Update the personal build
-
-1. From the personal branch, check for upstream changes as described in [AGENTS.md](AGENTS.md). Compare relevant changes with the local implementation and select the commits or parts needed for the task.
-2. For a change to the executable or bundled resources, increment the build number in `Support/Info.plist`. Run `make verify` in a logged-in desktop session with an existing valid configuration, enabled gestures, a connected trackpad and Accessibility access. Use a separate candidate directory. The default is `build.noindex`. If the daily listener is running and you want verification to quit and reopen it, use `make verify VERIFY_RESTART_DAILY=1`. Otherwise the startup check leaves a running copy alone and reports the conflict.
-
-### Signed startup check
-
-`make verify` runs the tests, builds the signed app and uses LaunchServices to start the candidate on its own. It sends no test gestures. The check consumes only the startup configuration count and device report. It checks the actual session event tap and process for three seconds after readiness, asks that app to quit, and checks that the personal configuration bytes are unchanged. The optional restart applies only to the running app at `~/Applications/BetterGestures.app`. It restores that app on failure as well as success. Run this check when a short pause in gesture handling is acceptable.
-
-Each attempt has a fresh `<APP_BUILD_DIR>/validation/build-<number>/verify.*` directory. A full pass includes `startup.json`, `startup.log`, matching input manifests, `executable.sha256` and `PASS`. For a headless session, a first build without permissions or uninterrupted use of the installed listener, `make verify-build` runs the offline checks and creates only the `BUILD-PASS` marker. The desktop check covers launch and listener readiness. Physical touch recognition and actual shortcut recipients have their own tests.
-
-## Roll back
-
-
-Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks. The normal `make rollback` command reads the stable copy from that directory and restores it to `~/Applications`.
-
-The publisher recognizes the stable bundle by its build, executable digest and signature and pins it under the daily installation's rollback directory. The verified copy in `build.noindex/candidates/build-36/BetterGestures.app` can seed a missing slot. An established pin prevents further rotation if the stable bundle is unavailable. A clean machine with no pin and no copy of that personal baseline uses the ordinary installation flow. To install an archived test build, run `make install-built` from this checkout with `APP_BUILD_DIR` pointing to the archived bundle's parent. Historical publisher scripts rotate the slot.
-
-```sh
-plutil -extract CFBundleVersion raw "$HOME/Applications/.bettergestures-rollback.noindex/BetterGestures.app/Contents/Info.plist"
-```
-
-Quit BetterGestures, run `make rollback`, and open `~/Applications/BetterGestures.app`. For the pinned daily installation the publisher restores a copy of build 36 and keeps the stable bundle in its slot. Ordinary build directories and unpinned installations use the previous signed version as a rotating rollback. Gesture bindings live separately in `~/.config/better-gestures/config.json`.
-
-<details>
-<summary>Restore an older signed archive</summary>
-
-Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/`, each with an adjacent SHA-256 file. Build 27 was additionally archived before preparing the build 29 update, so rotating the regular rollback slot will not discard it. These backups survive `make clean`. Build 3, tagged `personal/v1.1.1-build.3`, is the last personally tested version before the icon update. To restore it, quit BetterGestures and run these commands from the repository.
-
-```sh
-(cd rollbacks.noindex && shasum -a 256 -c bettergestures-personal-1.1.1-build-3-b6ddd77.zip.sha256) && (
-  restore_dir=$(mktemp -d) || exit 1
-  trap 'rm -rf "$restore_dir"' EXIT
-  ditto -x -k rollbacks.noindex/bettergestures-personal-1.1.1-build-3-b6ddd77.zip "$restore_dir" &&
-    codesign --verify --strict --deep "$restore_dir/BetterGestures.app" &&
-    make install-built APP_BUILD_DIR="$restore_dir"
-)
-```
-
-</details>
-
-## Development commands
-
-| Command | Effect |
-|---|---|
-| `make test` | Run the regression tests |
-| `make test-tools` | Check the Focus and Quick Look builders, the controlled runner, and the close/return runner’s preflight recovery with isolated fixtures |
-| `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
-| `make verify` | Verify the signed candidate including [a desktop startup check](#signed-startup-check) |
-| `make verify-build` | Test the inputs and signed bundle without launching the candidate |
-| `make app` | Build and sign the local app bundle |
-| `make install-built` | Install the signed bundle already in `APP_BUILD_DIR` to `INSTALL_DIR` (default `~/Applications`) |
-| `make rollback` | Restore the signed copy in the rollback slot; the pinned daily slot keeps build 36 |
-| `make stop` | Ask the installed copy to quit, including when its menu bar icon is hidden |
-| `make run` / `make settings` | Install and launch the app, optionally opening Settings |
-| `make debug` / `make logs` | Build, install and launch with raw touch logging, or follow the running app's unified logs |
-| `make clean` | Clear SwiftPM build products from its recognized `.build/` cache. Preserve staged apps, releases, ZIP links, validation records, rollbacks and other files under `build/` and `build.noindex/`. |
-| `make release` | Build a universal archive for distribution using Developer ID signing and Apple's notary service |
-
-A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. An identical retry verifies the saved app, archive, source digest and executable before restoring the link, and skips a second notarization. Concurrent attempts to publish the same build share that result. A later build is verified before an older one can be added to the release directory. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
-
-### Acceptance runs
-
-To review build 47 on this machine, start with the acceptance record and its offline verification of the manual trackpad session. These files live in the local build archive. For a new check of the shortcut editor and row menus, use the [isolated settings window](Support/GestureSettingsAcceptance/README.md).
-
-For repeated ⌘W gestures, use the controlled AppKit windows to verify which window receives each key, what closes, and where keyboard focus ends up. [Close and return acceptance](Support/RestoreCloseAcceptance/README.md)
-
-The controlled receiver and Finder Quick Look trials default to build 31. For matching modern routing behavior, the controlled receiver also supports the verified build 53 source archive. See its instructions for the two benchmark orders. Use a checkout containing commit `81af6f9` and a fresh output directory. After moving the checkout to another Mac, run `make verify` there so the Finder trial can verify the signed executable at the absolute path recorded by the build. These trials check event recipients and timing, and whether closing a sample preview preserves the Finder window behind it. [Controlled receiver](Support/FocusAcceptance/README.md) · [Finder Quick Look](Support/QuickLookAcceptance/README.md)
-
-The optional queue stress test simulates stalled capture and UI delivery in memory. To run it separately and keep its results:
-
-```sh
-stress_dir=$(mktemp -d)
-BG_ROUTING_STRESS_OUTPUT="$stress_dir/queue.json" swift test --filter measureBlockedActionBursts
-```
-
-Completed controlled runs keep their original receipts and source snapshots. The build 54 helper index identifies its archive at the root of the validation directory. Earlier helper archives use the corresponding build’s `closeout/` directory. The build 50 closeout index includes the archive and original-path restore command for that build. The build 49 index records the paths and ZIP checksums for four focus-race helpers and five helpers in each of two A/B runs.
-
-## Gestures
-
-| Config key | Gesture |
-|---|---|
-| `threeFingerTap` / `fourFingerTap` / `fiveFingerTap` | Short, still tap with 3 / 4 / 5 fingers |
-| `threeFingerHold` / `fourFingerHold` / `fiveFingerHold` | Rest 3 / 4 / 5 fingers without moving; fires while they are still down |
-| `tipTapRight` / `tipTapLeft` | One finger rests, another taps to its right / left (repeatable) |
-| `twoAnchorTipTapRight` / `Left` | Two fingers rest, a third taps to the right / left |
-| `threeAnchorTipTapRight` / `threeAnchorTipTapLeft` | Three fingers rest, a fourth finger taps outside them on the right / left |
-| `threeFingerClick` / `fourFingerClick` / `fiveFingerClick` | Press the trackpad down (physical click) with 3 / 4 / 5 fingers on it. When mapped, the click itself never reaches the app |
-
-Only assigned gestures are recognized, including in Settings preview. Each completed single tap fires on lift. Two quick three-finger taps produce two separate Command-clicks on the default mapping. macOS handles trackpad swipes.
-
-Each trackpad is tracked separately. Only contacts in the `making` or `touching` phase participate. On the built-in trackpad the palm filter examines the bottom 6%, the outer 6% on either side and the lower corners (outer 8% and bottom 12%). It considers how far apart the contacts are and when they landed. A hand resting at the edge can be confirmed after 100 ms when a small group of fingertips lands well inside the pad. A palm arriving during a gesture needs corroborating finger movement or landing order. Four contacts landing together and remaining still keep their four-finger count.
-
-A two-resting-finger TipTap can temporarily exclude a distant edge contact before it qualifies for all gestures. Live outlines that contact and shows separate TipTap and physical-click counts while they differ. A late correction cannot issue a shortcut by itself. A palm confirmed across gestures stays excluded until lift. External trackpads keep their ordinary finger counting. Magic Mouse is ignored.
-
-A hold requires the fingers to remain inside the movement tolerance throughout the hold. For a TipTap, every resting finger must settle before the tapping finger lands. Tap outside the resting fingers on either side and lift. You can repeat or alternate sides while the resting fingers stay down. An ambiguous four-contact attempt is skipped. For a left press on the built-in trackpad, the three original fingers must already have settled when the press starts. They must stay within 1.5 mm individually and within 1 mm of average translation. After movement exceeds these bounds, that press cannot trigger the exception, even after it stops. Other buttons, a mapped physical click, an uncertain palm or a break in the input sequence also block it. A deliberate stationary left press followed by the same outside tap can qualify. The fourth finger still has to make contact and lift inside the configured TipTap duration. Three-finger Hold and the three-resting-finger TipTaps cannot be assigned together. Both TipTap directions can be assigned independently. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
-
-## Settings window
-
-Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reopen BetterGestures from Applications.
-
-- **Gestures** groups the actions by gesture type and highlights recognized gestures. Click the field to record a physical key combination or use the adjacent menu to choose **⌘ + Click**. Escape can be recorded. Use **Cancel** or leave the field to abandon a recording. The × button clears the binding. When a keyboard shortcut is assigned, its menu also offers **Focus window under pointer first**. Re-recording preserves that setting. Only an enabled window option with exactly ⌘W can return focus after an entire target window closes. macOS can intercept a shortcut already assigned to a system action. On this Mac, F18 switched input sources and the test window received no F18 events. Changing only the temporary gesture binding to J delivered the key to the window. Physical shortcut test
-- **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. A label shows which trackpad button is held. A queued action updates its original row when it finishes. The row shows the action, the delivery or rejection reason, and the elapsed time for each stage reached: recognition, capture, queue and dispatch. Terminal gesture logs also include capture, queue and dispatch durations; a dash means the stage was not reached. An arrow beside the keys means BetterGestures posted the shortcut.
-- **Tuning**: recognition thresholds as sliders, applied immediately.
-- **General** shows menu bar, permission, launch at login, device, configuration and debug logging settings.
-
-Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
-
-**Settings → General → Optimize three-finger dragging** is off by default. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation.
-
-While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. Assigned physical clicks are consumed in preview. Unassigned clicks pass through to macOS. Ordinary contacts already on the trackpad must lift before starting another gesture. An active optimized drag can continue across the change of foreground, end on the first lift, and leave the other two fingers available for a fresh TipTap. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels ordinary queued shortcuts. The two global application hotkeys remain active.
-
-## Config
-
-Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement, debug logging and the app’s **Optimize three-finger dragging** switch. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
-
-A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
-
-```json
-{
-  "gestures": {
-    "threeFingerTap": "cmd+click",
-    "twoAnchorTipTapLeft": "focus+cmd+w",
-    "twoAnchorTipTapRight": "focus+cmd+t"
-  },
-  "excludedBundleIDs": ["com.example.ExcludedApp"]
-}
-```
-
-Supported modifiers are `cmd`, `shift`, `alt`/`opt`, `ctrl` and `fn`. Key names refer to physical US ANSI positions. For example, `]` and `keycode:30` identify the same key. On a different layout, record the physical key in Settings or use its raw key code. Arrow, function and numeric keypad keys carry their corresponding hardware flags when sent.
-
-Opening an existing configuration preserves its bytes, active shortcuts, per-row window options and tuning. A subsequent settings edit removes retired swipe, double-tap and two-tapper bindings and their obsolete thresholds. Their actions are never reassigned to a different gesture. If a hand-edited file assigns three-finger Hold and a three-resting-finger TipTap together, Hold remains active. Settings shows the conflicting assignments so you can clear either side.
-
-When saving from Settings, BetterGestures reads the current file and merges edits to different fields. If an external editor changed the same field, Settings keeps the value on disk and identifies the conflict. You can then reapply the change. Recording a shortcut transfers keyboard capture to that field; leaving the window ends recording.
-
-The optional `tuning` section overrides thresholds; missing fields keep their defaults. Times are in seconds. Horizontal distances are fractions of the trackpad width, and vertical distances are fractions of its height. Tuning shows both physical distances for the selected reference device. Invalid thresholds produce a configuration error that identifies the field.
-
-| Field | Default | Meaning |
-|---|---|---|
-| `tapMaxDuration` | 0.35 | Tap: first finger down → last finger up |
-| `tapMaxMovement` | 0.03 | Tap: maximum movement of any finger |
-| `holdDuration` | 0.5 | Hold: time to stay still |
-| `holdMaxMovement` | 0.03 | Hold: maximum movement of any finger |
-| `tipTapAnchorMinHold` | 0.15 | Time the resting fingers must stay within the movement tolerance before a TipTap |
-| `tipTapAnchorMaxMovement` | 0.02 | Movement tolerance for each resting finger before and during a TipTap |
-| `tipTapMaxDuration` | 0.30 | TipTap: maximum time the tapping finger stays down |
-| `tipTapMaxMovement` | 0.03 | TipTap: maximum movement of the tapping finger |
-
-## Signing and Accessibility permission
-
-macOS ties the Accessibility permission to the code signature's *designated requirement*. With ad-hoc signing that is the binary's hash, so every build loses the permission. `Support/build-app.sh` signs with your `Apple Development` certificate instead; the requirement then is the bundle id plus the certificate name and stays the same across builds.
-
-To use another identity: `SIGN_IDENTITY="<name or SHA-1>" make install`. Without a certificate use `SIGN_IDENTITY=- make install` (ad-hoc) and grant the permission again after each build.
-
-`make debug` builds the current checkout, installs it, then launches that copy through LaunchServices with raw touch logging enabled and streams its output to Terminal. Accessibility permission belongs to the signed application. Quit from the menu bar to end the debug session. To inspect a copy already running, enable raw touch logging in General and use `make logs`.
-
-## Project layout
-
-- `Sources/GestureCore/` holds the touch-frame model, palm filtering, gesture recognition, configuration and shortcut parsing. It has no AppKit dependency.
-- `Sources/MultitouchBridge/` loads the private framework and delivers contact frames to Swift. The app rescans devices on connection changes or wake. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
-- `AppState` decides when to listen. `TrackpadMonitoring` owns device scans, retries and click maps. `GestureConfigEditor` applies edits through `ConfigStore` for Settings and its isolated test window. The settings list displays configured bindings, including conflicts, but the recognizer receives only active bindings. `ApplicationHotKeys` manages the two independent app-launch shortcuts.
-- `TouchPipeline` orders input and mode changes under a lock. It releases that lock before window capture or shortcut delivery. `TouchPipeline+Live` coalesces updates for a visible Live pane. The UI does not issue the gesture’s keyboard or mouse events.
-- `InputFilter` and `DragOwnership` match native presses and releases. `TrackpadFrameSample` shares continuity checks between native dragging and stationary three-finger presses. The stationary exception requires numbered frames and retains the original finger identities in `StationaryThreeAnchorPress`. A gap in button observation revokes an old press’s eligibility.
-- `GestureActionDispatcher` reserves actions in recognition order. `ShortcutSender` pairs capture with cancellation. `ShortcutRouter` selects the route and shares its window coordinator with both input paths. `KeyboardEventSender` balances key chords and `CommandClickSender` posts tagged mouse pairs. Only exact pointer-targeted ⌘W enters the close-and-return path. `WindowLookup` reads Accessibility attributes. `PointerWindow` and `WindowFocus` verify the target. `CloseWindowCoordinator` owns the return decision and `CloseWindowEnvironment` reads live window and dialog state. Keep fresh checks across asynchronous work and focus changes.
-- `Support/` contains the bundle metadata, string catalog and editable Icon Composer document. `build-app.sh` assembles and signs the app, `verify-build.zsh` records the verification run, `publish-app.swift` handles local installation and rollback, and `release.sh` prepares the notarized distribution archive. The menu bar icon is drawn in `Sources/BetterGestures/UI/MenuBarIcon.swift`.
 
 <details>
 <summary>Earlier personal builds and validation</summary>

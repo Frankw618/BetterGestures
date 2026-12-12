@@ -1,71 +1,99 @@
 # Close and return to the original window
 
-The controlled Receiver has two AppKit windows. A tagged ⌘W queues a delayed responder-chain action using NSApplication's normal nil-target selection. If the app deactivates and AppKit has no key window, the Receiver uses its last observed key window to model an app which continues handling background commands. The window handling the action records its own ID before closing itself, closing its selected NSTabView tab, displaying a sheet, or deliberately ignoring the shortcut. The helper keeps servicing AX and setup requests during the delay. Host has two distinct windows, so a successful return identifies both the process and its key window. Third allows an independent application to take focus.
+This fixture checks which AppKit window receives a shortcut, what the application does with it, and where keyboard focus ends up. The `production` sender starts at `ShortcutSender.capture` with a supplied gesture action and pointer coordinate. It compiles the checked-out [routing sources](../Acceptance/routing_source.rb) with a [restricted event platform](../Acceptance/FixtureRoutingPlatform.swift). Physical gesture recognition, the daily listener and real application behavior need separate checks.
 
-Build without opening desktop windows. Use a fresh directory under the project's ignored build area.
+Host has two windows so the test can identify the original key window, usually A2. Receiver creates two to four windows depending on the case. Third can take focus independently. Host, Receiver and Third stay open across the selected cases. The runner starts a separate sender process for each case.
 
-```sh
+## Prepare a run
+
+From the project root in zsh, choose an unused output directory. The [builder](build.rb) uses Xcode command-line tools and an Apple Development signing identity. It creates the output directory, snapshots the sources under `source/`, signs four helper apps and writes `inputs.json` with source and executable SHA-256 digests. Compilation opens no windows.
+
+```zsh
 build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
 p="$PWD/build.noindex/validation/build-$build/restore/new-run"
 ruby Support/RestoreCloseAcceptance/build.rb "$p" production
 ```
 
-With desktop access authorized, use the saved runner from that package. Supply all required cases in one invocation. The runner marks the directory complete when its helpers exit. For another invocation, build a fresh directory. The bundle paths, identities and executable digests restrict shortcut delivery to this run's controlled windows. The runner captures the original foreground app, opens the three helpers, and verifies their exit and the original foreground PID. Keep other GUI checks idle.
+For a desktop run, obtain authorization to open controlled windows and send test input. CandidateSender checks Accessibility and event-posting permission without prompting. Release modifier keys, turn off Caps Lock and leave the keyboard and pointer idle. Run one desktop fixture at a time. Several helper bundle IDs are shared with [FocusAcceptance](../FocusAcceptance/README.md).
 
-The `during-input-key` and `during-input-click` cases also send an ordinary **x** through the session event tap after checking the exact Host editor. This final character follows the live keyboard focus, so a foreground change during posting could deliver it to another app. Include those two cases only with authorization for session-level typing. The remaining cases use process-directed or in-app test input.
+## Select the cases before launching
 
-```sh
-ruby "$p/source/Support/RestoreCloseAcceptance/run.rb" "$p" \
-  same-window cross-window already same-tab cross-tab cross-sheet \
-  same-ignore cross-ignore same-late cross-late user-switch origin-gone \
-  cross-profile rapid-cross failed-after-activation retained-close retained-last-window \
-  cross-withdrawing cross-withdrawing-sheet cross-withdrawing-takeover \
-  session-reopen session-replace session-release session-ignore session-delayed-window \
-  native-tab-chain native-tab-three native-tab-round-trip native-tab-sibling-round-trip \
-  native-tab-ambiguous native-tab-manual-close native-tab-presentation-change overlapping-windows \
-  during-input-key during-input-click during-input-round-trip during-input-late-close
-```
+This list selects **40 production cases** using process-directed or in-app input. It includes five per-gesture binding checks. Each name should appear once.
 
-Build mode `baseline43` compiles the frozen build 43 routing sources from the verified installation archive with the current test assertions. A failure on that build and a pass on the candidate expose a change in behavior. For historical build 39 expectations, use `baseline39`. The obsolete `fenced-late`, `fenced-user-selected` and `retained-order-out` cases exercise its former pending-close policy. The `unprotected` control intentionally selects the source before a delayed responder action and checks that the source closed. Other rows enter production ShortcutSender.capture after gesture recognition and check application handling, window or tab state, and independent keyboard focus.
-
-The rapid-cross case starts a close in a different application while the first target still owns focus. It checks both keyboard recipients and checks that the second gesture uses the first target as its new origin. The cross-profile case reproduces missing system and app AX focused-element values using the account-free Receiver. The sheet case dismisses its own test sheet after verifying the prompt result and checks whether the sibling can then receive ⌘T.
-
-Build mode `baseline44` uses the archived build 44 sources. Its input-interruption tests compile a separate copy of the close environment with one physical-counter read routed through the fixture. The manifest records both source checksums. In `during-input-*` an ordinary tagged character or mouse click reaches the active Receiver field within 200 ms of W. The test checks the actual window receipt and field state. If the process-directed event leaves the hardware counter unchanged, it advances the fixture counter once after that receipt and records both raw and effective counts. These cases measure the routing decision with an observed ordinary input. Physical trackpad gestures are a separate test.
-
-In `native-tab-presentation-change` the surviving native tab changes its title and frame while retaining its exact window number and the keyboard. The next gesture closes that window and checks that Host's original key window receives a character.
-
-The retained-close and retained-last-window cases keep the closed NSWindow alive. They independently check that Host is frontmost, A2 is key, and a marked unmodified key reaches A2's window handler. Same-window and cross-window check the returned origin. Same-tab, cross-tab, same-ignore and cross-ignore verify that the target stays key and receives the marked character.
-
-Run `native-tab-chain`, `native-tab-round-trip`, `native-tab-sibling-round-trip`, `native-tab-ambiguous` and `overlapping-windows` with the same runner. The Receiver reports AppKit's actual tab-group membership for distinct NSWindow numbers. The first close removes the selected native tab and leaves the remaining tab active. Closing the final tab returns to Host when the same group has continuously owned focus. Selecting Third or another Receiver window and then returning to the group cancels this association. The ambiguous fixture retains an independent hidden window with the same frame and title as the inactive tab and checks that a later gesture cannot return to an unverified origin. The overlapping-windows control uses two visible independent NSWindows with the same frame and checks that closing the front one returns to Host.
-
-In `cross-withdrawing`, AppKit delivers ⌘W to B2. The Receiver makes B1 key and temporarily omits B2 from its accessibility window list while B2 remains visible on screen. It then closes B2. The sender requires independent AX and WindowServer evidence of that transition, a single B2 close, a surviving B1, and a marked character handled by Host A2 after the return. The same fixture can be built against an archived router to distinguish the regression from a test setup failure.
-
-`native-tab-three` starts with three NSWindows in one tab group. After each close the runner follows the surviving member that AppKit actually selected, checks its group membership, and directs the next gesture there. The test requires two retained-focus outcomes followed by an exact return to Host after the third close.
-
-In `native-tab-manual-close` one gesture closes a tab. Receiver then closes the surviving window itself through `performClose:`. Its independent sibling must keep the keyboard beyond the old gesture's observation limit. A fresh gesture closes that sibling and checks that it used its current focus.
-
-In `cross-withdrawing-sheet` and `cross-withdrawing-takeover`, Receiver holds the same transition open. Once the trial observes the AX and Quartz disagreement while the close is pending, it releases B2's queued action. In the first case B2 presents a save sheet. In the second, the trial selects Third's first window before B2 closes. Each case checks the original ⌘W recipient and the final keyboard window beyond the close gesture's deadline.
-
-Review each case's result/error JSON and the separate per-process event ledgers. A complete matrix needs PASS and cleanup.json with no remaining helper PIDs. The manifest identifies the compiled source snapshots and the signed executables. Physical gestures and Finder/Safari outcomes are covered by separate acceptance runs.
-
-## Repeated native window delivery
-
-Build mode `baseline39` compiles the historical production router from the pinned build 39 revision using the same signed sample apps. Build mode `production` compiles the checked-out router.
-
-```sh
-build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
-p="$PWD/build.noindex/validation/build-$build/session/new-run"
-ruby Support/RestoreCloseAcceptance/build.rb "$p" production
-ruby "$p/source/Support/RestoreCloseAcceptance/run.rb" "$p" \
+```zsh
+cases=(
+  same-window cross-window already same-tab cross-tab cross-sheet
+  same-ignore cross-ignore same-late cross-late user-switch origin-gone
+  cross-profile rapid-cross failed-after-activation retained-close retained-last-window
+  cross-withdrawing cross-withdrawing-sheet cross-withdrawing-takeover
   session-reopen session-replace session-release session-ignore session-delayed-window
+  native-tab-chain native-tab-three native-tab-round-trip native-tab-sibling-round-trip
+  native-tab-ambiguous native-tab-manual-close native-tab-presentation-change overlapping-windows
+  during-input-round-trip during-input-late-close
+  binding-same-off binding-same-on binding-cross-off binding-cross-on binding-shift-w
+)
 ```
 
-One sender PID and one target application PID remain alive throughout each sequence. The candidate sends the marked chord through the production capture path. The receiving application passes it to normal AppKit event dispatch. The independently selected NSWindow records its own window number in performKeyEquivalent, then implements its application-defined response.
+**Two additional cases require explicit authorization for session-level typing.** Both `during-input-key` and `during-input-click` post a final unmodified **x** through the session event tap after checking the exact Host editor. The character follows live keyboard focus. A focus change during posting could send it to another app. Only with that authorization, run `cases+=(during-input-key during-input-click)` in the same shell before launching to select all 42 cases.
 
-The first three scenarios close three actual windows in succession while retaining the same window number across reopen, replacing it with a new number while retaining the prior object, or fully releasing each previous window. Host A2 receives an AppKit click and an ordinary character between gestures, with independent first-responder and edited text checks. In the fourth scenario Receiver ignores the first W, keeps the keyboard through an edit in its own field, then closes on the next W and returns to Host A2. The fifth sends two W gestures to two different siblings before the first window's deferred action has executed. Later actions belong to the actual receiving windows. The original sibling stays open. Each result separates posted edges, the true window-level handler and the application's later close action.
+For a narrower check, replace the array with the desired subset. For example, the five repeated-delivery cases use `cases=(session-reopen session-replace session-release session-ignore session-delayed-window)`.
 
-The earlier delayed nil-target responder scenarios are historical routing stress controls. An application may receive W in its target and subsequently choose a different first responder when performing a delayed action. The physical Messages-to-ChatGPT gesture session belongs to build 40. Build 44's real-window acceptance exercised Messages-to-Finder through the post-recognition dispatch path. See each build's acceptance report for real-app and physical-input coverage.
+## Run and verify
 
-## Per-gesture window option
+Use the [runner](run.rb) saved in the prepared package. Pass the complete selection in one invocation.
 
-Include `binding-same-off`, `binding-same-on`, `binding-cross-off`, `binding-cross-on` and `binding-shift-w` in a production run to check actual AppKit key-equivalent receipts. In each case the initial key window and the window at the supplied pointer coordinates differ. The unchecked ⌘W, checked ⌘T and checked ⇧⌘W must finish with the ordinary sent outcome. The fixture consumes their tagged shortcuts without performing an app action. The unchecked route restricts the final post to the verified foreground fixture PID and lets AppKit choose its own key window. No unrestricted HID event is posted.
+```zsh
+ruby "$p/source/Support/RestoreCloseAcceptance/run.rb" "$p" "${cases[@]}" &&
+  diff -u <(printf '%s\n' "${cases[@]}") "$p/PASS"
+```
+
+The runner checks its digest, the four executable digests and the helper signatures. The sender records the original foreground app in `original.json`. It checks helper identities and bundle paths during the trials. The runner allows six seconds for each helper to report its initial state and 15 seconds per scenario. Host, Receiver and Third each have a 180-second lifetime.
+
+- `running/` identifies the current invocation. A failed preflight before helper launch can be retried in the same directory after resolving the cause. Leave another invocation's marker alone.
+- Once preparation succeeds and the launch phase starts, the runner writes `done` during cleanup, including after a failed trial. This signals the helpers to exit. Use a fresh build directory for the next run.
+- `PASS` lists only the requested cases and is written after successful trials and cleanup. Compare it with the intended selection. Check `cleanup.json` for an empty `remainingPIDs` and `frontAfter` equal to `original.pid`. This checks the original foreground process. Individual window checks use the fixture's own receipts.
+- Inspect each `<case>-result.json` for `passed: true` and compare its recipients with the per-process `*-events.jsonl` ledgers. On failure inspect `<case>-error.json` and runner output. A killed sender can time out before writing JSON.
+
+The [runner tests](../../Tests/RestoreCloseAcceptance/runner-tests.rb) in `make test-tools` exercise preflight failures with inert files. The desktop trials above are separate.
+
+## What the cases verify
+
+### Delivery and close outcomes
+
+[Receiver](Receiver.m) records each tagged chord. The native window cases record the actual recipient in `performKeyEquivalent` and keep that recipient for delayed work. The delayed responder-chain controls resolve a nil target when the action executes. If resolution fails after deactivation with no key window, the helper can use the last visible key window. This models an application choosing a different recipient after delivery.
+
+- `same-window` and `cross-window` check the return to the original window. `already` starts with the target focused. `retained-close` and `retained-last-window` keep the closed NSWindow alive and check that a marked key reaches Host A2.
+- With the current policy, `same-tab`, `cross-tab`, `same-ignore` and `cross-ignore` leave the target window focused and verify a marked key there. The tab cases use an NSTabView inside one window. `same-late` and `cross-late` verify that the target still has focus at the end of the observation period and closes later.
+- `cross-profile` exercises missing system and app AX focused-element values with an available focused window. `cross-sheet` checks the save prompt, dismisses it and checks that a sibling can receive ⌘T.
+- `rapid-cross` closes a second target in another process while the first target owns focus. The second gesture uses the first target as its origin. `user-switch` and `origin-gone` cover user takeover and an unavailable origin. `failed-after-activation` simulates a Command-state change and expects zero posted events and a verified return.
+- In `cross-withdrawing`, Receiver selects B1 and temporarily omits B2 from AX while WindowServer still shows B2. The test checks that B2 alone closes and Host A2 receives a marked key. The `-sheet` and `-takeover` variants hold the transition open until the trial observes the disagreement, then check the save sheet or Third's selected window beyond the close deadline.
+
+### Native tabs and repeated delivery
+
+[PersistentTrial.swift](PersistentTrial.swift) checks actual AppKit tab-group membership and distinct NSWindow numbers. `native-tab-chain` and `native-tab-three` follow the surviving member after each close. The last close returns to Host when the group has continuously held focus. `native-tab-presentation-change` changes the survivor's frame and title while preserving its identity and keyboard focus.
+
+`native-tab-round-trip` and `native-tab-sibling-round-trip` switch to Third or an independent Receiver window and back. `native-tab-ambiguous` introduces an independent hidden window matching the inactive tab's geometry. All three prevent reuse of an unproven return target. In `native-tab-manual-close` the app closes the survivor itself. A fresh gesture uses the current sibling's focus. `overlapping-windows` checks that two visible independent windows with identical frames still permit a return to Host.
+
+Each `session-*` sequence keeps one sender PID and one Receiver PID. `session-reopen`, `session-replace` and `session-release` close a target three times, respectively reusing its window number, replacing the window while keeping the old object, or releasing each previous window. Host A2 receives a local click and a process-directed character between gestures. Under the current policy, `session-ignore` edits Receiver after the first ignored ⌘W and returns to Host A2 after the second closes the window. The historical build 39 trial edits Host instead. `session-delayed-window` sends two chords to different siblings before the first deferred action executes and checks that the original sibling survives.
+
+### Intervening input and per-gesture bindings
+
+[DuringCloseInputTrial.swift](DuringCloseInputTrial.swift) checks a tagged key or click in Receiver's editor and a corresponding input-counter change within 200 ms of ⌘W. If the physical counter stays unchanged, the fixture increments its own counter once after observing the receipt. Results include physical and effective counts. The round-trip and late-close cases check that a subsequent close cannot reclaim an obsolete origin. The two session-typing cases additionally verify an edit in Host after the second close.
+
+[BindingWindowTrial.swift](BindingWindowTrial.swift) starts with different key and pointer windows. Unchecked ⌘W goes to the verified foreground fixture PID, letting AppKit choose its key window. Checked ⌘T and checked ⇧⌘W go to the pointer target. Each binding case expects one window handler, the correct chord and an ordinary sent outcome. The helper consumes the shortcut without performing an application action.
+
+## Historical comparisons
+
+Choose a build mode in place of `production` and select compatible cases before running.
+
+| Mode | Inputs and scope |
+| --- | --- |
+| `production` | Current routing sources. Only this mode supports the five `binding-*` cases. |
+| `baseline39` | Pinned Git revision `cf6eeea4526c46ef5cfd277beba8e929eafa2036`. Only this mode accepts `fenced-late`, `fenced-user-selected` and `retained-order-out` for the retired pending-close policy. |
+| `baseline43` | Local build 43 source archive with the current trial assertions. |
+| `baseline44` | Local build 44 source archive. The builder routes one counter read in a separate copy of the close environment through the fixture and records both checksums. Only this mode and `production` support `during-input-*`. |
+| `prototype` | Use only `unprotected`. The control deliberately reselects the source before a delayed action and expects the source to close. |
+
+The builder checks the pinned SHA-256 of each required `build.noindex/validation/build-<number>/source-inputs.zip` for builds 43 and 44. The 42-case production selection excludes the three retired cases and the `unprotected` control.
+
+Local examples show how coverage differs. The build 54 routing run covered 42 cases. The build 56 delivery run covered the five binding cases. The build 40 physical trial used Messages and ChatGPT. The build 44 real-window trial used Messages and Finder starting after gesture recognition.
