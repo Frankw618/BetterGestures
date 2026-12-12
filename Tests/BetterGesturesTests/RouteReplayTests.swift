@@ -150,12 +150,96 @@ struct RouteReplayTests {
 
 extension RouteReplayTests {
     @Test func eventSourceFailureNeverClaimsModifiers() {
-        var started = false
         let sent = KeyboardEventSender.postShortcut(.commandW, heldFlags: [],
-            beforeModifiers: { started = true; return true }, makeSource: { nil },
-            post: { _ in started = true })
+            beforeModifiers: { Issue.record("Modifier validation without a source"); return true },
+            beforeKey: { _ in Issue.record("Key validation without a source"); return true },
+            keyboard: { _ in
+                Issue.record("Release attempted without a source")
+                return .init(keyIsPhysicallyDown: false, sessionFlags: [], hardwareFlags: [])
+            }, makeSource: { nil },
+            makeEvent: { _, _, _ in Issue.record("Allocation without a source"); return nil },
+            post: { _ in Issue.record("Input posted without a source") })
         #expect(!sent)
-        #expect(!started)
+    }
+
+    enum HeldModifiers: CaseIterable { case none, optionAndCommand, all }
+
+    /// Fail each allocation in turn, including releases reserved before the first press.
+    /// The successful run identifies exactly which allocated object supplies each edge.
+    @Test(arguments: HeldModifiers.allCases)
+    func keyboardAllocationIsAllOrNothing(held: HeldModifiers) throws {
+        let shortcut = try KeyShortcut(parsing: "ctrl+opt+shift+cmd+fn+w")
+        let requested: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand, .maskSecondaryFn]
+        let borrowed: CGEventFlags = switch held {
+        case .none: []
+        case .optionAndCommand: [.maskAlternate, .maskCommand]
+        case .all: requested
+        }
+        let modifiers: [(CGKeyCode, CGEventFlags)] = [
+            (59, .maskControl), (58, .maskAlternate), (56, .maskShift), (55, .maskCommand), (63, .maskSecondaryFn)
+        ]
+        let owned = modifiers.filter { !borrowed.contains($0.1) }.map(\.0)
+        let allocationOrder = owned.flatMap { [$0, $0] } + [shortcut.keyCode, shortcut.keyCode]
+        let count = allocationOrder.count
+        // One past the last allocation is the success control.
+        for failAt in 0...count {
+            var attempted: [CGKeyCode] = []
+            var allocated: [CGEvent] = []
+            var posted: [CGEvent] = []
+            var validations: [Int] = []
+            var releaseChecks: [CGKeyCode] = []
+            let trace = RouteTrace(start: .now())
+            let sent = KeyboardEventSender.postShortcut(shortcut, heldFlags: borrowed,
+                beforeModifiers: {
+                    #expect(allocated.count == count)
+                    validations.append(posted.count)
+                    return true
+                }, beforeKey: { ownsModifiers in
+                    #expect(allocated.count == count)
+                    #expect(ownsModifiers == !owned.isEmpty)
+                    validations.append(posted.count)
+                    return true
+                }, keyboard: { key in
+                    releaseChecks.append(key)
+                    return .init(keyIsPhysicallyDown: false, sessionFlags: requested, hardwareFlags: borrowed)
+                }, makeEvent: { source, code, down in
+                    attempted.append(code)
+                    guard attempted.count - 1 != failAt else { return nil }
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+                    else { Issue.record("Unexpected failure allocating a control event"); return nil }
+                    allocated.append(event)
+                    return event
+                }, trace: trace, post: { posted.append($0) })
+
+            #expect(attempted == Array(allocationOrder.prefix(failAt + 1)))
+            #expect(allocated.count == failAt)
+            if failAt < count {
+                #expect(!sent && posted.isEmpty, "Unexpected input after failure at allocation \(failAt)")
+                #expect(validations.isEmpty && releaseChecks.isEmpty)
+                #expect(trace.summary().isEmpty)
+                continue
+            }
+
+            try #require(sent && allocated.count == count && posted.count == count)
+            #expect(validations == (owned.isEmpty ? [0] : [0, owned.count]))
+            #expect(releaseChecks == Array(owned.reversed()))
+            let presses = owned.indices.map { 2 * $0 }
+            let releases = presses.reversed().map { $0 + 1 }
+            let deliveryOrder = presses + [count - 2, count - 1] + releases
+            var flags = borrowed
+            for (event, index) in zip(posted, deliveryOrder) {
+                #expect(event === allocated[index])
+                #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(allocationOrder[index]))
+                let type: CGEventType = index == count - 2 ? .keyDown : index == count - 1 ? .keyUp : .flagsChanged
+                #expect(event.type == type)
+                if type == .flagsChanged {
+                    let modifier = try #require(modifiers.first { $0.0 == allocationOrder[index] })
+                    if index.isMultiple(of: 2) { flags.insert(modifier.1) } else { flags.remove(modifier.1) }
+                }
+                #expect(event.flags == (type == .flagsChanged ? flags : requested))
+            }
+            #expect(flags == borrowed)
+        }
     }
 
     @Test(arguments: [true, false])

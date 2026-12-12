@@ -8,8 +8,19 @@ enum KeyboardEventSender {
                              beforeModifiers: () -> Bool = { true }, beforeKey: (Bool) -> Bool = { _ in true },
                              keyboard: (CGKeyCode) -> ModifierState = ModifierState.current,
                              makeSource: () -> CGEventSource? = { CGEventSource(stateID: .privateState) },
+                             makeEvent: (CGEventSource, CGKeyCode, Bool) -> CGEvent? = {
+                                 CGEvent(keyboardEventSource: $0, virtualKey: $1, keyDown: $2)
+                             },
                              trace: RouteTrace? = nil, post: (CGEvent) -> Void) -> Bool {
         guard let source = makeSource() else { return false }
+        // Both modifier edges use flagsChanged. The flags at delivery distinguish the release.
+        func modifierEvent(_ code: CGKeyCode, flags: CGEventFlags) -> CGEvent? {
+            let event = makeEvent(source, code, true)
+            event?.type = .flagsChanged
+            event?.flags = flags
+            return event
+        }
+
         let requested = Modifier.keys.filter { shortcut.modifiers.contains($0.modifier) }
         let owned = requested.filter { $0.isNeeded(in: heldFlags) }
         var flags = heldFlags
@@ -17,8 +28,8 @@ enum KeyboardEventSender {
         var releases: [(Modifier, CGEvent)] = []
         for key in owned {
             flags.insert(key.flag)
-            guard let press = modifierEvent(source, key.keyCode, flags: flags),
-                  let release = modifierEvent(source, key.keyCode, flags: []) else { return false }
+            guard let press = modifierEvent(key.keyCode, flags: flags),
+                  let release = modifierEvent(key.keyCode, flags: []) else { return false }
             presses.append(press)
             releases.append((key, release))
         }
@@ -26,8 +37,11 @@ enum KeyboardEventSender {
         // Only the configured chord goes on the action key, even when an unrelated key is
         // physically held. A newly focused PID receives these flags on both edges as well.
         let keyFlags = requested.reduce(hardwareFlags(for: shortcut.keyCode)) { $0.union($1.flag) }
-        guard let down = keyEvent(source, CGKeyCode(shortcut.keyCode), down: true, flags: keyFlags),
-              let up = keyEvent(source, CGKeyCode(shortcut.keyCode), down: false, flags: keyFlags) else { return false }
+        guard let down = makeEvent(source, shortcut.keyCode, true) else { return false }
+        down.flags = keyFlags
+        guard let up = makeEvent(source, shortcut.keyCode, false) else { return false }
+        up.flags = keyFlags
+
         // Check after event preparation. If the mode changes after claiming a modifier, skip
         // the action key and release the modifiers. An emitted key-down always gets its key-up.
         if !presses.isEmpty {
@@ -114,18 +128,5 @@ enum KeyboardEventSender {
         case 65, 67, 69, 71, 75, 76, 78, 81...89, 91, 92, 95: return .maskNumericPad // ANSI/JIS keypad
         default: return KeyShortcut.hardwareSetsFunctionFlag(keyCode: keyCode) ? [.maskSecondaryFn] : []
         }
-    }
-
-    private static func keyEvent(_ source: CGEventSource?, _ code: CGKeyCode, down: Bool, flags: CGEventFlags) -> CGEvent? {
-        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
-        event?.flags = flags
-        return event
-    }
-
-    private static func modifierEvent(_ source: CGEventSource?, _ code: CGKeyCode, flags: CGEventFlags) -> CGEvent? {
-        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
-        event?.type = .flagsChanged
-        event?.flags = flags
-        return event
     }
 }

@@ -2,8 +2,10 @@ import CoreGraphics
 import Foundation
 import GestureCore
 
-/// Recognition and mode changes are ordered together; capturing a target, posting input and
-/// notifying observers all happen outside that lock.
+/// The lock orders recognition, mode changes and action reservations. Target capture,
+/// shortcut delivery and observer callbacks run outside it. HID checks for missed button
+/// events run under the lock, as do the final checks and tagged mouse-up for early release
+/// of the original native drag. Resuming that drag requires a matching release confirmation.
 final class TouchPipeline: @unchecked Sendable {
     struct Settings: Sendable {
         var enabled = false

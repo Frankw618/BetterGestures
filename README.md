@@ -6,6 +6,8 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
+Build 55 is the daily installation. The local build 55 source baseline is `434b300`. Build 56 is a separate verification candidate with keyboard event construction tests and a signed startup check. Links under `build.noindex/` refer to local validation archives kept outside Git.
+
 ### Installed build 55 and stable rollback
 
 Build 55 (1.1.16) was installed on December 11, 2026. It keeps the per-gesture routing options, timing thresholds and configuration format. The signed candidate and the installed app both started with all five bindings, the built-in trackpad and a ready event filter. The original build 36 remains pinned. Installation record · Startup checks · [Module guide](docs/architecture-backlog.md)
@@ -239,7 +241,13 @@ The personal branch descends from upstream v1.1 (`4889439`). Both editions use t
 ## Update the personal build
 
 1. From the personal branch, check for upstream changes as described in [AGENTS.md](AGENTS.md). Compare relevant changes with the local implementation and select the commits or parts needed for the task.
-2. For an update that changes the executable or bundled resources, increment the build number in `Support/Info.plist` before building. Run `make verify` for the Swift, bridge and packaging suites and a signed local build. Each attempt gets a directory matching `<APP_BUILD_DIR>/validation/build-<number>/verify.*`. A successful run contains `PASS`, the before/after input manifests, logs and `executable.sha256`. The default `APP_BUILD_DIR` is `build.noindex`. Choose another output directory to build beside an active copy.
+2. For a change to the executable or bundled resources, increment the build number in `Support/Info.plist`. Run `make verify` in a logged-in desktop session with an existing valid configuration, enabled gestures, a connected trackpad and Accessibility access. Use a separate candidate directory. The default is `build.noindex`. If the daily listener is running and you want verification to quit and reopen it, use `make verify VERIFY_RESTART_DAILY=1`. Otherwise the startup check leaves a running copy alone and reports the conflict.
+
+### Signed startup check
+
+`make verify` runs the tests, builds the signed app and uses LaunchServices to start the candidate on its own. It sends no test gestures. The check consumes only the startup configuration count and device report. It checks the actual session event tap and process for three seconds after readiness, asks that app to quit, and checks that the personal configuration bytes are unchanged. The optional restart applies only to the running app at `~/Applications/BetterGestures.app`. It restores that app on failure as well as success. Run this check when a short pause in gesture handling is acceptable.
+
+Each attempt has a fresh `<APP_BUILD_DIR>/validation/build-<number>/verify.*` directory. A full pass includes `startup.json`, `startup.log`, matching input manifests, `executable.sha256` and `PASS`. For a headless session, a first build without permissions or uninterrupted use of the installed listener, `make verify-build` runs the offline checks and creates only the `BUILD-PASS` marker. The desktop check covers launch and listener readiness. Physical touch recognition and actual shortcut recipients have their own tests.
 
 ## Roll back
 
@@ -278,7 +286,8 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 | `make test` | Run the regression tests |
 | `make test-tools` | Check the Focus and Quick Look builders, the controlled runner, and the close/return runner’s preflight recovery with isolated fixtures |
 | `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
-| `make verify` | Test and sign a local candidate, then verify that its inputs stayed identical throughout the run |
+| `make verify` | Verify the signed candidate including [a desktop startup check](#signed-startup-check) |
+| `make verify-build` | Test the inputs and signed bundle without launching the candidate |
 | `make app` | Build and sign the local app bundle |
 | `make install-built` | Install the signed bundle already in `APP_BUILD_DIR` to `INSTALL_DIR` (default `~/Applications`) |
 | `make rollback` | Restore the signed copy in the rollback slot; the pinned daily slot keeps build 36 |
@@ -296,7 +305,7 @@ To review build 47 on this machine, start with the acceptance record and its off
 
 For repeated ⌘W gestures, use the controlled AppKit windows to verify which window receives each key, what closes, and where keyboard focus ends up. [Close and return acceptance](Support/RestoreCloseAcceptance/README.md)
 
-The controlled receiver and Finder Quick Look trials compare against build 31. Use a checkout containing commit `81af6f9` and a fresh output directory. After moving the checkout to another Mac, run `make verify` there so the Finder trial can verify the signed executable at the absolute path recorded by the build. These trials check event recipients and timing, and whether closing a sample preview preserves the Finder window behind it. [Controlled receiver](Support/FocusAcceptance/README.md) · [Finder Quick Look](Support/QuickLookAcceptance/README.md)
+The controlled receiver and Finder Quick Look trials default to build 31. For matching modern routing behavior, the controlled receiver also supports the verified build 53 source archive. See its instructions for the two benchmark orders. Use a checkout containing commit `81af6f9` and a fresh output directory. After moving the checkout to another Mac, run `make verify` there so the Finder trial can verify the signed executable at the absolute path recorded by the build. These trials check event recipients and timing, and whether closing a sample preview preserves the Finder window behind it. [Controlled receiver](Support/FocusAcceptance/README.md) · [Finder Quick Look](Support/QuickLookAcceptance/README.md)
 
 The optional queue stress test simulates stalled capture and UI delivery in memory. To run it separately and keep its results:
 
@@ -305,7 +314,7 @@ stress_dir=$(mktemp -d)
 BG_ROUTING_STRESS_OUTPUT="$stress_dir/queue.json" swift test --filter measureBlockedActionBursts
 ```
 
-Completed controlled runs keep their original receipts and source snapshots. Retired signed helpers are archived under the corresponding build’s `closeout/` directory. The build 50 closeout index includes the archive and original-path restore command for that build. The build 49 index records the paths and ZIP checksums for four focus-race helpers and five helpers in each of two A/B runs.
+Completed controlled runs keep their original receipts and source snapshots. The build 54 helper index identifies its archive at the root of the validation directory. Earlier helper archives use the corresponding build’s `closeout/` directory. The build 50 closeout index includes the archive and original-path restore command for that build. The build 49 index records the paths and ZIP checksums for four focus-race helpers and five helpers in each of two A/B runs.
 
 ## Gestures
 

@@ -5,15 +5,19 @@ INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
-.PHONY: app verify install install-built rollback run settings debug logs test test-tools test-packaging clean stop strings release
+.PHONY: app verify verify-build install install-built rollback run settings debug logs test test-tools test-packaging clean stop strings release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
 	APP_BUILD_DIR="$(APP_BUILD_DIR)" ./Support/build-app.sh
 
-# Associate the exact source and test inputs with a tested and signed local bundle.
+# Full verification includes a real launch. Restart a daily listener only on explicit request.
 verify:
-	APP_BUILD_DIR="$(APP_BUILD_DIR)" zsh Support/verify-build.zsh
+	APP_BUILD_DIR="$(APP_BUILD_DIR)" VERIFY_RESTART_DAILY="$(VERIFY_RESTART_DAILY)" zsh Support/verify-build.zsh
+
+# Headless checks never open an application or issue the desktop PASS marker.
+verify-build:
+	APP_BUILD_DIR="$(APP_BUILD_DIR)" zsh Support/verify-build.zsh --build-only
 
 # Keep the installation path stable. A running copy is never killed to install an update.
 install: app
@@ -51,6 +55,9 @@ test:
 	        -framework CoreFoundation -framework IOKit -o "$$fixture/bridge-tests"; "$$fixture/bridge-tests"
 
 test-tools:
+	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
+	    xcrun swiftc -swift-version 6 -parse-as-library -DSTARTUP_TESTS Support/StartupAcceptance.swift \
+	        Tests/Packaging/StartupAcceptanceTests.swift -o "$$fixture/startup-tests"; "$$fixture/startup-tests"
 	zsh Tests/FocusAcceptance/runner-tests.zsh
 	ruby Tests/FocusAcceptance/build-tests.rb
 	ruby Tests/QuickLookAcceptance/build-tests.rb

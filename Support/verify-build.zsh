@@ -2,8 +2,16 @@
 set -eu
 set -o pipefail
 cd "${0:A:h:h}"
+if (( $# > 1 )) || [[ $# == 1 && "${1:-}" != --build-only ]]; then
+    print -u2 'usage: verify-build.zsh [--build-only]'
+    exit 2
+fi
 output=${APP_BUILD_DIR:-build.noindex}
 output=${output:A}
+if [[ "$output" == "${HOME:A}/Applications" ]]; then
+    print -u2 'Choose a candidate output directory separate from the daily installation.'
+    exit 2
+fi
 xcrun swift Support/publish-app.swift --check-destination "$output/BetterGestures.app"
 build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
 mkdir -p "$output/validation/build-$build"
@@ -28,5 +36,30 @@ app="$output/BetterGestures.app"
 [[ $(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist") == "$build" ]]
 codesign --verify --deep --strict "$app"
 shasum -a 256 -- "$app/Contents/MacOS/BetterGestures" > "$run/executable.sha256"
-print "Build $build verified" > "$run/PASS"
+if [[ ${1:-} == --build-only ]]; then
+    print "Build $build verified without launch" > "$run/BUILD-PASS"
+    print "Build checks passed, startup untested: $run"
+    exit 0
+fi
+
+# Store no raw app output. A full PASS belongs only to the exact bundle that ran.
+probe=$(mktemp -d)
+trap 'rm -rf -- "$probe"' EXIT
+xcrun swiftc -swift-version 6 -parse-as-library Support/StartupAcceptance.swift -o "$probe/startup"
+"$probe/startup" "$app" "$run/startup.json" > "$run/startup.log" 2>&1 || {
+    tail -20 "$run/startup.log" >&2
+    exit 1
+}
+[[ -s "$run/startup.json" ]]
+inputs > "$run/inputs-after.sha256"
+cmp -s "$run/inputs-before.sha256" "$run/inputs-after.sha256" || {
+    print -u2 'Inputs changed during startup verification.'
+    exit 1
+}
+codesign --verify --deep --strict "$app"
+shasum -a 256 -- "$app/Contents/MacOS/BetterGestures" | cmp -s "$run/executable.sha256" - || {
+    print -u2 'The signed executable changed during startup verification.'
+    exit 1
+}
+print "Build $build verified including startup" > "$run/PASS"
 print "Passed: $run"

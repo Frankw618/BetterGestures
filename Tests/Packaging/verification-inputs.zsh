@@ -22,3 +22,57 @@ for input in Support/helper.swift LICENSE 'Userscripts/Companion Script.user.js'
 done
 [[ -z $(find output -name PASS) ]]
 print 'OK: changing build or test inputs during verification prevents a passing manifest'
+
+# Exercise the real verifier's decision to publish PASS without launching an app.
+cat > bin/make <<'STUB'
+#!/bin/sh
+set -eu
+if [ "$1" = app ]; then
+    app="$APP_BUILD_DIR/BetterGestures.app"
+    mkdir -p "$app/Contents/MacOS"
+    cp Support/Info.plist "$app/Contents/"
+    echo "inert sender" > "$app/Contents/MacOS/BetterGestures"
+fi
+STUB
+cat > bin/codesign <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+cat > bin/xcrun <<'STUB'
+#!/bin/sh
+set -eu
+case "$1" in
+    swift) exit 0 ;;
+    swiftc)
+        while [ "$1" != -o ]; do shift; done
+        cp bin/fixture-probe "$2"
+        chmod +x "$2" ;;
+    *) exit 2 ;;
+esac
+STUB
+cat > bin/fixture-probe <<'STUB'
+#!/bin/sh
+set -eu
+touch "$APP_BUILD_DIR/started"
+case "$TRIAL" in
+    crash) exit 1 ;;
+    missing) exit 0 ;;
+    input) echo modified >> Support/helper.swift ;;
+    replacement) echo replacement >> "$1/Contents/MacOS/BetterGestures" ;;
+esac
+echo '{}' > "$2"
+STUB
+chmod +x bin/{make,codesign,xcrun}
+for trial in crash missing input replacement offline success; do
+    out="$fixture/$trial"
+    verify_args=()
+    if [[ $trial == offline ]]; then verify_args+=(--build-only); fi
+    result=0
+    PATH="$fixture/bin:$PATH" APP_BUILD_DIR="$out" TRIAL=$trial zsh Support/verify-build.zsh "${verify_args[@]}" >check.log 2>&1 || result=$?
+    case $trial in
+        offline) [[ $result == 0 && ! -e "$out/started" && -z $(find "$out" -name PASS) && -n $(find "$out" -name BUILD-PASS) ]] ;;
+        success) [[ $result == 0 && -e "$out/started" && -n $(find "$out" -name PASS) ]] ;;
+        *) [[ $result != 0 && -e "$out/started" && -z $(find "$out" -name PASS) ]] ;;
+    esac || { print -u2 "Unexpected verification result for $trial"; cat check.log >&2; exit 1; }
+done
+print 'OK: only a stable, successful launch publishes PASS and offline builds remain distinct'

@@ -26,8 +26,16 @@
 
 - [WindowLookup](../Sources/BetterGestures/WindowLookup.swift) 管理 AX 查询和剩余时间预算。[CloseWindowEvidence](../Sources/BetterGestures/CloseWindowEvidence.swift) 提供窗口状态与原生标签的判断依据。保留 AX 枚举后的独立窗口记录复查，禁止跨动作复用窗口身份。
 - [CloseFocusContinuity](../Sources/BetterGestures/CloseFocusContinuity.swift) 区分本次动作的截止时间与后续连续操作的有效期。失效后停止后续读取及写入，仍须撤销观察器。
-- 单进程内使用独立的 `LiveSnapshot` 和 `TrackpadDevice` 值类型供 UI 读取。识别与模式切换由同一把锁排序，系统调用和投递留在锁外。
+- 单进程内使用独立的 `LiveSnapshot` 和 `TrackpadDevice` 值类型供 UI 读取。
+- [TouchPipeline](../Sources/BetterGestures/TouchPipeline.swift) 在同一把锁内处理手势识别、模式切换和动作排队。捕获目标窗口、发送快捷键或 ⌘ + Click、通知观察者都在锁外执行。怀疑漏收按钮事件时，在锁内读取 HID 按钮状态。
+- 首次原生拖拽需要提前释放时，`InputFilter` 在锁外创建 `mouseUp` 事件。`commitDragRelease` 在锁内完成最后校验并发送带标记的 `mouseUp`，避免触点或设置在两步之间改变。事件过滤器收到并确认匹配的释放事件后，才允许续拖。参见[释放前校验测试](../Tests/BetterGesturesTests/NativeReleasePreparationTests.swift)。
 - 调试模式下的手势日志包含阶段相对时间。多个队列可同时读取窗口，禁止把重叠阶段直接相加作为总时延。
+
+## 构建与启动验收
+
+- [键盘发送回归](../Tests/BetterGesturesTests/RouteReplayTests.swift) 在程序按下、借用部分和借用全部修饰键三种情况下，逐个模拟事件创建失败。任一步失败都不能发送按键或修饰键。
+- [完整启动验收](../Support/StartupAcceptance.swift) 由 `make verify` 调用。通过 LaunchServices 启动签名候选，核对候选路径、设备、配置加载和实际事件端口，跨过状态轮询后正常退出。日常实例正在使用时，只有显式设置 `VERIFY_RESTART_DAILY=1` 才允许临时退出并恢复该实例。
+- [启动状态与清理测试](../Tests/Packaging/StartupAcceptanceTests.swift) 可离线运行。`make verify-build` 不启动应用，只产生 `BUILD-PASS`。新候选的完整验收记录还需包含 `startup.json` 与 `PASS`。
 
 ## 修改窗口路径后必须保留的行为
 
