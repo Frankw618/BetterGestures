@@ -14,8 +14,18 @@ if [[ "$output" == "${HOME:A}/Applications" ]]; then
 fi
 xcrun swift Support/publish-app.swift --check-destination "$output/BetterGestures.app"
 build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
-mkdir -p "$output/validation/build-$build"
-run=$(mktemp -d "$output/validation/build-$build/verify.XXXXXXXX")
+[[ "$build" == <-> ]] || { print -u2 "Invalid build number"; exit 2; }
+# The app destination check covers the root, not aliases below it. Reject even
+# dangling links before following either component or creating any evidence.
+for dir in "$output/validation" "$output/validation/build-$build"; do
+    if [[ -L "$dir" || ( -e "$dir" && ! -d "$dir" ) ]]; then
+        print -u2 "Unsafe validation directory: $dir"
+        exit 2
+    fi
+done
+mkdir -p "$dir"
+[[ ${dir:A} == "$dir" ]] || { print -u2 "Unsafe validation directory: $dir"; exit 2; }
+run=$(mktemp -d "$dir/verify.XXXXXXXX")
 print "Verifying build $build in $run"
 
 inputs() {

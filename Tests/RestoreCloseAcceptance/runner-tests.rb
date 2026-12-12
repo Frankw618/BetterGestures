@@ -21,12 +21,19 @@ Dir.mktmpdir('restore-close-runner-') do |out|
                'executables' => executables, 'mode' => 'production' }
   write_manifest = -> { File.write(File.join(out, 'inputs.json'), JSON.generate(manifest)) }
   reject = lambda do |message, scenario = 'cross-window'|
-    output, status = Open3.capture2e(RbConfig.ruby, runner, out, scenario)
+    output, status = Open3.capture2e(RbConfig.ruby, runner, out, *Array(scenario))
     raise "Expected #{message.inspect}, got #{output.inspect}" unless !status.success? && output.include?(message)
   end
   lock = File.join(out, 'running')
   target, original_digest = executables.first
   executables[target] = 'wrong'
+  write_manifest.call
+  reject.call('Duplicate scenario', %w[cross-window same-window cross-window])
+  reject.call('unprotected control', 'unprotected')
+  manifest['mode'] = 'prototype'
+  write_manifest.call
+  reject.call('unprotected control', 'same-window')
+  reject.call('unverified', 'unprotected')
   # A legacy sender without the bound HID counter cannot exercise this input transition.
   manifest['mode'] = 'baseline43'
   write_manifest.call

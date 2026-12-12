@@ -8,37 +8,37 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
-            Section("Durum") {
-                Toggle("Jestler etkin", isOn: $state.isEnabled)
+            Section("Status") {
+                Toggle("Gestures enabled", isOn: $state.isEnabled)
                     .toggleStyle(.switch)
                 Toggle(isOn: $state.optimizeThreeFingerDrag) {
-                    Text("Üç parmakla sürüklemeyi iyileştir")
+                    Text("Optimize three-finger dragging")
                     if state.optimizeThreeFingerDrag && !state.nativeThreeFingerDragEnabled {
-                        Text("Önce macOS Erişilebilirlik ayarlarında üç parmakla sürüklemeyi açın.")
+                        Text("First enable three-finger dragging in macOS Accessibility settings.")
                     } else {
-                        Text("Yerleşik trackpad’de bir parmağınızı kaldırarak sürüklemeyi bitirin. Diğer iki parmağınız TipTap için yerinde kalabilir.")
+                        Text("On the built-in trackpad, lift one finger to end a drag. Keep the other two down for your next TipTap.")
                     }
                 }
                 .toggleStyle(.switch)
-                .accessibilityLabel("Üç parmakla sürüklemeyi iyileştir")
+                .accessibilityLabel("Optimize three-finger dragging")
                 Toggle(isOn: Binding(get: { !showsMenuBarIcon }, set: { showsMenuBarIcon = !$0 })) {
-                    Text("Menü çubuğu simgesini gizle")
-                    Text("Ayarları yeniden açmak için Uygulamalar klasöründen BetterGestures’ı açın.")
+                    Text("Hide menu bar icon")
+                    Text("To reopen settings, open BetterGestures from the Applications folder.")
                 }
                 .toggleStyle(.switch)
-                .accessibilityLabel("Menü çubuğu simgesini gizle")
-                LabeledContent("Erişilebilirlik izni") {
+                .accessibilityLabel("Hide menu bar icon")
+                LabeledContent("Accessibility permission") {
                     if state.isAccessibilityTrusted {
-                        Label("Verildi", systemImage: "checkmark.circle.fill")
+                        Label("Granted", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     } else {
                         HStack {
-                            Button("İzin iste") { state.requestAccessibility() }
-                            Button("Ayarları aç") { state.openAccessibilitySettings() }
+                            Button("Request Permission") { state.requestAccessibility() }
+                            Button("Open Settings") { state.openAccessibilitySettings() }
                         }
                     }
                 }
-                LabeledContent("Cihazlar") {
+                LabeledContent("Devices") {
                     VStack(alignment: .trailing, spacing: 2) {
                         if state.devices.isEmpty { Text(verbatim: "—") }
                         ForEach(state.devices) { device in
@@ -51,14 +51,14 @@ struct GeneralPane: View {
                 }
             }
 
-            Section("Uygulama kısayolları") {
+            Section("Application Shortcuts") {
                 ForEach(hotKeys.bindings) { binding in
                     LabeledContent {
                         HStack {
                             Text(verbatim: binding.keys)
                                 .font(.system(.body, design: .rounded))
                             if binding.isRegistered {
-                                Label("Etkin", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                                Label("Active", systemImage: "checkmark.circle").foregroundStyle(.secondary)
                             }
                         }
                     } label: {
@@ -69,21 +69,21 @@ struct GeneralPane: View {
                     }
                 }
                 if hotKeys.bindings.contains(where: { !$0.isRegistered }) {
-                    Button("Yeniden dene") { hotKeys.registerMissing() }
+                    Button("Retry Registration") { hotKeys.registerMissing() }
                 }
                 if let error = hotKeys.launchError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
 
-            Section("Başlangıç") {
-                Toggle("Girişte başlat", isOn: $state.launchAtLogin)
+            Section("Startup") {
+                Toggle("Launch at login", isOn: $state.launchAtLogin)
                     .toggleStyle(.switch)
                 if state.loginItemStatus == .requiresApproval {
                     HStack {
-                        Text("Sistem Ayarları'nda onay bekliyor").foregroundStyle(.secondary)
+                        Text("Waiting for approval in System Settings").foregroundStyle(.secondary)
                         Spacer()
-                        Button("Giriş öğelerini aç") { state.openLoginItemsSettings() }
+                        Button("Open Login Items") { state.openLoginItemsSettings() }
                     }
                 }
                 if let error = state.lastError {
@@ -92,15 +92,15 @@ struct GeneralPane: View {
             }
 
             Section {
-                LabeledContent("Dosya") {
+                LabeledContent("File") {
                     Text(state.configFileURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
                         .textSelection(.enabled)
                         .foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button("Yeniden yükle") { state.reloadConfig() }
-                    Button("Finder'da göster") { state.revealConfig() }
-                    Button("Düzenleyicide aç") { state.openConfig() }
+                    Button("Reload") { state.reloadConfig() }
+                    Button("Show in Finder") { state.revealConfig() }
+                    Button("Open in Editor") { state.openConfig() }
                 }
                 if let error = state.configError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -109,21 +109,10 @@ struct GeneralPane: View {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             } header: {
-                Text("Config")
+                Text("Configuration")
             } footer: {
-                Text("Jest eşlemeleri ve tanıma eşikleri bu dosyaya kaydedilir. Dosyayı elle düzenlerseniz \"Yeniden yükle\"ye basın.")
+                Text("Gesture mappings and recognition thresholds are saved to this file. If you edit the file manually, click “Reload”.")
                     .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section {
-                Toggle(isOn: $state.isDebug) {
-                    Text("Ham dokunmaları logla")
-                    Text("Her kare konsola ve unified log'a yazılır. Terminalde make logs ile izleyin.")
-                }
-                .toggleStyle(.switch)
-                .accessibilityLabel("Ham dokunmaları logla")
-            } header: {
-                Text("Geliştirici")
             }
         }
         .formStyle(.grouped)

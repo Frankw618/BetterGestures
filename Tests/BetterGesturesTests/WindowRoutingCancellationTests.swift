@@ -7,6 +7,64 @@ import os
 @testable import BetterGestures
 
 struct WindowRoutingCancellationTests {
+    @Test func anIdleContinuationDoesNotKeepTheCompletedGestureAlive() {
+        final class Marker: Sendable {}
+        weak var retained: Marker?
+        let valid: @Sendable () -> Bool
+        do {
+            let marker = Marker()
+            retained = marker
+            let action = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: false,
+                closeCompletion: { _ in withExtendedLifetime(marker) {} }, isCurrent: { true })
+            valid = action.isCurrent
+        }
+        #expect(valid())
+        #expect(retained == nil)
+    }
+
+    @Test func accessibilityLossRetiresEveryOlderActionAndOnlyThoseActions() {
+        let access = AccessibilityRevocations()
+        func action() -> ActionContext {
+            ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: false,
+                          revocations: access, isCurrent: { true })
+        }
+        let first = action(), overlapping = action()
+        for status in [AXError.success, .noValue, .attributeUnsupported, .invalidUIElement, .cannotComplete] {
+            #expect(access.observe(status) == status)
+            #expect(first.isCurrent() && overlapping.isCurrent())
+        }
+        access.observe(.apiDisabled, current: false)
+        #expect(first.isCurrent())
+        access.observe(.apiDisabled)
+        let fresh = action()
+        for prior in [first, overlapping] {
+            #expect(!prior.isCurrent())
+            #expect(prior.denial(trusted: { true }) == .permissionDenied)
+            let check = DispatchCheck(prior, .now() + .seconds(1))
+            #expect(!check.current())
+            #expect(check.outcome(false, otherwise: .focusFailed) == .permissionDenied)
+        }
+        #expect(fresh.denial(trusted: { true }) == nil)
+        #expect(fresh.isCurrent())
+    }
+
+    @Test func revocationAfterAModifierStillReleasesOurModifierWithoutTheActionKey() {
+        let access = AccessibilityRevocations()
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: false,
+                                    revocations: access, isCurrent: { true })
+        var edges = [CGEventType]()
+        let result = ShortcutRouter.postFocusedShortcut(.init(modifiers: .command, keyCode: 17),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { [] },
+            focus: { _, _ in true }, verifyRoute: { true }, trusted: { true },
+            keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
+            post: { event in
+                edges.append(event.type)
+                if edges.count == 1 { access.observe(.apiDisabled) }
+            })
+        #expect(result == .permissionDenied)
+        #expect(edges == [.flagsChanged, .flagsChanged])
+    }
+
     private func event(_ id: UInt64, action: GestureAction) -> TouchPipeline.Event {
         .init(id: id, date: Date(), gesture: .threeFingerTap, action: action, outcome: .pending,
               timing: .init(recognition: 0))
@@ -175,7 +233,7 @@ struct WindowRoutingCancellationTests {
         let result = try ShortcutRouter.postFocusedShortcut(KeyShortcut(parsing: "cmd+w"),
             check: .init(context, .now() + .seconds(1)), heldFlags: { [] }, focus: { current, allowed in
                 WindowFocus.ensure(isCurrent: current, readFocus: {
-                    WindowGeometry.match(target, ownerPID: target.pid, windowNumber: nil) {
+                    WindowGeometry.match(target, ownerPID: target.pid, windowNumber: .unavailable(.noValue)) {
                         proof.matches(focused) { reads += 1; return activations == 0 ? nil : sheet }
                     } == .uniqueGeometry ? .matched : .different
                 }, activate: {
@@ -189,5 +247,68 @@ struct WindowRoutingCancellationTests {
         #expect(result == .sent && reads == 2 && activations == 1 && polls == 1)
         #expect(posted.map(\.0) == [sheet, sheet, sheet, sheet])
         #expect(posted.map(\.1) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+    }
+}
+
+extension WindowRoutingCancellationTests {
+    @Test func mouseTakeoverDuringAnUnsettledActivationDoesNotHoldTheNextAction() {
+        let initial = CloseWindowEnvironment.InputStamp(leftDown: 2, rightDown: 0, otherDown: 0, keyDown: 1)
+        let changed = CloseWindowEnvironment.InputStamp(leftDown: 3, rightDown: 0, otherDown: 0, keyDown: 1)
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 9, requiresOriginalForeground: false, isCurrent: { true })
+        let check = DispatchCheck(context, .now() + .milliseconds(500))
+        var reads = 0, activations = 0, waits = 0
+        let outcome = ShortcutRouter.postFocusedShortcut(.commandW, check: check, heldFlags: { [] },
+            focus: { current, _ in
+                WindowFocus.ensure(isCurrent: current, readFocus: {
+                    reads += 1
+                    // The old target may become key after the physical click.
+                    return reads >= 3 ? .matched : .different
+                }, activate: { activations += 1; return true }, beforeRetry: {
+                    check.permitsFocusRetry($0, since: initial, input: { changed }, trusted: { true },
+                                            presence: { Issue.record("Lost gesture must not query windows"); return .unknown })
+                }, wait: { waits += 1 })
+            }, trusted: { true }, post: { _ in Issue.record("A retired activation must never post") })
+        #expect(outcome == .targetChanged)
+        #expect(reads == 2 && activations == 1 && waits == 0)
+    }
+
+    @Test func focusPollingStopsOnPermissionLossAndKeepsTypingSeparateFromMouseTakeover() {
+        let prior = CloseWindowEnvironment.InputStamp(leftDown: 0, rightDown: 1, otherDown: 1, keyDown: 0)
+        let typing = CloseWindowEnvironment.InputStamp(leftDown: 0, rightDown: 1, otherDown: 1, keyDown: 2)
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 7, requiresOriginalForeground: false, isCurrent: { true })
+        let check = DispatchCheck(context, .now() + .seconds(1))
+        var tries = 0
+        let result = WindowFocus.ensure(isCurrent: check.current, readFocus: { .unavailable(.noValue) },
+            activate: { true }, beforeRetry: { reason in
+                check.permitsFocusRetry(reason, since: prior, input: { typing }, trusted: { tries == 0 },
+                                        presence: { Issue.record("Premature window query"); return .unknown })
+            }, wait: { tries += 1 })
+        #expect(!result && tries == 1)
+        #expect(check.outcome(false, otherwise: .focusFailed) == .permissionDenied)
+        #expect(context.routeTiming(at: .now()).focusPolls == 1)
+    }
+
+    @Test(arguments: [CloseWindowPresence.visible, .unknown, .offscreen, .destroyed])
+    func onlyConfirmedDestructionCanShortenTheFocusWait(presence: CloseWindowPresence) {
+        let stamp = CloseWindowEnvironment.InputStamp(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 2)
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 7, requiresOriginalForeground: false, isCurrent: { true })
+        let check = DispatchCheck(context, .now() + .seconds(1))
+        var waits = 0, lookups = 0, activations = 0
+        let completed = WindowFocus.ensure(isCurrent: check.current, readFocus: {
+            waits >= 9 ? .matched : .different
+        }, activate: { activations += 1; return true }, beforeRetry: { reason in
+            check.permitsFocusRetry(reason, since: stamp, input: { stamp }, trusted: { true }) {
+                lookups += 1
+                return presence
+            }
+        }, wait: { waits += 1 })
+        #expect(activations == 1)
+        #expect(context.routeTiming(at: .now()).lastPresence == presence)
+        if presence == .destroyed {
+            #expect(!completed && waits == 2 && lookups == 1)
+            #expect(check.outcome(false, otherwise: .focusFailed) == .targetUnavailable)
+        } else {
+            #expect(completed && waits == 9 && lookups == 2)
+        }
     }
 }

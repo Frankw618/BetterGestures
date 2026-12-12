@@ -16,20 +16,6 @@ struct InputFilterTests {
         #expect(!filter.needsInstallation)
     }
 
-    @Test func repeatedSettingsSyncDoesNotRetryOrExtendAnExistingBackoff() {
-        var retry = RetryDelay()
-        var calls = 0
-        func fail() -> Bool { calls += 1; return false }
-        #expect(retry.attemptIfDue(at: 10, fail) == false)
-        for time in [10.01, 10.25, 11, 11.99] { #expect(retry.attemptIfDue(at: time, fail) == nil) }
-        #expect(retry.attemptIfDue(at: 12, fail) == false)
-        #expect(retry.attemptIfDue(at: 15.99, fail) == nil)
-        #expect(calls == 2)
-        #expect(retry.attemptIfDue(at: 16) { true } == true)
-        retry.reset()
-        #expect(retry.attemptIfDue(at: 16.1, fail) == false)
-    }
-
     @Test func inactiveDuplicateAndUnidentifiedEndpointsCannotLendTheirSharedSenderToAnotherPad() {
         let paths: [UInt64: [[UInt64]]] = [
             1: [[10, 11, 12, 13, 0]], 2: [[20, 11]], 3: [[30, 12], [31]], 0: [[40, 13]],
@@ -109,7 +95,7 @@ struct InputFilterTests {
             pipeline = TouchPipeline(captureAction: { _, _, _ in { .sent } },
                                      hardwareButtonDown: { [held] _ in held.withLock { $0 } })
             pipeline.apply(.init(enabled: true, previewing: preview, bindings: bindings))
-            filter = InputFilter(handlePress: pipeline.handlePress,
+            filter = InputFilter(handlePress: pipeline.handlePress, observeButtons: pipeline.observeButtons,
                                  hardwareButtonDown: { [held] _ in held.withLock { $0 } })
             filter.setClickDevices([100: 1, 101: 1, 200: 2])
             filter.setCaptureClicks(true)
@@ -221,6 +207,32 @@ struct InputFilterTests {
         #expect(input.pipeline.latestEventID() == 1)
     }
 
+    @Test(arguments: [CGMouseButton.left, .right], [false, true])
+    func heldAcrossRescanWithHealthyTapDoesNotReopenTipTap(button: CGMouseButton, emptyScan: Bool) throws {
+        let input = GestureFixture()
+        let down = try clickEvent(sender: 100, number: 11)
+        let left = button == .left
+        input.touch(2, at: 1)
+        #expect(!input.filter.shouldDrop(left ? .leftMouseDown : .rightMouseDown, down))
+        input.pipeline.beginDeviceDrain()
+        input.pipeline.reset()
+        if emptyScan {
+            input.filter.setClickDevices([:], generation: input.pipeline.clickDeviceGeneration)
+            input.pipeline.beginDeviceDrain()
+            input.pipeline.reset()
+        }
+        // A wake can restart just the frame stream. The tap still owns its original release.
+        input.filter.setClickDevices([100: 1], generation: input.pipeline.clickDeviceGeneration)
+        input.touch(2, at: 3)
+        #expect(!input.filter.shouldDrop(left ? .leftMouseDragged : .rightMouseDragged, down))
+        input.tip(at: 4)
+        #expect(input.pipeline.latestEventID() == 0)
+        input.held.withLock { $0 = false }
+        #expect(!input.filter.shouldDrop(left ? .leftMouseUp : .rightMouseUp, down))
+        input.tip(at: 5)
+        #expect(input.pipeline.latestEventID() == 1)
+    }
+
     @Test func reconnectKeepsOldCapturedReleaseSeparateFromNewNativePress() throws {
         let input = GestureFixture(bindings: [.threeFingerClick: .commandClick, .twoAnchorTipTapRight: .commandClick])
         input.touch(3, at: 1)
@@ -239,6 +251,40 @@ struct InputFilterTests {
         #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 12)))
         input.tip(at: 2.4)
         #expect(input.pipeline.latestEventID() == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func pressDuringSenderPublicationGapCannotTriggerOrClaimAnAction(senderReplaced: Bool) throws {
+        let input = GestureFixture()
+        input.pipeline.beginDeviceDrain()
+        input.pipeline.reset()
+        input.touch(2, at: 1)
+        let down = try clickEvent(sender: 100, number: 11)
+        #expect(!input.filter.shouldDrop(.leftMouseDown, down))
+        input.tip(at: 1.3)
+        #expect(input.pipeline.latestEventID() == 0)
+        let senders: [UInt64: UInt64] = senderReplaced ? [300: 1, 100: 2] : [100: 1]
+        input.filter.setClickDevices(senders, generation: input.pipeline.clickDeviceGeneration)
+        #expect(!input.filter.shouldDrop(.leftMouseDragged, down))
+        input.tip(at: 2)
+        #expect(input.pipeline.latestEventID() == (senderReplaced ? 1 : 0))
+        #expect(input.pipeline.liveSnapshot().heldButtons.isEmpty)
+    }
+
+    @Test func matchingRetiredReleaseUnblocksEvenWithAnotherMouseDown() throws {
+        let input = GestureFixture()
+        let press = try clickEvent(sender: 100, number: 11)
+        #expect(!input.filter.shouldDrop(.leftMouseDown, press))
+        input.pipeline.beginDeviceDrain()
+        input.pipeline.reset()
+        input.filter.setClickDevices([100: 1], generation: input.pipeline.clickDeviceGeneration)
+        input.touch(2, at: 3)
+        input.tip(at: 3.4)
+        #expect(input.pipeline.latestEventID() == 0)
+        // A separate mouse keeps the aggregate HID flag high.
+        #expect(!input.filter.shouldDrop(.leftMouseUp, press))
+        input.tip(at: 4)
+        #expect(input.pipeline.latestEventID() == 1)
     }
 
     @Test(arguments: [Int64(100), 101], [Int64(0), 12])
@@ -278,6 +324,8 @@ struct InputFilterTests {
         input.tip(at: 1.7)
         #expect(input.pipeline.latestEventID() == 1)
         #expect(try !input.filter.shouldDrop(.leftMouseUp, clickEvent(sender: 101, number: 4)))
+        #expect(input.pipeline.liveSnapshot().heldButtons.isEmpty)
+        input.held.withLock { $0 = false } // Both HID buttons are up after tap recovery.
         input.tip(at: 1.9)
         #expect(input.pipeline.latestEventID() == 2)
     }

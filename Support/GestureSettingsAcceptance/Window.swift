@@ -167,7 +167,7 @@ private final class Trial: NSObject {
     }
 
     /// Read the actual notice in this specific row, including SwiftUI's combined or child text.
-    /// Compare with the localized row titles independently of the product message formatter.
+    /// Compare with the visible row titles independently of the product message formatter.
     func expectConflictingTipTaps(_ directions: [Gesture]) {
         let text = BGControlText(window, "binding-notice-" + hold.rawValue).joined(separator: " ")
         guard model.conflict?.0 == hold, text.contains(ConfigStore.BindingConflict.removeTipTapsFirst.localizedDescription)
@@ -196,8 +196,8 @@ private final class Trial: NSObject {
     func menu(_ gesture: Gesture, focus: Bool?, select: MenuChoice?) {
         menuExpectation = { menu in
             let items = menu.items.filter { !$0.isSeparatorItem && !$0.title.isEmpty }
-            let click = items.filter { $0.title == String(localized: "⌘ + Tıklama") }
-            let pointer = items.filter { $0.title == String(localized: "Önce imlecin altındaki pencereye odaklan") }
+            let click = items.filter { $0.title == "⌘ + Click" }
+            let pointer = items.filter { $0.title == "Focus window under pointer first" }
             guard click.count == 1, click[0].isEnabled, pointer.count == (focus == nil ? 0 : 1),
                   items.count == 1 + pointer.count, items.allSatisfy({ $0.submenu == nil }) else {
                 fail("unexpected native menu: \(items.map(\.title))")

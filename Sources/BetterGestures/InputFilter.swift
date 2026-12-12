@@ -12,6 +12,7 @@ struct TrackpadPress: Sendable, Equatable {
     let generation: UInt64
     var downUptime: TimeInterval? = nil
     var eventUptime: TimeInterval? = nil
+    var sender: UInt64? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.device == rhs.device && lhs.button == rhs.button && lhs.id == rhs.id && lhs.generation == rhs.generation
@@ -19,7 +20,10 @@ struct TrackpadPress: Sendable, Equatable {
 }
 
 /// Availability of native button edges, independent of how the touch pipeline receives them.
-enum TrackpadButtonObservation { case interrupted, resumed, nativeUp }
+enum TrackpadButtonObservation {
+    case interrupted, resumed, nativeUp
+    case routes(generation: UInt64, senders: [UInt64: UInt64])
+}
 
 /// Captures a trackpad button press and its matching drags and release when a mapped
 /// click gesture uses the press. The event tap's thread owns the captured-button state.
@@ -75,7 +79,9 @@ final class InputFilter: @unchecked Sendable {
     // The event thread owns the port and its outstanding button state. Only
     // publish a replacement after its source is attached and ready to observe.
     private let publishedTap = OSAllocatedUnfairLock<(any InputEventTap)?>(initialState: nil)
+    private let makeTap: @Sendable (InputFilter) -> (any InputEventTap)?
     @MainActor private var installationPending = false
+    @MainActor private var retry = RetryDelay()
     // A replacement Mach port uses the same event thread, including its button state.
     private lazy var eventLoop: CFRunLoop = {
         let ready = DispatchSemaphore(value: 0)
@@ -148,6 +154,7 @@ final class InputFilter: @unchecked Sendable {
          postSessionRelease: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) },
          postAllowed: @escaping @Sendable () -> Bool = { CGPreflightPostEventAccess() },
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         makeTap: @escaping @Sendable (InputFilter) -> (any InputEventTap)? = { QuartzInputEventTap($0) },
          hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) }) {
         self.commitDragRelease = commitDragRelease
         self.confirmDragRelease = confirmDragRelease
@@ -161,6 +168,7 @@ final class InputFilter: @unchecked Sendable {
         self.uptime = uptime
         self.handlePress = handlePress
         self.observeButtons = observeButtons
+        self.makeTap = makeTap
         self.hardwareButtonDown = hardwareButtonDown
     }
 
@@ -183,6 +191,7 @@ final class InputFilter: @unchecked Sendable {
         }
         let snapshot = next
         clickDevices.withLock { $0 = snapshot }
+        if generation != 0 { observeButtons(.routes(generation: generation, senders: senders)) }
         checkRedragAfterPolicyChange()
     }
 
@@ -230,29 +239,40 @@ final class InputFilter: @unchecked Sendable {
         }
     }
 
+    // The previous device session's failed install must not hold off a fresh
+    // wake check. syncCapture still serializes installation and owns the port.
+    @MainActor func resetInstallationBackoff() {
+        retry.reset()
+    }
+
     /// A heartbeat can discover the outage before Quartz delivers its status
     /// callback. Queue the same repair on the owner thread without blocking AppKit.
-    @MainActor func install(
-        create: @escaping @Sendable (InputFilter) -> (any InputEventTap)? = { QuartzInputEventTap($0) },
-        completion: @escaping @MainActor @Sendable () -> Void
-    ) {
-        guard !installationPending else { return }
+    @MainActor func syncCapture(_ enabled: Bool, reportFailure: @escaping @MainActor @Sendable (Bool) -> Void) {
+        setCaptureClicks(enabled)
+        if enabled && installationPending { return }
+        guard enabled, !isInstalled else {
+            retry.reset()
+            reportFailure(false)
+            return
+        }
+        guard retry.canAttempt(at: uptime()) else { return }
         installationPending = true
         let expected = publishedTap.withLock { $0 }
         enqueueOnEventThread { [self] in
-            if expected != nil || dragPolicy.withLock({ $0.captureClicks }) {
-                recoverTapOnEventThread(expected) { create(self) }
-            }
+            if dragPolicy.withLock({ $0.captureClicks }) { recoverTapOnEventThread(expected) }
             DispatchQueue.main.async { [self] in
                 installationPending = false
-                completion() // Re-read the live policy and port, never publish an old result.
+                // A toggle may have changed while the port was being created.
+                let failed = needsInstallation
+                if failed { retry.failed(at: uptime()) } else { retry.reset() }
+                reportFailure(failed)
             }
         }
     }
 
     /// Both disabled notifications and health checks are serialized here. A
     /// late notification for a now healthy port cannot interrupt a newer press.
-    func recoverTapOnEventThread(_ expected: (any InputEventTap)?, create: () -> (any InputEventTap)?) {
+    func recoverTapOnEventThread(_ expected: (any InputEventTap)?, create: (() -> (any InputEventTap)?)? = nil) {
         guard eventThreadTap === expected, expected?.isEnabled != true else { return }
         if !interrupted {
             interrupted = true
@@ -262,9 +282,18 @@ final class InputFilter: @unchecked Sendable {
             expected?.invalidate()
             eventThreadTap = nil
             publishedTap.withLock { $0 = nil }
-            guard let next = create() else { return }
+            let replacement = if let create { create() } else { makeTap(self) }
+            guard let next = replacement else { return }
             guard next.isEnabled || next.enable() else { next.invalidate(); return }
             eventThreadTap = next
+        }
+        // Creation and re-enabling may block. If capture was disabled in the
+        // meantime, only existing native sequences can still require the port.
+        guard dragPolicy.withLock({ $0.captureClicks }) || !presses.isEmpty || !ownership.isIdle || redrag != nil else {
+            eventThreadTap?.invalidate()
+            eventThreadTap = nil
+            publishedTap.withLock { $0 = nil }
+            return
         }
         interrupted = false
         observeButtons(.resumed)
@@ -298,7 +327,7 @@ final class InputFilter: @unchecked Sendable {
     func shouldDrop(_ type: CGEventType, _ event: CGEvent, insertBefore: ((CGEvent) -> Void)? = nil) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap = eventThreadTap {
-                recoverTapOnEventThread(tap) { QuartzInputEventTap(self) }
+                recoverTapOnEventThread(tap)
             } else {
                 // A disconnected stream still revokes any outstanding observations.
                 reconcileInterruptedPresses()
@@ -400,7 +429,7 @@ final class InputFilter: @unchecked Sendable {
         nextPressID &+= 1
         let time = Self.eventTime(event)
         let press = TrackpadPress(device: device, button: button, id: nextPressID, generation: devices.generation,
-                                  downUptime: phase == .down ? time : nil, eventUptime: time)
+                                  downUptime: phase == .down ? time : nil, eventUptime: time, sender: sender)
         let handled = handlePress(press, phase)
         let swallow = phase == .down && handled
         let key = ButtonPress(sender: sender, button: button)

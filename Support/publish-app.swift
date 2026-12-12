@@ -119,6 +119,9 @@ private struct StableRollback {
         while ancestor.path != "/" {
             if files.fileExists(atPath: ancestor.path) { ancestor = ancestor.resolvingSymlinksInPath() }
             let parent = ancestor.deletingLastPathComponent()
+            if sameLocation(ancestor, daily) {
+                throw PublishError("Cannot stage output inside the installed BetterGestures app")
+            }
             if sameLocation(ancestor, reserved) ||
                 (ancestor.lastPathComponent.caseInsensitiveCompare(rollbackDirectoryName) == .orderedSame &&
                  sameLocation(parent, applications) &&
@@ -385,7 +388,10 @@ do {
         exit(0)
     }
     let policy = try StableRollback.forDestination(target)
-    if args[1] == "--check-destination" { exit(0) }
+    if args[1] == "--check-destination" {
+        guard policy == nil else { throw PublishError("Choose a build directory separate from the daily installation") }
+        exit(0)
+    }
     let history = target.deletingLastPathComponent().appendingPathComponent(rollbackDirectoryName)
     let source = args[1] == "--rollback" ? nil : URL(fileURLWithPath: args[1]).standardizedFileURL
     try Publisher(target: target, history: history).perform(source: source, policy: policy)

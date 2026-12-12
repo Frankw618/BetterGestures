@@ -26,18 +26,18 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
       scenarios.map do |scenario|
         blocked = %w[noValue-blocked noValue-sheet-parent noValue-panel-sibling].include?(scenario)
         new_case = %w[noValue-panel noValue-panel-t noValue-modal noValue-sheet].include?(scenario)
-        delivered = !blocked && (!new_case || version == 'candidate' || %w[53 56].include?(baseline))
+        delivered = !blocked && (!new_case || version == 'candidate' || %w[53 56 57 58].include?(baseline))
         panel = %w[panel noValue-panel noValue-panel-t].include?(scenario)
         key_panel = panel || scenario == 'noValue-panel-sibling'
         sheet = %w[noValue-sheet noValue-sheet-parent].include?(scenario)
         modal = scenario == 'noValue-modal'
-        key_window = blocked || scenario == 'noValue-sibling' ? 124 : 123
+        key_window = blocked || %w[sibling noValue-sibling].include?(scenario) ? 124 : 123
         active_pid = panel ? 9 : 7
         key_code = scenario == 'noValue-panel-t' ? 17 : 13
         elapsed = iteration == 0 ? (version == 'baseline' ? 900.0 : 20.0) : 10.0 + (version == 'candidate' ? delta : 0.0)
         receipt = elapsed + (version == 'candidate' ? receipt_delta : 0.0)
         outcome = delivered ? 'sent' : 'timedOut'
-        if %w[53 56].include?(baseline) && scenario != 'noValue-panel-t'
+        if %w[53 56 57 58].include?(baseline) && scenario != 'noValue-panel-t'
           outcome = if blocked
             'notSent.focusFailed.restored'
           elsif %w[sibling noValue-sibling].include?(scenario)
@@ -51,6 +51,7 @@ def artifacts(directory, delta: 0.0, receipt_delta: 0.0, mode: 'full', baseline:
         row = { 'version' => version, 'phase' => phase, 'firstTrial' => first, 'iteration' => iteration, 'scenario' => scenario,
           'trial' => trial, 'passed' => true, 'deniedPosts' => 0, 'rejectedTargets' => 0,
           'posts' => delivered ? 4 : 0, 'windowListReads' => delivered ? 0 : 1,
+          'initialKeyWindow' => key_window, 'expectedKeyWindow' => key_window,
           'hostReceipts' => [], 'modifiersBalanced' => true, 'ambientFlags' => ambient, 'ambientAfter' => after,
           'expectedDelivery' => delivered, 'outcome' => outcome, 'correctKeyPair' => delivered,
           'completeChord' => delivered, 'receipts' => delivered ? [12, 10, 11, 12].each_with_index.map { |type, index|
@@ -142,7 +143,7 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
     assert(rejects { FocusAcceptanceReport.build(directory) }, 'Ambient change or physical modifier escaped detection')
   end
 
-  %w[53 56].each do |build|
+  %w[53 56 57 58].each do |build|
     { 'full' => ['ABBA', 234], 'benchmark' => ['ABBA', 132], 'benchmark-reverse' => ['BAAB', 132] }.each do |mode, expected|
       artifacts(directory, baseline: build, mode: mode, staged: true)
       paired = FocusAcceptanceReport.build(directory)
@@ -178,6 +179,12 @@ Dir.mktmpdir('focus-report-tests-') do |directory|
   %w[baseline candidate].each do |version|
     [
       ['noValue-panel', ->(row) { row['expectedDelivery'] = false }],
+      ['sibling', ->(row) { row['receiverStateBefore']['keyWindow'] = row['targetWindow'] }],
+      ['sibling', ->(row) { row['axBefore']['appWindowNumber'] = row['targetWindow'] }],
+      ['sibling', ->(row) { row['axBefore']['appWindowPID'] += 1 }],
+      ['noValue-sibling', ->(row) { row['initialKeyWindow'] += 1 }],
+      ['noValue-sibling', ->(row) { row['expectedKeyWindow'] += 1 }],
+      ['noValue-sibling', ->(row) { row['outcome'] = 'close.alreadyFocused' }],
       ['noValue-panel-t', ->(row) { row['outcome'] = 'close.alreadyFocused' }],
       ['noValue-sheet', ->(row) { row['outcome'] = 'sent' }],
       ['noValue-blocked', ->(row) { row['outcome'] = 'notSent.permissionDenied.restored' }],
@@ -345,3 +352,98 @@ Dir.mktmpdir('focus-pair-tests-') do |root|
   assert(rejects { FocusAcceptanceReport.pair(forward, reverse) }, 'Unfinished pair accepted')
 end
 puts 'Passed focus report tests (strict AX premises, recipient leakage, expected outcomes, warm samples, thresholds, repeat scope).'
+
+Dir.mktmpdir('focus-pipeline-tests-') do |directory|
+  artifacts(directory, baseline: '56', mode: 'benchmark', staged: true)
+  path = File.join(directory, 'inputs.json')
+  inputs = JSON.parse(File.read(path))
+  File.write(path, JSON.generate(inputs.merge('pipeline' => true)))
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'A direct trial passed as a pipeline trial')
+  files = Dir[File.join(directory, '*-results.json')]
+  files.each do |file|
+    data = JSON.parse(File.read(file))
+    data.fetch('results').each do |r|
+      r['pipelineMS'] = { 'recognition' => 0.005, 'capture' => 0.2, 'queue' => 0.1,
+                          'dispatch' => 1, 'frameToReceiver' => r['stagesMS']['startToReceiver'] + 0.01 }
+    end
+    File.write(file, JSON.generate(data))
+  end
+  summary = FocusAcceptanceReport.build(directory)
+  assert(summary['paths'].all? { |r| r['pipelineMS']['queue']['n'] == 20 }, 'Missing pipeline samples')
+  data = JSON.parse(File.read(files.first))
+  data['results'][0]['pipelineMS']['frameToReceiver'] = 0
+  File.write(files.first, JSON.generate(data))
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Accepted receipt before recognition')
+  File.write(path, JSON.generate(inputs))
+  assert(rejects { FocusAcceptanceReport.build(directory) }, 'Accepted pipeline output as direct data')
+end
+
+# The interaction series carries a real Receiver ledger even for a Command-click.
+Dir.mktmpdir('focus-interactions-') do |directory|
+  revision = FocusAcceptanceProtocol::BASELINES.fetch('57')
+  artifacts(directory, baseline: '57', mode: 'benchmark', staged: true)
+  inputs = { 'baseline' => revision, 'pipeline' => true, 'benchmarkTimingVersion' => 2 }
+  File.write(File.join(directory, 'inputs.json'), JSON.generate(inputs))
+  File.write(File.join(directory, 'run-mode.json'), JSON.generate('mode' => 'interactions'))
+  keys = { 'close' => 13, 'new' => 17, 'back' => 33, 'forward' => 30, 'click' => -1, 'activate' => 30 }
+  blocks = FocusAcceptanceProtocol.blocks(revision, 'interactions')
+  assert(blocks.map(&:first) == %w[baseline candidate candidate baseline], 'Wrong interaction order')
+  assert(FocusAcceptanceProtocol.blocks(revision, 'interactions-reverse').map(&:first) == %w[candidate baseline baseline candidate], 'Wrong reverse order')
+  scenarios = %w[close close-repeat new new-repeat back back-repeat forward forward-repeat click click-repeat activate]
+  all = blocks.map do |version, first, repeats, phase|
+    seed = JSON.parse(File.read(File.join(directory, "#{version}-benchmark-#{first}-results.json")))['results'].first
+    rows = repeats.times.flat_map do |iteration|
+      scenarios.each_with_index.map do |scenario, index|
+        trial = first + scenarios.length * iteration + index
+        key = keys.fetch(scenario.split('-').first)
+        row = Marshal.load(Marshal.dump(seed))
+        row.merge!('phase' => phase, 'scenario' => scenario, 'trial' => trial, 'iteration' => iteration,
+          'outcome' => key == 13 ? 'close.alreadyFocused' : 'sent',
+          'initialKeyWindow' => scenario == 'activate' ? 124 : 123, 'windowListReads' => scenario == 'activate' ? 1 : 0,
+          'pipelineMS' => { 'recognition' => 0.003, 'capture' => 0.1, 'queue' => 0.05, 'dispatch' => 0.5,
+                            'frameToReceiver' => row['stagesMS']['startToReceiver'] + 0.01 })
+        row['receipts'].each do |event|
+          event['trial'] = trial
+          event['keyCode'] = key unless event['type'] == 12
+        end
+        if key == -1
+          row['receipts'] = row['receipts'][1, 2]
+          row['receipts'].each_with_index { |e, i| e['type'] = i + 1; e['clickCount'] = 1 }
+          row['posts'] = 2
+        end
+        row['onsetNS'] = 1_000_000_000 * (iteration * 6 + index.div(2)) + (index.odd? ? 160_000_000 : 0) + 1
+        row['firstKeyReceiptMS'] = row['pipelineMS']['frameToReceiver']
+        row['receipts'].each { |e| e['monitorEntryNS'] = row['onsetNS'] + (1e6 * row['firstKeyReceiptMS']).round }
+        row
+      end
+    end
+    [File.join(directory, "#{version}-#{phase}-#{first}-results.json"), rows]
+  end
+  save = lambda do
+    all.each { |path, rows| File.write(path, JSON.generate('results' => rows)) }
+    File.open(File.join(directory, 'receipts.jsonl'), 'w') { |file| all.each { |_, rows| rows.each { |r| r['receipts'].each { |e| file.puts JSON.generate(e) } } } }
+  end
+  save.call
+  summary = FocusAcceptanceReport.build(directory)
+  assert(summary['trials'] == 484 && summary['paths'].length == 22 && summary['order'] == 'ABBA', 'Incomplete interaction data')
+  assert(summary['paths'].all? { |p| p['pipelineMS']['recognition']['n'] == 20 }, 'Missing warm samples')
+  rows = all[0][1]
+  [
+    [4, ->(r) { r['receipts'][1]['keyCode'] = 30 }],
+    [7, ->(r) { r['onsetNS'] += 510_000_000; r['receipts'].each { |e| e['monitorEntryNS'] += 510_000_000 } }],
+    [8, ->(r) { r['receipts'].last['type'] = 1 }],
+    [9, ->(r) { r['receipts'].first['clickCount'] = 2 }],
+    [8, ->(r) { r['receipts'].first['window'] = 124 }],
+    [8, ->(r) { r['receipts'].last['flags'] = 0 }],
+    [8, ->(r) { r['receipts'].first['monitorEntryNS'] += 2_000_000 }],
+    [8, ->(r) { r['receipts'].last['receiverPID'] = 9 }],
+    [10, ->(r) { r['initialKeyWindow'] = r['targetWindow'] }],
+    [1, ->(r) { r['outcome'] = 'close.restored' }]
+  ].each do |index, mutate|
+    original = Marshal.dump(rows[index])
+    mutate.call(rows[index])
+    save.call
+    assert(rejects { FocusAcceptanceReport.build(directory) }, "Accepted invalid interaction at #{index}")
+    rows[index] = Marshal.load(original)
+  end
+end

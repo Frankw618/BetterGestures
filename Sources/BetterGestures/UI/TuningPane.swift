@@ -11,30 +11,30 @@ struct TuningPane: View {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             Section {
-                slider("Azami süre", .tapMaxDuration,
-                       "İlk parmağın inişinden son parmağın kalkışına kadar.")
-                slider("Azami kayma", .tapMaxMovement,
-                       "Herhangi bir parmak bundan fazla kayarsa dokunma sayılmaz.")
+                slider("Maximum duration", .tapMaxDuration,
+                       "From the first finger touching down to the last finger lifting.")
+                slider("Maximum movement", .tapMaxMovement,
+                       "If any finger moves more than this, it doesn’t count as a tap.")
             } header: {
-                Text("3 / 4 / 5 parmak dokunma")
+                Text("3-, 4- and 5-finger taps")
             }
 
             Section {
-                slider("Bekleme süresi", .holdDuration,
-                       "Parmaklar bu kadar hareketsiz kalınca tetiklenir.")
-                slider("Azami kayma", .holdMaxMovement, nil)
+                slider("Hold duration", .holdDuration,
+                       "Triggers when the fingers stay still this long.")
+                slider("Maximum movement", .holdMaxMovement, nil)
             } header: {
-                Text("Basılı tutma")
+                Text("Hold")
             }
 
             Section {
-                slider("Sabit parmağın bekleme süresi", .tipTapAnchorMinHold,
-                       "Dokunan parmak inmeden önce tüm sabit parmaklar en az bu süre boyunca yerinde kalmalı.")
-                slider("Sabit parmağın azami kayması", .tipTapAnchorMaxMovement,
-                       "Dokunmadan önce ve dokunma sırasında sabit parmakların ne kadar kayabileceğini belirler. İki sabit parmakla dokunurken, dokunan parmak kalktığı anda sabit parmaklardan biri biraz daha kayabilir.")
-                slider("Dokunuşun azami süresi", .tipTapMaxDuration,
-                       "Dokunan parmak bundan uzun basılı kalırsa tetiklenmez.")
-                slider("Dokunuşun azami kayması", .tipTapMaxMovement, nil)
+                slider("Resting-finger hold time", .tipTapAnchorMinHold,
+                       "Each resting finger must stay still for at least this long before the tapping finger lands.")
+                slider("Maximum resting-finger movement", .tipTapAnchorMaxMovement,
+                       "How far the resting fingers may move before and during the tap. With two resting fingers, one may shift a little farther at the instant the tapping finger lifts.")
+                slider("Maximum tap duration", .tipTapMaxDuration,
+                       "Doesn’t trigger if the tapping finger stays down longer than this.")
+                slider("Maximum tap movement", .tipTapMaxMovement, nil)
             } header: {
                 Text("TipTap")
             }
@@ -45,7 +45,7 @@ struct TuningPane: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Varsayılanlara dön") {
+                    Button("Restore Defaults") {
                         state.tuning = RecognizerTuning()
                         state.saveConfig()
                     }
@@ -65,9 +65,9 @@ struct TuningPane: View {
 
     private var distanceNote: String {
         if let device = referenceDevice {
-            String(localized: "Yatay (↔) ve dikey (↕) mesafeler ayrı gösterilir. Milimetre değerleri \(device.name) içindir.")
+            "Horizontal (↔) and vertical (↕) distances are shown separately. Millimeters are for \(device.name)."
         } else {
-            String(localized: "Mesafeler her eksendeki trackpad boyutuna oranla verilir.")
+            "Distances are relative to the width or height of the trackpad along each axis."
         }
     }
 
@@ -84,7 +84,7 @@ struct TuningPane: View {
     }
 
     private func slider(
-        _ title: LocalizedStringKey, _ field: RecognizerTuning.Field, _ help: LocalizedStringKey?
+        _ title: String, _ field: RecognizerTuning.Field, _ help: String?
     ) -> some View {
         // with a `step` the macos slider draws lots of tick marks, so we round the value instead.
         let kind = field.unit

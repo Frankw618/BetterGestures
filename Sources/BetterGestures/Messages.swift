@@ -1,24 +1,43 @@
 import Foundation
 import GestureCore
 
+extension RouteStage {
+    var label: String {
+        switch self {
+        case .capture: "Capture target"
+        case .queue: "Queue"
+        case .resolve: "Locate target window"
+        case .coordinator: "Wait for window coordinator"
+        case .origin: "Identify original window"
+        case .focus: "Check focus"
+        case .activation: "Activate window"
+        case .focusWait: "Wait for focus"
+        case .snapshot: "Check before closing"
+        case .verify: "Verify recipient"
+        case .send: "Send input"
+        case .restore: "Focus return"
+        }
+    }
+}
+
 extension GestureOutcome {
     var label: String {
         switch self {
-        case .pending: String(localized: "Sırada")
-        case .sent: String(localized: "Gönderildi")
-        case .close(let result): [String(localized: "Gönderildi"), result.label].joined(separator: " · ")
+        case .pending: "Queued"
+        case .sent: "Sent"
+        case .close(let result): ["Sent", result.label].joined(separator: " · ")
         case .closeNotSent(let failure, let result):
-            [String(localized: "Gönderilmedi"), failure.label, result.label].joined(separator: " · ")
-        case .preview: String(localized: "Ayarlar önizlemesi")
-        case .disabled: String(localized: "Jestler kapalı")
-        case .timedOut: String(localized: "Süre doldu")
-        case .cancelled: String(localized: "İptal edildi")
-        case .permissionDenied: String(localized: "Erişilebilirlik izni yok")
-        case .targetChanged: String(localized: "Hedef değişti")
-        case .targetUnavailable: String(localized: "Hedef doğrulanamadı")
-        case .focusFailed: String(localized: "Pencere odaklanamadı")
-        case .eventCreationFailed: String(localized: "Giriş olayı oluşturulamadı")
-        case .excludedApplication: String(localized: "Uygulama hariç tutuldu")
+            ["Not sent", failure.label, result.label].joined(separator: " · ")
+        case .preview: "Settings preview"
+        case .disabled: "Gestures disabled"
+        case .timedOut: "Timed out"
+        case .cancelled: "Cancelled"
+        case .permissionDenied: "No Accessibility permission"
+        case .targetChanged: "Window or input changed"
+        case .targetUnavailable: "Target could not be verified"
+        case .focusFailed: "Window could not be focused"
+        case .eventCreationFailed: "Could not create input event"
+        case .excludedApplication: "Excluded application"
         case .rejected(let reason): reason.text
         }
     }
@@ -27,15 +46,15 @@ extension GestureOutcome {
 private extension CloseFocusResult {
     var label: String {
         switch self {
-        case .restored: String(localized: "İlk pencereye dönüldü")
-        case .targetStillVisible: String(localized: "Hedef pencere açık ve odakta bırakıldı")
-        case .alreadyFocused: String(localized: "Hedef zaten odaktaydı")
-        case .originUnavailable: String(localized: "İlk pencere belirlenemedi")
-        case .prompt: String(localized: "İletişim kutusu odakta bırakıldı")
-        case .userChanged: String(localized: "Seçtiğiniz odak korundu")
-        case .originalUnavailable: String(localized: "İlk pencere artık kullanılamıyor")
-        case .unconfirmed: String(localized: "İlk pencerenin odağı doğrulanamadı")
-        case .restoreFailed: String(localized: "İlk pencereye dönüş doğrulanamadı")
+        case .restored: "Original window restored"
+        case .targetStillVisible: "Target window is still open and keeps focus"
+        case .alreadyFocused: "Target already had focus"
+        case .originUnavailable: "Original window could not be identified"
+        case .prompt: "Dialog kept focus"
+        case .userChanged: "Your focus change was preserved"
+        case .originalUnavailable: "Original window no longer available"
+        case .unconfirmed: "Original window focus unconfirmed"
+        case .restoreFailed: "Return to original window unconfirmed"
         }
     }
 }
@@ -99,28 +118,27 @@ enum GestureMeasurement {
     }
 }
 
-/// ui (localized) text for the rejection reasons and warnings the core returns.
-
+/// Display text for recognition failures and configuration warnings.
 extension RejectionReason {
     var text: String {
         switch self {
-        case .extraFingerLanded: return String(localized: "fazladan parmak indi")
-        case .cornerContactChanged: return String(localized: "kenar teması artık avuç içi olarak ayırt edilemiyor")
-        case .anchorLifted: return String(localized: "sabit parmak kalktı")
+        case .extraFingerLanded: return "extra finger touched down"
+        case .cornerContactChanged: return "edge contact could no longer be identified as a resting palm"
+        case .anchorLifted: return "resting finger lifted"
         case .anchorMoved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
-            return String(localized: "sabit parmak kaydı \(a) > \(b)")
+            return "resting finger moved \(a) > \(b)"
         case .tapperMoved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
-            return String(localized: "dokunan parmak kaydı \(a) > \(b)")
+            return "tapping finger moved \(a) > \(b)"
         case .tooLong(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .duration)
-            return String(localized: "süre \(a) > \(b)")
-        case .tapBetweenAnchors: return String(localized: "dokunuş sabit parmakların arasında")
-        case .ambiguousPalm: return String(localized: "avuç içi teması ayırt edilemedi")
+            return "duration \(a) > \(b)"
+        case .tapBetweenAnchors: return "tap landed between resting fingers"
+        case .ambiguousPalm: return "could not distinguish the palm contact"
         case .moved(let value, let limit):
             let (a, b) = GestureMeasurement.comparison(value, limit, as: .distance)
-            return String(localized: "kayma \(a) > \(b)")
+            return "movement \(a) > \(b)"
         }
     }
 }
@@ -129,11 +147,11 @@ extension GestureConfig.Warning {
     var text: String {
         switch self {
         case .unknownGesture(let name):
-            String(localized: "Bilinmeyen jest: \(name)")
+            "Unknown gesture: \(name)"
         case .invalidShortcut(let gesture, let error):
             "\(gesture): \(error.text)"
         case .threeAnchorTipTapsPaused:
-            String(localized: "Üç parmakla basılı tutma etkinken üç sabit parmaklı TipTap atamaları duraklatılır.")
+            "TipTaps with 3 resting fingers are paused while 3-finger Hold is assigned."
         }
     }
 }
@@ -141,10 +159,10 @@ extension GestureConfig.Warning {
 extension KeyShortcut.ParseError {
     var text: String {
         switch self {
-        case .empty: String(localized: "boş kısayol")
-        case .missingKey(let s): String(localized: "tuş yok: “\(s)”")
-        case .unknownToken(let token): String(localized: "bilinmeyen tuş ya da değiştirici: “\(token)”")
-        case .multipleKeys(let s): String(localized: "birden fazla tuş: “\(s)”")
+        case .empty: "empty shortcut"
+        case .missingKey(let s): "no key: “\(s)”"
+        case .unknownToken(let token): "unknown key or modifier: “\(token)”"
+        case .multipleKeys(let s): "more than one key: “\(s)”"
         }
     }
 }

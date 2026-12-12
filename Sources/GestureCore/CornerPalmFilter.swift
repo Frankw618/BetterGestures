@@ -29,7 +29,7 @@ public struct CornerPalmFilter: Sendable {
         case solitary(Candidate, previouslyOverlapping: Bool)
         case awaitingGroup(Candidate, firstFinger: Int)
         case overlapping(Candidate, establishedFingers: Set<Int>)
-        case ignored(Int)
+        case ignored(Int, remaining: Set<Int>)
     }
 
     public enum Transition: Sendable, Equatable {
@@ -44,6 +44,12 @@ public struct CornerPalmFilter: Sendable {
         var previousTime = 0.0
         var previousFrameID = 0
         var groupSince = 0.0
+
+        private mutating func ignore(_ id: Int, in frame: TouchFrame) -> TouchFrame {
+            let effective = frame.ignoringPalm(id)
+            session = .ignored(id, remaining: effective.pressedIDs)
+            return effective
+        }
 
         mutating func process(_ frame: TouchFrame) -> (frame: TouchFrame, transition: Transition) {
             let pressed = frame.pressedTouches
@@ -72,12 +78,17 @@ public struct CornerPalmFilter: Sendable {
             switch session {
             case .interrupted:
                 return (frame.suspendingPalmRecognition(), .none)
-            case .ignored(let id):
+            case .ignored(let id, let remaining):
                 // Keep the identity until lift. Moving an ignored contact must not create a new tap.
-                if pressed.contains(where: { $0.id == id }) { return (frame.ignoringPalm(id), .none) }
+                if pressed.contains(where: { $0.id == id }) {
+                    // Only the ID set is unchanged. Keep this frame's positions, order and phases.
+                    if previousIDs == frame.pressedIDs {
+                        return (frame.ignoringPalm(id, reusingIDs: remaining), .none)
+                    }
+                    return (ignore(id, in: frame), .none)
+                }
                 if let newID = replacement(for: id, in: frame) {
-                    session = .ignored(newID)
-                    return (frame.ignoringPalm(newID), .none)
+                    return (ignore(newID, in: frame), .none)
                 }
             case .solitary(var candidate, let previouslyOverlapping):
                 if let edge = pressed.first(where: { $0.id == candidate.id }), CornerPalmFilter.isEdge(edge) {
@@ -88,10 +99,9 @@ public struct CornerPalmFilter: Sendable {
                     }
                     if now - candidate.restingSince >= 0.1 {
                         if CornerPalmFilter.isolatedEdgeContact(in: pressed)?.id == edge.id {
-                            session = .ignored(edge.id)
                             let transition: Transition = previouslyOverlapping
                                 ? .confirmedOverlappingPalm(edge.id) : .confirmedSolitaryPalm(edge.id)
-                            return (frame.ignoringPalm(edge.id), transition)
+                            return (ignore(edge.id, in: frame), transition)
                         }
                         // One remote fingertip is weak evidence for a side/bottom contact. Keep
                         // the earlier rest evidence but pass both through until a group forms.
@@ -115,8 +125,7 @@ public struct CornerPalmFilter: Sendable {
                     if let first = pressed.first(where: { $0.id == firstID }), CornerPalmFilter.isInward(first, from: edge) {
                         if pressed.count == 2 { return (frame, .none) }
                         if CornerPalmFilter.isolatedEdgeContact(in: pressed)?.id == edge.id {
-                            session = .ignored(edge.id)
-                            return (frame.ignoringPalm(edge.id), .confirmedPreexistingPalm(palm: edge.id, firstFinger: firstID))
+                            return (ignore(edge.id, in: frame), .confirmedPreexistingPalm(palm: edge.id, firstFinger: firstID))
                         }
                     }
                 }
@@ -142,8 +151,7 @@ public struct CornerPalmFilter: Sendable {
                         establishedFingers.isSubset(of: frame.pressedIDs)
                     if now - candidate.restingSince >= 0.1, (addedFingertip || groupRemains),
                        CornerPalmFilter.otherFingersAreGrouped(in: pressed, excluding: edge.id) {
-                        session = .ignored(edge.id)
-                        return (frame.ignoringPalm(edge.id), .confirmedOverlappingPalm(edge.id))
+                        return (ignore(edge.id, in: frame), .confirmedOverlappingPalm(edge.id))
                     }
                     session = .overlapping(candidate, establishedFingers: groupRemains ? establishedFingers : [])
                     return (frame, .none)

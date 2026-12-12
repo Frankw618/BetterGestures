@@ -83,6 +83,7 @@ loader = <<~'RUBY'
     original_capture.call('git', '-C', real_repo, *arguments.drop(3))
   end
   ARGV.replace([ENV.fetch('BG_TEST_OUTPUT'), ENV['BG_TEST_BASELINE']].compact)
+  ARGV << '--pipeline' if ENV['BG_TEST_PIPELINE'] == '1'
   $PROGRAM_NAME = File.join(repo, 'Support/FocusAcceptance/build.rb')
   load $PROGRAM_NAME
 RUBY
@@ -101,7 +102,7 @@ def fixture(root, builder)
   %w[routing_source.rb FixtureRoutingPlatform.swift].each do |name|
     FileUtils.cp(File.expand_path("../Acceptance/#{name}", File.dirname(builder)), File.join(repo, 'Support/Acceptance'))
   end
-  %w[Receiver.m Sender.swift run.zsh report.rb README.md].each do |name|
+  %w[Receiver.m Sender.swift PipelineTrial.swift run.zsh report.rb README.md].each do |name|
     File.write(File.join(support, name), "// original #{name}\n")
   end
   File.write(File.join(repo, 'Sources/GestureCore/Example.swift'), "// original core\n")
@@ -171,8 +172,8 @@ failures = 0
       assert(File.binread(File.join(output, 'fixture/report.rb')) == "// original report.rb\n", 'Matching report validator was not retained')
     end
   end,
-  'frozen baselines pin both archives, select modern outcomes and isolate source lists' => lambda do
-    { '53' => RoutingSource::BUILD_53, '56' => RoutingSource::BUILD_56 }.each do |build, archive_names|
+  'frozen baselines pin all archives, select modern outcomes and isolate source lists' => lambda do
+    { '53' => RoutingSource::BUILD_53, '56' => RoutingSource::BUILD_56, '57' => RoutingSource::BUILD_56, '58' => RoutingSource::BUILD_56 }.each do |build, archive_names|
       Dir.mktmpdir("focus-build-#{build}-") do |root|
         repo = fixture(root, builder)
         archive = File.join(repo, "build.noindex/validation/build-#{build}/source-inputs.zip")
@@ -206,6 +207,26 @@ failures = 0
                  "Incorrect #{variant} compiler inputs")
           original = compiled.fetch(File.join(output, variant, 'ShortcutSender.swift'))
           assert(original.include?('candidate only') == (variant == 'candidate'), 'Live source leaked into frozen baseline')
+        end
+        if %w[56 57 58].include?(build)
+          extra = %w[TouchPipeline TouchPipeline+Live GestureHistory GestureActionDispatcher DebugLogger
+                     NativeDragReleaseTracker StationaryThreeAnchorPress TrackpadFrameSample InputFilter]
+          extra_files = extra.map { |n| "Sources/BetterGestures/#{n}.swift" }
+          extra_files.each { |f| File.write(File.join(repo, f), "// archived #{f}") }
+          File.write(File.join(repo, extra_files.last), "struct TrackpadPress: Sendable {}\n/// Captures a trackpad button press\nevent.post(tap: .cghidEventTap)")
+          system('/usr/bin/zip', '-q', archive, *extra_files, chdir: repo) or raise 'Could not add input files'
+          File.write(protocol, File.read(protocol).sub(digest, Digest::SHA256.file(archive).hexdigest))
+          File.write(File.join(repo, extra_files.first), '// candidate TouchPipeline')
+          dir = File.join(root, 'pipeline')
+          _, error, result = invoke(loader, repo, dir, trace, 'BG_TEST_BASELINE' => build, 'BG_TEST_PIPELINE' => '1')
+          assert(result.success?, "Failed to build both pipeline variants: #{error}")
+          assert(JSON.parse(File.read(File.join(dir, 'inputs.json')))['pipeline'], 'Pipeline mode missing from manifest')
+          %w[baseline candidate].each do |variant|
+            args = JSON.parse(File.read(trace)).find { |c| c['arguments'].include?(File.join(dir, "#{variant.capitalize}Sender.app/Contents/MacOS/sender")) }
+            assert(args['arguments'].include?('PIPELINE_ACCEPTANCE'), 'Missing pipeline condition')
+            assert(args['inputs'].fetch(File.join(dir, variant, 'TouchPipeline.swift')).include?('candidate') == (variant == 'candidate'), 'Wrong input snapshot')
+            assert(!args['inputs'].fetch(File.join(dir, variant, 'InputFilter.swift')).include?('post(tap:'), 'Real event filter linked')
+          end
         end
         File.open(archive, 'ab') { |f| f.write('modified') }
         bad_trace = File.join(root, 'bad-trace')

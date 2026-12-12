@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import Foundation
 
 struct StartupFailure: Error, CustomStringConvertible {
@@ -27,12 +28,18 @@ struct StartupReadiness {
         }
         if let pid, pid != sample.pid { throw StartupFailure("Candidate process changed") }
         pid = sample.pid
-        if bindings == nil || !hasDevice {
-            for line in output.split(separator: "\n") {
-                if line.hasPrefix("[config] "), line.hasSuffix(" gestures loaded") {
-                    bindings = Int(line.split(separator: " ")[1])
-                }
-                if line.hasPrefix("[device] "), line.contains(" family=") { hasDevice = true }
+        // Consume only new complete lines. An empty scan during the observation
+        // invalidates this launch even if the next scan is in the same batch.
+        for line in output.split(separator: "\n") {
+            if line.hasPrefix("[config] "), line.hasSuffix(" gestures loaded") {
+                let count = Int(line.split(separator: " ")[1])
+                if readySince != nil, bindings != count { throw StartupFailure("Binding count changed") }
+                bindings = count
+            } else if line == "[device] no multitouch device found" || line == "[device] listener stopped" {
+                hasDevice = false
+                if readySince != nil { throw StartupFailure("Candidate lost its last touch device") }
+            } else if line.hasPrefix("[device] "), line.contains(" family=") {
+                hasDevice = true
             }
         }
         guard sample.launched, sample.activeTap, bindings != nil, hasDevice else {
@@ -45,10 +52,27 @@ struct StartupReadiness {
     }
 }
 
+/// A test launch can change the preferred copy even after its process exits.
+/// Only a candidate newly registered by this run is eligible for cleanup.
+struct StartupRegistration: Codable, Equatable {
+    let preferred: String?
+    let candidateListed: Bool
+
+    func restore(candidate: String, read: () throws -> Self, unregister: () throws -> Void) throws {
+        var current = try read()
+        if !candidateListed && preferred != candidate && (current.candidateListed || current.preferred == candidate) {
+            try unregister()
+            current = try read()
+        }
+        guard current == self else { throw StartupFailure("LaunchServices did not restore the original application choice") }
+    }
+}
+
 /// The caller owns cleanup even on a failed check. Never activate two listeners.
 struct StartupSession {
     static func verify(restart: Bool, stopDaily: () throws -> Void, runCandidate: () throws -> Void,
-                       stopCandidate: () throws -> Void, resumeDaily: () throws -> Void) throws {
+                       stopCandidate: () throws -> Void, resumeDaily: () throws -> Void,
+                       restoreRegistration: () throws -> Void) throws {
         if restart { try stopDaily() }
         var failures: [String] = []
         do { try runCandidate() } catch { failures.append(String(describing: error)) }
@@ -56,6 +80,7 @@ struct StartupSession {
         if restart {
             do { try resumeDaily() } catch { failures.append("Restore daily app: \(error)") }
         }
+        do { try restoreRegistration() } catch { failures.append("Restore launch choice: \(error)") }
         guard failures.isEmpty else { throw StartupFailure(failures.joined(separator: "\n")) }
     }
 }
@@ -76,6 +101,58 @@ struct StartupAcceptance {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         guard running.count <= 1 else { throw StartupFailure("Multiple listeners are running") }
         return running.first
+    }
+
+    private static func registration(of candidate: URL) -> StartupRegistration {
+        let workspace = NSWorkspace.shared
+        let preferred = workspace.urlForApplication(withBundleIdentifier: bundleID)?.resolvingSymlinksInPath().path
+        let listed = workspace.urlsForApplications(withBundleIdentifier: bundleID).contains {
+            $0.resolvingSymlinksInPath().path == candidate.path
+        }
+        return .init(preferred: preferred, candidateListed: listed)
+    }
+
+    /// Use a fresh process so the post-launch read cannot reuse the preflight's NSWorkspace state.
+    private static func readRegistration(of candidate: URL) throws -> StartupRegistration {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        child.arguments = ["--read-registration", candidate.path]
+        let pipe = Pipe()
+        child.standardOutput = pipe
+        try child.run()
+        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        child.waitUntilExit()
+        guard child.terminationStatus == 0 else { throw StartupFailure("LaunchServices readback failed") }
+        return try JSONDecoder().decode(StartupRegistration.self, from: bytes)
+    }
+
+    private static func retireRegistration(_ candidate: URL, executable: URL, originalID: FileID) throws {
+        guard candidate.path != daily.path, candidate.resolvingSymlinksInPath().path == candidate.path,
+              !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains(where: {
+                  !$0.isTerminated && belongs($0, to: candidate)
+              }), executable.resolvingSymlinksInPath().path == executable.path,
+              try fileID(executable) == originalID else {
+            throw StartupFailure("Candidate changed or is still running. Leaving its registration intact.")
+        }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+        task.arguments = ["-u", candidate.path]
+        try task.run()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw StartupFailure("Failed to unregister test candidate") }
+    }
+
+    private struct FileID: Equatable {
+        let volume: dev_t
+        let inode: ino_t
+    }
+
+    private static func fileID(_ file: URL) throws -> FileID {
+        var value = stat()
+        guard lstat(file.path, &value) == 0, value.st_mode & S_IFMT == S_IFREG else {
+            throw StartupFailure("Could not identify candidate executable")
+        }
+        return FileID(volume: value.st_dev, inode: value.st_ino)
     }
 
     private static func activeTap(_ pid: pid_t) -> Bool {
@@ -119,6 +196,20 @@ struct StartupAcceptance {
         guard process.terminationStatus == 0 else { throw StartupFailure("LaunchServices failed to open \(app.path)") }
     }
 
+    /// A normal open intentionally shows Settings when the menu icon is
+    /// hidden. Restore a background listener using its existing login behavior.
+    private static func resumeBackgroundListener() throws {
+        guard try listener() == nil else { throw StartupFailure("Another listener appeared") }
+        let options = NSWorkspace.OpenConfiguration()
+        options.activates = false
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        event.setParam(NSAppleEventDescriptor(enumCode: AEKeyword(keyAELaunchedAsLogInItem)),
+                       forKeyword: AEKeyword(keyAEPropData))
+        options.appleEvent = event
+        NSWorkspace.shared.openApplication(at: daily, configuration: options) { _, _ in }
+    }
+
     private static func run() throws {
         guard CommandLine.arguments.count == 3 else { throw StartupFailure("Expected candidate and result paths") }
         let candidate = URL(fileURLWithPath: CommandLine.arguments[1]).resolvingSymlinksInPath()
@@ -137,7 +228,11 @@ struct StartupAcceptance {
             throw StartupFailure("No existing configuration. Use make verify-build for offline checks.")
         }
         let configBefore = try Data(contentsOf: config)
+        let registration = try readRegistration(of: candidate)
+        let executable = candidate.appendingPathComponent("Contents/MacOS/BetterGestures")
+        let originalID = try fileID(executable)
         let originalTap = original.map { activeTap($0.processIdentifier) } ?? false
+        let wasBackground = original?.activationPolicy == .accessory
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -145,6 +240,7 @@ struct StartupAcceptance {
         try Data().write(to: output, options: .withoutOverwriting)
         let began = ProcessInfo.processInfo.systemUptime
         var state = StartupReadiness()
+        var consumed = 0
         var owned: NSRunningApplication?
         var restoredPID: pid_t?
         var stoppedAt: TimeInterval?
@@ -165,7 +261,11 @@ struct StartupAcceptance {
                     StartupReadiness.Sample(pid: $0.processIdentifier, launched: $0.isFinishedLaunching,
                                             activeTap: activeTap($0.processIdentifier))
                 }
-                let text = state.readySince == nil ? (try String(contentsOf: output, encoding: .utf8)) : ""
+                let bytes = try Data(contentsOf: output)
+                guard bytes.count >= consumed else { throw StartupFailure("Startup output truncated") }
+                let end = bytes[consumed...].lastIndex(of: 10).map { $0 + 1 } ?? consumed
+                let text = String(decoding: bytes[consumed..<end], as: UTF8.self)
+                if sample != nil { consumed = end }
                 return try state.observe(sample, at: ProcessInfo.processInfo.systemUptime, output: text)
             }
         }, stopCandidate: {
@@ -175,11 +275,13 @@ struct StartupAcceptance {
             }
             guard try listener() == nil else { throw StartupFailure("A listener is still running") }
         }, resumeDaily: {
-            try launch(daily)
+            if wasBackground { try resumeBackgroundListener() }
+            else { try launch(daily) }
             var readyAt: TimeInterval?
             try wait(seconds: 10, failure: "Daily listener did not return") {
                 guard let app = try listener(), belongs(app, to: daily), app.isFinishedLaunching,
-                      !originalTap || activeTap(app.processIdentifier) else {
+                      !originalTap || activeTap(app.processIdentifier),
+                      !wasBackground || app.activationPolicy == .accessory else {
                     readyAt = nil
                     return false
                 }
@@ -188,20 +290,33 @@ struct StartupAcceptance {
                 restoredPID = app.processIdentifier
                 return now - (readyAt ?? now) >= 3
             }
+        }, restoreRegistration: {
+            try registration.restore(candidate: candidate.path, read: { try readRegistration(of: candidate) },
+                                     unregister: { try retireRegistration(candidate, executable: executable, originalID: originalID) })
         })
         guard try Data(contentsOf: config) == configBefore else { throw StartupFailure("Configuration changed") }
         guard let pid = state.pid, let bindings = state.bindings, let start = state.readySince,
               let stoppedAt else { throw StartupFailure("No startup observations") }
         var receipt: [String: Any] = ["pid": pid, "candidate": candidate.path, "bindingsLoaded": bindings,
             "touchDevice": state.hasDevice, "enabledSessionTap": true, "observationSeconds": stoppedAt - start,
-            "candidateExited": true, "configurationUnchanged": true, "duration": ProcessInfo.processInfo.systemUptime - began]
-        if let restoredPID { receipt["dailyPID"] = restoredPID }
+            "candidateExited": true, "configurationUnchanged": true, "launchChoiceUnchanged": true,
+            "duration": ProcessInfo.processInfo.systemUptime - began]
+        if let restoredPID {
+            receipt["dailyPID"] = restoredPID
+            receipt["resumedInBackground"] = wasBackground
+        }
         try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
             .write(to: result, options: .withoutOverwriting)
         print("Signed candidate launched, detected a trackpad, retained the event tap and exited normally.")
     }
 
     static func main() {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-registration" {
+            let candidate = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
+            guard let raw = try? JSONEncoder().encode(registration(of: candidate)) else { exit(1) }
+            FileHandle.standardOutput.write(raw)
+            return
+        }
         do { try run() } catch {
             FileHandle.standardError.write(Data("Startup verification failed: \(error)\n".utf8))
             exit(1)

@@ -77,6 +77,12 @@ public enum GestureAction: Equatable, Sendable {
         }
     }
 
+    /// Posting and the single asynchronous completion must agree on this exact chord.
+    public var isPointerClose: Bool {
+        guard case .focusedShortcut(let key) = self else { return false }
+        return key.sameKeys(as: .commandW)
+    }
+
     public var text: String {
         switch self {
         case .shortcut(let shortcut): shortcut.text

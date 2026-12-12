@@ -12,9 +12,15 @@ struct CommandClickSender: Sendable {
     }
     var trusted: @Sendable () -> Bool = { Accessibility.isTrusted }
     var foreground: @Sendable () -> (pid_t?, String?) = ActionContext.foreground
+    var inputStamp: @Sendable () -> CloseWindowEnvironment.InputStamp = CloseWindowEnvironment.inputStamp
     var post: @Sendable (CGEvent) -> Void = ShortcutRoutingPlatform.postGlobal
 
-    func prepare(at point: CGPoint, check: DispatchCheck) -> ShortcutSender.Prepared {
+    func prepare(point readPoint: () -> CGPoint?, check: DispatchCheck) -> ShortcutSender.Prepared {
+        let input = inputStamp()
+        guard let point = readPoint(), check.current() else {
+            check.context.trace?.mark("pointer.unavailable")
+            return { check.outcome(false, otherwise: .targetUnavailable) }
+        }
         check.context.trace?.mark("stack.begin")
         guard let windows = stack(point), check.current() else {
             check.context.trace?.mark("stack.unavailable")
@@ -22,11 +28,13 @@ struct CommandClickSender: Sendable {
         }
         check.context.trace?.mark("stack.end")
         let original = capture(point, check)
-        return { performCommandClick(at: point, windows: windows, original: original, check: check) }
+        return { performCommandClick(at: point, windows: windows, original: original, input: input, check: check) }
     }
 
     private func performCommandClick(at point: CGPoint, windows: [PendingWindowShortcut.Window],
-                                     original: @Sendable () -> PointerClickTarget?, check: DispatchCheck) -> GestureOutcome {
+                                     original: @Sendable () -> PointerClickTarget?, input: CloseWindowEnvironment.InputStamp,
+                                     check: DispatchCheck) -> GestureOutcome {
+        check.context.enter(.resolve)
         guard check.allowed(trusted: trusted, foreground: foreground), let target = original(), check.current() else {
             check.context.trace?.mark("click.unavailable")
             return check.outcome(false, otherwise: .targetUnavailable)
@@ -37,13 +45,18 @@ struct CommandClickSender: Sendable {
         if let reason = ActionContext.windowOwnerDenial(listed, excluded: excluded) { return check.outcome(false, otherwise: reason) }
 
         return Self.postCommandClick(at: point, check: check, canClick: {
-            check.context.trace?.mark("click.verify.begin")
-            defer { check.context.trace?.mark("click.verify.end") }
+            check.context.enter(.verify)
+            defer { check.context.trace?.mark("verify.end") }
             let hit = capture(point, check)()
             guard hit == target, target.matchesStack(windows, stack(point)) else {
                 return check.reject(.targetChanged)
             }
-            return check.allowed(trusted: trusted, foreground: foreground)
+            guard check.allowed(trusted: trusted, foreground: foreground) else { return false }
+            // A new physical press takes precedence even if the same window
+            // still covers the point. The initiating press and its up are safe.
+            guard !inputStamp().hasMouseChange(since: input) else { return check.reject(.targetChanged) }
+            check.context.enter(.send)
+            return check.current()
         }, post: post)
     }
 

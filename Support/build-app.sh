@@ -58,15 +58,6 @@ xcrun actool "$ROOT/Support/BetterGestures.icon" --compile "$RESOURCES" \
     --output-partial-info-plist "$work/icon-info.plist" --output-format human-readable-text --warnings --errors
 (cd "$work" && /usr/libexec/PlistBuddy -c 'Merge icon-info.plist' "$APP/Contents/Info.plist")
 
-# Compile the string catalog into .lproj files (xcstringstool comes with Xcode).
-if xcrun --find xcstringstool >/dev/null 2>&1; then
-    xcrun xcstringstool compile Support/Localizable.xcstrings --output-directory "$RESOURCES"
-    # keys are turkish; without tr.lproj the system picks english for turkish users.
-    mkdir -p "$RESOURCES/tr.lproj"
-else
-    echo "warning: xcstringstool not found (comes with xcode); the app will only be in turkish" >&2
-fi
-
 codesign --force $SIGN_FLAGS --sign "$SIGN_IDENTITY" "$APP"
 
 xcrun swift "$ROOT/Support/publish-app.swift" "$APP" "$OUTPUT/BetterGestures.app"

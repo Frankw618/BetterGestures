@@ -32,6 +32,20 @@ struct StartupAcceptanceTests {
         let evidence = config + "\n" + device
         var missingDevice = StartupReadiness()
         let emptyScan = config + "\n[device] no multitouch device found"
+        for output in [emptyScan, emptyScan + "\n" + device, "[device] listener stopped\n" + device,
+                       "[config] 0 gestures loaded"] {
+            var state = StartupReadiness()
+            check(try !state.observe(ready, at: 0, output: evidence), "Initial sample")
+            do {
+                _ = try state.observe(ready, at: 3, output: output)
+                check(false, "Lost device during observation, including a short drop between polls")
+            } catch is StartupFailure {}
+        }
+        var lateTap = StartupReadiness()
+        let offline = Sample(pid: 42, launched: true, activeTap: false)
+        check(try !lateTap.observe(offline, at: 0, output: evidence), "No tap")
+        check(try !lateTap.observe(ready, at: 1, output: emptyScan), "Stale device")
+        check(lateTap.readySince == nil && !lateTap.hasDevice, "Last scan must win before readiness")
         for t in [0.0, 12.0] {
             check(try !missingDevice.observe(ready, at: t, output: emptyScan), "Empty scan counted as a device")
         }
@@ -56,8 +70,8 @@ struct StartupAcceptanceTests {
 
     static func sessions() throws {
         for restart in [false, true] {
-            let steps = restart ? ["stopDaily", "runCandidate", "stopCandidate", "resumeDaily"]
-                                : ["runCandidate", "stopCandidate"]
+            let steps = restart ? ["stopDaily", "runCandidate", "stopCandidate", "resumeDaily", "restoreRegistration"]
+                                : ["runCandidate", "stopCandidate", "restoreRegistration"]
             let fallible = steps.filter { $0 != "stopDaily" }
             // Exercise every combination, including simultaneous startup, cleanup and restore failures.
             for mask in 0..<(1 << fallible.count) {
@@ -70,7 +84,8 @@ struct StartupAcceptanceTests {
                 do {
                     try StartupSession.verify(restart: restart, stopDaily: { try step("stopDaily") },
                         runCandidate: { try step("runCandidate") }, stopCandidate: { try step("stopCandidate") },
-                        resumeDaily: { try step("resumeDaily") })
+                        resumeDaily: { try step("resumeDaily") },
+                        restoreRegistration: { try step("restoreRegistration") })
                     check(failures.isEmpty, "Unexpected success after \(failures)")
                 } catch let error as StartupFailure {
                     check(!failures.isEmpty && failures.allSatisfy { error.description.contains($0) },
@@ -81,10 +96,49 @@ struct StartupAcceptanceTests {
         }
     }
 
+    static func registrations() throws {
+        let prior = StartupRegistration(preferred: "/daily.app", candidateListed: false)
+        let candidate = "/isolated.app"
+        for current in [StartupRegistration(preferred: candidate, candidateListed: true),
+                        StartupRegistration(preferred: candidate, candidateListed: false),
+                        StartupRegistration(preferred: "/daily.app", candidateListed: true)] {
+            var state = current
+            var removed = 0
+            try prior.restore(candidate: candidate, read: { state }, unregister: {
+                removed += 1
+                state = prior
+            })
+            check(removed == 1 && state == prior, "A new test entry must be retired, even when missing from one lookup")
+        }
+        for original in [prior, StartupRegistration(preferred: candidate, candidateListed: true),
+                         StartupRegistration(preferred: "/daily.app", candidateListed: true)] {
+            try original.restore(candidate: candidate, read: { original }) {
+                check(false, "An unchanged or pre-existing entry must not be removed")
+            }
+        }
+        for listed in [true, false] {
+            let initial = StartupRegistration(preferred: "/daily.app", candidateListed: listed)
+            let stale = StartupRegistration(preferred: candidate, candidateListed: true)
+            var removed = 0
+            do {
+                try initial.restore(candidate: candidate, read: { stale }) { removed += 1 }
+                check(false, "A correct running PID cannot excuse a different next-launch path")
+            } catch is StartupFailure {}
+            check(removed == (listed ? 0 : 1), "Registration ownership must be preserved")
+        }
+        do {
+            try prior.restore(candidate: candidate, read: { .init(preferred: "/other.app", candidateListed: false) }) {
+                check(false, "Must not touch unrelated registrations")
+            }
+            check(false, "Do not hide an unexpected default change")
+        } catch is StartupFailure {}
+    }
+
     static func main() {
         do {
             try readiness()
             try sessions()
+            try registrations()
             print("PASS: offline startup readiness, cleanup and daily listener restoration")
         } catch {
             check(false, "Unexpected startup error: \(error)")

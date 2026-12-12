@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import GestureCore
 import os
 
@@ -86,6 +87,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     private func begin(_ target: Window, _ capturedInput: Environment.InputStamp, _ check: DispatchCheck,
                        permitsRoute: () -> Bool,
                        _ completion: @escaping Completion) -> GestureOutcome {
+        check.context.enter(.verify)
         guard check.allowed(), permitsRoute() else { return check.outcome(false, otherwise: .cancelled) }
         let env = environment(target, until: check.deadline, while: check.current)
         let pointer = PointerWindow(target: target, until: check.deadline, canContinue: check.current)
@@ -100,13 +102,14 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             return .targetChanged
         }
 
-        check.context.trace?.mark("origin.begin")
+        check.context.enter(.origin)
         let captureDeadline = min(check.deadline, .now() + .milliseconds(90))
         let actualOrigin: Environment.Origin?
         let captured = environment(target, until: captureDeadline, while: check.current).captureOrigin(since: input)
         check.context.trace?.mark("origin.end")
         switch captured {
         case .value(let verified): actualOrigin = verified
+        case .unavailable(.axError(AXError.apiDisabled.rawValue)): return .permissionDenied
         case .unavailable: actualOrigin = nil
         case .selectionChanged: return .targetChanged
         }
@@ -122,9 +125,9 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             }
             return live == front || live == target.pid
         }
-        check.context.trace?.mark("focus.begin")
+        check.context.enter(.focus)
         let ready = pointer.focus(while: check.current, permitsActivation: {
-            check.context.trace?.mark("activation.check")
+            check.context.enter(.activation)
             guard permitsInput(), permitsRoute() else { return false }
             if !attempted {
                 if let actualOrigin { return env.focusedWindow() == actualOrigin.window }
@@ -132,7 +135,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                 return !Environment.inputStamp().hasKeyChange(since: input)
             }
             return true
-        }, willWrite: { step in
+        }, beforeRetry: { check.permitsFocusRetry($0, since: input, presence: env.targetPresence) }, willWrite: { step in
             check.context.trace?.mark("activation.write")
             guard step == .makeMain else { return }
             attempted = true
@@ -161,7 +164,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         let needsReturn = (attempted || inherited != nil) && origin != nil && origin?.window != target
         let snapshot: Environment.TargetSnapshot?
         if needsReturn {
-            check.context.trace?.mark("snapshot.begin")
+            check.context.enter(.snapshot)
             snapshot = environment(target, until: min(check.deadline, .now() + .milliseconds(90)),
                                    while: check.current).targetSnapshot()
             check.context.trace?.mark("snapshot.end")
@@ -178,7 +181,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         let flags = ShortcutRoutingPlatform.closeModifierFlags
         var verifiedInput = input
         func readyToPost() -> Bool {
-            check.context.trace?.mark("verify.begin")
+            check.context.enter(.verify)
             defer { check.context.trace?.mark("verify.end") }
             let before = Environment.inputStamp()
             if let inherited, !inherited.observation.isValid(allowing: target, until: check.deadline,
@@ -192,6 +195,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             verifiedInput = before
             guard ShortcutRoutingPlatform.closeModifierFlags.contains(.maskCommand) == flags.contains(.maskCommand)
             else { return check.reject(.cancelled) }
+            check.context.enter(.send)
             return check.current()
         }
         let sent = KeyboardEventSender.postShortcut(.commandW, heldFlags: flags, beforeModifiers: readyToPost,
@@ -203,9 +207,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                 event.timestamp = DispatchTime.now().uptimeNanoseconds
                 ShortcutRoutingPlatform.post(event, recipient: target.pid)
             })
-        check.context.trace?.mark("chord.end")
         guard sent else { observation?.stop(); return failed(.eventCreationFailed) }
-        Self.log.notice("posted Command-W pid=\(target.pid) window=\(target.id) activated=\(attempted)")
+        if check.context.trace != nil { Self.log.notice("posted Command-W pid=\(target.pid) window=\(target.id) activated=\(attempted)") }
         if let previous { finish(previous, inherited == nil ? .userChanged : .unconfirmed) }
         clearContinuation()
         guard attempted || inherited != nil else { return .close(.alreadyFocused) }
@@ -401,7 +404,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         guard active?.id == job.id else { return }
         active = nil
         if !keepOrigin && continuation?.jobID == job.id { clearContinuation() }
-        Self.log.notice("finished Command-W pid=\(job.target.pid) window=\(job.target.id) originPID=\(job.origin.window.pid) originWindow=\(job.origin.window.id) result=\(result.rawValue, privacy: .public)")
+        if job.context.trace != nil { Self.log.notice("finished Command-W pid=\(job.target.pid) window=\(job.target.id) originPID=\(job.origin.window.pid) originWindow=\(job.origin.window.id) result=\(result.rawValue, privacy: .public)") }
         job.finish(.close(result))
     }
 

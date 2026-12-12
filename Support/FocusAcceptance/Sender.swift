@@ -11,6 +11,7 @@ enum Probe {
         var pid: pid_t
         var window: CGWindowID
         var point: CGPoint
+        var localClick: CGPoint?
     }
     struct State: Sendable {
         var target: Target?
@@ -46,16 +47,36 @@ enum Probe {
     static func recordWindowListRead() { state.withLock { $0.windowListReads += 1 } }
     static func recordHit() {}
     static func recordFocus() {}
-    static func rejectGlobal(_ event: CGEvent) { state.withLock { $0.deniedPosts += 1 } }
+    static func rejectGlobal(_ event: CGEvent) {
+        #if PIPELINE_ACCEPTANCE
+        // Even the global click path can only post to the dedicated receiver PID.
+        if let target = state.withLock({ $0.target }), let point = target.localClick,
+           event.type == .leftMouseDown || event.type == .leftMouseUp,
+           event.getIntegerValueField(.eventSourceUserData) == CommandClickSender.eventTag,
+           event.location == target.point, event.flags == .maskCommand,
+           event.getIntegerValueField(.mouseEventClickState) == 1,
+           let routed = NSEvent.mouseEvent(with: event.type == .leftMouseDown ? .leftMouseDown : .leftMouseUp,
+                location: point, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: Int(target.window), context: nil, eventNumber: target.trial, clickCount: 1, pressure: 1)?.cgEvent {
+            // Use the verified window number for local AppKit delivery. The production
+            // click pair is validated above, before adapting it for this PID-only sink.
+            routed.location = event.location
+            state.withLock { if $0.targetResolved == nil { $0.targetResolved = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) } }
+            post(routed, recipient: target.pid)
+            return
+        }
+        #endif
+        state.withLock { $0.deniedPosts += 1 }
+    }
     static func post(_ event: CGEvent, recipient: pid_t) {
         guard let target = state.withLock({ $0.target }), recipient == target.pid,
-              accepts(recipient), [.keyDown, .keyUp, .flagsChanged].contains(event.type) else {
+              accepts(recipient), (target.localClick != nil ? [.leftMouseDown, .leftMouseUp] : [.keyDown, .keyUp, .flagsChanged]).contains(event.type) else {
             state.withLock { $0.deniedPosts += 1 }
             return
         }
         // This is the only event sink. It never posts to a global event tap.
         event.setIntegerValueField(.eventSourceUserData, value: Int64(0x4247462900000000 | UInt64(target.trial)))
-        let isMainKey = event.type == .keyDown
+        let isMainKey = event.type == .keyDown || event.type == .leftMouseDown
         let beforePost = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         event.postToPid(recipient)
         state.withLock { s in
@@ -301,7 +322,7 @@ enum Probe {
         #endif
         guard ["baseline", "candidate"].contains(version),
               var trial = Int(CommandLine.arguments[3]), let repeats = Int(CommandLine.arguments[4]),
-              trial > 0, trial < 100_000, (1...20).contains(repeats), ["matrix", "benchmark"].contains(phase),
+              trial > 0, trial < 100_000, (1...20).contains(repeats),
               let receiver = read("receiver.json"),
               let pid = receiver["pid"] as? Int32, Probe.accepts(pid),
               let host = read("host.json"), let hostPID = host["pid"] as? Int32,
@@ -311,6 +332,13 @@ enum Probe {
             throw Failure.failed("Invalid fixture identity or arguments")
         }
         let firstTrial = trial
+        #if PIPELINE_ACCEPTANCE
+        if phase == "interactions" {
+            try interactions(version: version, first: firstTrial, repeats: repeats, pid: pid)
+            return
+        }
+        #endif
+        guard ["matrix", "benchmark"].contains(phase) else { throw Failure.failed("Unsupported phase") }
         let scenarios = phase == "matrix"
             ? ["ordinary", "sibling", "empty", "custom", "sheet", "panel", "noValue", "noValue-sibling",
                "noValue-blocked", "noValue-sheet-parent", "noValue-panel-sibling", "noValue-panel", "noValue-host-panel", "noValue-unlisted",
@@ -362,6 +390,14 @@ enum Probe {
                 let unlisted = scenario == "noValue-unlisted"
                 let ax = axSnapshot(pid: pid, checkWindowList: unlisted)
                 let frontBefore = foregroundPID()
+                if scenario == "sibling" || scenario == "noValue-sibling" {
+                    // The ready packet can predate a delayed AppKit key-window change.
+                    guard frontBefore == pid, observed.receiver["keyWindow"] as? UInt32 == initialKeyWindow,
+                          ax["validWindowIdentity"] as? Bool == true, ax["appWindowPID"] as? Int32 == pid,
+                          ax["appWindowNumber"] as? UInt32 == initialKeyWindow, ax["frontmostValue"] as? Bool == true else {
+                        throw Failure.failed("Sibling lost keyboard focus before trial \(trial)")
+                    }
+                }
                 if isPanel, frontBefore != hostPID {
                     throw Failure.failed("Fixture failed to create a cross-process nonactivating panel")
                 }
@@ -439,12 +475,17 @@ enum Probe {
                 guard hit == window else { throw Failure.failed("Controlled point does not hit requested window in \(scenario)") }
                 let target = Probe.Target(trial: trial, pid: pid, window: window, point: point)
                 Probe.state.withLock { $0 = .init(target: target) }
+                #if PIPELINE_ACCEPTANCE
+                guard phase == "benchmark" else { throw Failure.failed("Expected benchmark") }
+                let pipeline = PipelineTrial(foreground: frontBefore, shortcut: shortcut)
+                #else
                 // Production checks a local generation under a lock. Keep the same cost here;
                 // permits/post independently verify the fixture receiver before focus and input.
                 let context = ActionContext(excludedBundleIDs: [], frontmostPID: frontBefore,
                     requiresOriginalForeground: false, isCurrent: {
                         Probe.state.withLock { $0.target?.trial == target.trial }
                     })
+                #endif
                 // The two modifier edges preserve non-key session flags. The main
                 // key must carry only Command, regardless of those ambient bits.
                 let modifierMask = UInt64(NSEvent.ModifierFlags.deviceIndependentFlagsMask.rawValue)
@@ -460,11 +501,17 @@ enum Probe {
                 let ambient = try ambientFlags()
                 let startedUptime = ProcessInfo.processInfo.systemUptime
                 let started = DispatchTime.now().uptimeNanoseconds
+                #if PIPELINE_ACCEPTANCE
+                let frameStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                let (terminal, routeStarted, captureReturned) = try pipeline.dispatch()
+                let outcome = terminal.outcome
+                #else
                 let deadline = DispatchTime.now() + .milliseconds(500)
                 let routeStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let prepared = ShortcutSender.capture(.focusedShortcut(shortcut), context: context, until: deadline)
                 let captureReturned = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let outcome = prepared()
+                #endif
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
                 #if CLOSE_FOCUS_CANDIDATE
                 let sent = outcome.sentShortcut
@@ -534,6 +581,15 @@ enum Probe {
                           routeStarted <= captureReturned, captureReturned <= resolved, resolved <= first,
                           first <= main, main <= received else { throw Failure.failed("Missing or unordered timing markers") }
                     func ms(_ start: UInt64, _ end: UInt64) -> Double { Double(end - start) / 1_000_000 }
+                    #if PIPELINE_ACCEPTANCE
+                    guard frameStarted <= routeStarted, let capture = terminal.timing.capture,
+                          let queue = terminal.timing.queue, let dispatch = terminal.timing.dispatch else {
+                        throw Failure.failed("Incomplete pipeline timing")
+                    }
+                    result["pipelineMS"] = ["recognition": terminal.timing.recognition * 1000,
+                        "capture": capture * 1000, "queue": queue * 1000, "dispatch": dispatch * 1000,
+                        "frameToReceiver": ms(frameStarted, received)]
+                    #endif
                     result["stagesMS"] = [
                         "captureCall": ms(routeStarted, captureReturned),
                         "targetResolved": ms(routeStarted, resolved),

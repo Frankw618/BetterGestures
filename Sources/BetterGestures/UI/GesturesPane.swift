@@ -11,16 +11,16 @@ struct GesturesPane: View {
         Form {
             Section {
                 Toggle(isOn: $state.isEnabled) {
-                    Text("Jestler etkin")
+                    Text("Gestures enabled")
                     Text(state.isSettingsKey
-                         ? "Atadığınız bir jesti deneyin. Kısayolu çalıştırmadan ilgili satır vurgulanır."
-                         : "Tanınan jestler atanan kısayolu gönderir.")
+                         ? "Try an assigned gesture to highlight its row and preview its shortcut."
+                         : "Recognized gestures send their assigned shortcut.")
                 }
                 .toggleStyle(.switch)
-                .accessibilityLabel("Jestler etkin")
+                .accessibilityLabel("Gestures enabled")
                 if let error = state.configError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-                    Button("Yeniden yükle") { state.reloadConfig() }
+                    Button("Reload") { state.reloadConfig() }
                 }
                 if !state.isAccessibilityTrusted {
                     PermissionWarning(state: state)
@@ -126,12 +126,12 @@ struct PermissionWarning: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Erişilebilirlik izni yok")
-                Text("İzin verilmeden kısayollar gönderilemez.").font(.caption).foregroundStyle(.secondary)
+                Text("No Accessibility permission")
+                Text("Shortcuts can’t be sent without permission.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("İzin iste") { state.requestAccessibility() }
-            Button("Ayarları aç") { state.openAccessibilitySettings() }
+            Button("Request Permission") { state.requestAccessibility() }
+            Button("Open Settings") { state.openAccessibilitySettings() }
         }
     }
 }

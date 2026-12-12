@@ -37,15 +37,15 @@ private struct MenuContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Toggle("Jestler etkin", isOn: $state.isEnabled)
+        Toggle("Gestures enabled", isOn: $state.isEnabled)
         if let error = state.configError {
             Button { openSettings() } label: { Label(error, systemImage: "exclamationmark.triangle") }
         }
         if !state.isAccessibilityTrusted {
-            Button("⚠︎ Erişilebilirlik izni gerekli…") { openSettings() }
+            Button("⚠︎ Accessibility permission required…") { openSettings() }
         }
         if hotKeys.bindings.contains(where: { $0.registrationError != nil }) || hotKeys.launchError != nil {
-            Menu("Uygulama kısayolları") {
+            Menu("Application Shortcuts") {
                 ForEach(hotKeys.bindings) { binding in
                     if let error = binding.registrationError {
                         Text(verbatim: "\(binding.keys) · \(binding.appName) — \(error)")
@@ -53,22 +53,22 @@ private struct MenuContent: View {
                 }
                 if let error = hotKeys.launchError { Text(verbatim: error) }
                 if hotKeys.bindings.contains(where: { $0.registrationError != nil }) {
-                    Button("Yeniden dene") { hotKeys.registerMissing() }
+                    Button("Retry Registration") { hotKeys.registerMissing() }
                 }
             }
         }
         if let last = state.lastRecognized {
-            Text("Son jest: \(last.gesture.title)")
+            Text("Last gesture: \(last.gesture.title)")
         }
 
         Divider()
 
-        Button("Ayarlar…") { openSettings() }
+        Button("Settings…") { openSettings() }
             .keyboardShortcut(",")
 
         Divider()
 
-        Button("Çıkış") { NSApplication.shared.terminate(nil) }
+        Button("Quit") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
     }
 

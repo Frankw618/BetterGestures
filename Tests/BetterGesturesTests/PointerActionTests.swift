@@ -8,6 +8,20 @@ import os
 @testable import BetterGestures
 
 struct PointerActionTests {
+    @Test(arguments: [true, false])
+    func clickBeforeFinalFocusReadCancelsBorrowedAndOwnedChords(borrowed: Bool) throws {
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 12, requiresOriginalForeground: false,
+                                    isCurrent: { true })
+        let now = CloseWindowEnvironment.inputStamp()
+        let prior = CloseWindowEnvironment.InputStamp(leftDown: now.leftDown, rightDown: now.rightDown &- 1,
+                                                     otherDown: now.otherDown, keyDown: now.keyDown)
+        let result = try ShortcutRouter.postFocusedShortcut(KeyShortcut(parsing: "cmd+]"),
+            check: .init(context, .now() + .seconds(1)), heldFlags: { borrowed ? .maskCommand : [] },
+            focus: { _, _ in true }, verifyRoute: { true }, capturedInput: prior,
+            trusted: { true }, post: { _ in Issue.record("A click preempted this chord") })
+        #expect(result == .targetChanged)
+    }
+
     @Test(arguments: [false, true])
     func aDetachedToolbarThatLosesItsHostAfterFocusingEmitsNoKey(holdingCommand: Bool) throws {
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 12, requiresOriginalForeground: false,
@@ -134,8 +148,7 @@ struct PointerActionTests {
                                     requiresOriginalForeground: true, isCurrent: { true })
         let claimed = OSAllocatedUnfairLock(initialState: false)
         var edges: [CGEventType] = []
-        let outcome = ShortcutRouter.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), context: context,
-            until: .now() + .seconds(2), heldFlags: [], trusted: {
+        let outcome = ShortcutRouter.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), check: DispatchCheck(context, .now() + .seconds(2)), heldFlags: [], trusted: {
                 !(denial == .permissionDenied && claimed.withLock { $0 })
             }, foreground: {
                 guard claimed.withLock({ $0 }) else { return (10, "original") }
@@ -157,7 +170,7 @@ struct PointerActionTests {
         var edges: [CGEventType] = []
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: true, isCurrent: { true })
         let deadline = DispatchTime.now() + .seconds(4)
-        let result = ShortcutRouter.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), context: context, until: deadline,
+        let result = ShortcutRouter.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), check: DispatchCheck(context, deadline),
             heldFlags: [], trusted: { true }, foreground: { (10, "original") },
             keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
             validationQueue: queue, postEvent: { edges.append($0.type) })

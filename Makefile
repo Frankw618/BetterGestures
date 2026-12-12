@@ -5,7 +5,7 @@ INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
-.PHONY: app verify verify-build install install-built rollback run settings debug logs test test-tools test-packaging clean stop strings release
+.PHONY: app verify verify-build install install-built rollback run settings debug logs test test-tools test-packaging clean stop release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
@@ -71,16 +71,6 @@ test-packaging: test-tools
 # universal, developer id signed, notarized zip in build.noindex/ for a github release (see Support/release.sh).
 release:
 	./Support/release.sh
-
-# add ui strings from the code to Support/Localizable.xcstrings (new keys in, stale ones marked).
-# translate them in xcode or by editing the json.
-strings:
-	@set -e; work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
-	    mkdir "$$work/strings"; \
-	    swift build --build-system native --scratch-path "$$work/build" --product "$(APP_NAME)" \
-	        -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$$work/strings"; \
-	    set -- "$$work"/strings/*.stringsdata; test -f "$$1"; \
-	    xcrun xcstringstool sync Support/Localizable.xcstrings --stringsdata "$$@"
 
 stop:
 	xcrun swift Support/publish-app.swift --quit "$(INSTALLED_APP)"

@@ -12,7 +12,11 @@ safe.concat(interruptions + %w[native-tab-presentation-change])
 bindings = %w[binding-same-off binding-same-on binding-cross-off binding-cross-on binding-shift-w]
 safe.concat(bindings)
 raise 'unknown scenario' unless (ARGV - safe).empty?
+abort 'Duplicate scenario: select each case once.' unless ARGV.uniq == ARGV
 manifest = JSON.parse(File.read(File.join(out,'inputs.json')))
+if manifest['mode'] == 'prototype' ? ARGV != ['unprotected'] : ARGV.include?('unprotected')
+  abort 'The unprotected control must run alone in prototype mode.'
+end
 abort 'Binding trials require the production sender.' unless (ARGV & bindings).empty? || manifest['mode'] == 'production'
 abort 'Input-interruption trials require production or the build 44 counter binding.' if !(ARGV & interruptions).empty? && !%w[production baseline44].include?(manifest['mode'])
 history = %w[fenced-late fenced-user-selected retained-order-out]

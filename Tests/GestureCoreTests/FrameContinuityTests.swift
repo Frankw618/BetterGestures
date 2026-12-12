@@ -9,6 +9,30 @@ struct FrameContinuityTests {
     }
     private let trio = [1, 2, 3]
 
+    @Test func sharingIDsNeverSharesPositionPhasePalmOrContactContinuity() {
+        var previous: TouchFrame?
+        var control = GestureRecognizer(), candidate = GestureRecognizer()
+        var basePalm = CornerPalmFilter(), newPalm = CornerPalmFilter()
+        let frames = [[1, 2], [1, 2], [2, 1], [1, 1], [1, 3], [], [1], [1], [1, 2, 3], [1, 2], []]
+        for round in 0..<12 {
+            for (n, ids) in frames.enumerated() {
+                let device = UInt64(round % 2)
+                let points = ids.map { TouchPoint(id: $0,
+                    phase: n == 9 && $0 == 2 ? .breaking : .touching,
+                    x: n == 6 ? 0.015 : Double($0)*0.2, y: Double(n)/12, vx: Double(n)) }
+                let time = Double(round) + Double(n)*0.025
+                let frame = TouchFrame(timestamp: time, frameID: n+1, deviceID: device, builtIn: true, touches: points)
+                let reused = TouchFrame(timestamp: time, frameID: n+1, deviceID: device, builtIn: true,
+                                        touches: points, reusingIDsFrom: previous)
+                previous = reused
+                #expect(reused == frame)
+                let a = basePalm.process(frame), b = newPalm.process(reused)
+                #expect(a.frame == b.frame && a.transition == b.transition)
+                #expect(control.process(a.frame) == candidate.process(b.frame))
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func aReplacementStillRemovesTheOldContactWhenArrivalsAreNotTracked(buttonHeld: Bool) {
         var mappings: Set<Gesture> = [.threeFingerClick]
@@ -37,6 +61,28 @@ struct FrameContinuityTests {
         r.enabledGestures = [.threeFingerTap]
         #expect(r.process(sample(6, 2.06, trio)).isEmpty)
         #expect(r.process(sample(7, 2.09, [])) == [.recognized(.threeFingerTap)])
+    }
+
+    @Test func removingAnOverlappingPalmBreaksTheIdenticalIDShortcut() {
+        var r = GestureRecognizer(enabledGestures: [.tipTapRight, .twoAnchorTipTapRight])
+        _ = r.process(sample(1, 1, [1, 2]))
+        r.discardOverlappingPalm(2, on: 1)
+        // The same IDs can be reported again after the palm correction.
+        // Only the surviving first finger was resting when ID 2 arrived.
+        #expect(r.process(sample(2, 1.2, [1, 2])).isEmpty)
+        #expect(r.process(sample(3, 1.25, [1])) == [.recognized(.tipTapRight)])
+    }
+
+    @Test func repeatedEmptyFramesCannotSwallowALiftOrRestartAHeldGesture() {
+        var r = GestureRecognizer(enabledGestures: [.threeFingerTap, .threeFingerHold])
+        for i in 1...50 { #expect(r.process(sample(i, Double(i) / 100, [])).isEmpty) }
+        _ = r.process(sample(51, 1, trio))
+        #expect(r.process(sample(52, 1.05, [])) == [.recognized(.threeFingerTap)])
+        #expect(r.process(sample(53, 1.06, [])).isEmpty)
+        #expect(r.process(sample(54, 1.07, []), physicalButtonHeld: true).isEmpty)
+        _ = r.process(sample(55, 2, trio))
+        #expect(r.process(sample(56, 2.6, trio.reversed())) == [.recognized(.threeFingerHold)])
+        #expect(r.process(sample(57, 2.7, [])).isEmpty)
     }
 
     @Test func missingMovementAndFinalLiftCannotCommitATapAndOtherPadsRemainIndependent() {
@@ -121,6 +167,33 @@ struct FrameContinuityTests {
         _ = r.process(sample(8, 2, [1, 2]))
         _ = r.process(sample(9, 2.2, trio))
         #expect(r.process(sample(10, 2.25, [1, 2])) == [.recognized(.twoAnchorTipTapRight)])
+    }
+
+    @Test func filteringAStablePalmKeepsOnlyCurrentFingertipsAndRawSamples() {
+        var filter = CornerPalmFilter()
+        let edge = TouchPoint(id: 7, phase: .touching, x: 0.98, y: 0.02)
+        var previous: TouchFrame?
+        for (i, ids) in [[], [1, 2], [2, 1], [1, 3], [3], [], [], [1, 2]].enumerated() {
+            let tips = ids.map { TouchPoint(id: $0, phase: .touching, x: 0.16 * Double($0),
+                                           y: 0.55 + Double(i) * 0.01, pressure: Double(i)) }
+            let raw = TouchFrame(timestamp: i == 0 ? 1 : 1.2 + Double(i) * 0.01, frameID: i + 1,
+                                 deviceID: 1, builtIn: true, touches: [edge] + tips, reusingIDsFrom: previous)
+            let effective = filter.process(raw).frame
+            if i > 0 {
+                #expect(effective.ignoredPalmID == edge.id)
+                #expect(effective.pressedIDs == Set(ids))
+                #expect(effective.pressedTouches == tips)
+            }
+            #expect(effective.touches == raw.touches)
+            #expect(raw.pressedIDs.contains(edge.id))
+            previous = raw
+        }
+        let other = TouchFrame(timestamp: 2, deviceID: 2, builtIn: true, touches: [edge])
+        #expect(filter.process(other).frame.pressedIDs == [edge.id])
+        _ = filter.process(sample(9, 2, []))
+        var fresh = sample(10, 2.1, [])
+        fresh.touches = [edge]
+        #expect(filter.process(fresh).frame.ignoredPalmID == nil)
     }
 
     @Test func aPalmIDCannotBeReusedAsAFingertipAcrossAnUnobservedLift() {

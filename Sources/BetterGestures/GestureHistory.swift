@@ -39,11 +39,13 @@ struct GestureHistory {
         if event.recognized, event.id > (lastRecognized?.id ?? 0) {
             lastRecognized = (event.id, event.gesture)
         }
-        if let index = entries.firstIndex(where: { $0.id == event.id }) {
+        // Entries descend by recognition ID. The first ID at or below this
+        // event is either its pending row or its insertion point.
+        let index = entries.firstIndex { $0.id <= event.id } ?? entries.endIndex
+        guard index < 80 else { return }
+        if index < entries.endIndex, entries[index].id == event.id {
             if entries[index].outcome == .pending { entries[index] = event }
         } else {
-            let index = entries.firstIndex { $0.id < event.id } ?? entries.endIndex
-            guard index < 80 else { return }
             entries.insert(event, at: index)
             if entries.count > 80 { entries.removeLast() }
         }

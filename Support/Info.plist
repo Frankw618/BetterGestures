@@ -13,12 +13,6 @@
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
-		<string>tr</string>
-		<string>de</string>
-		<string>es</string>
-		<string>fr</string>
-		<string>ja</string>
-		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleName</key>
 	<string>BetterGestures</string>
@@ -27,7 +21,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.1.16</string>
 	<key>CFBundleVersion</key>
-	<string>56</string>
+	<string>59</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>

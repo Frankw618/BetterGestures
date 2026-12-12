@@ -56,7 +56,7 @@ final class ApplicationHotKeys: ObservableObject {
             }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
             guard status == noErr else {
                 for index in bindings.indices {
-                    bindings[index].registrationError = String(localized: "Kısayol kaydedilemedi (\(status)).")
+                    bindings[index].registrationError = "Could not register shortcut (\(status))."
                 }
                 return
             }
@@ -75,8 +75,8 @@ final class ApplicationHotKeys: ObservableObject {
                 bindings[index].registrationError = nil
             } else {
                 bindings[index].registrationError = status == eventHotKeyExistsErr
-                    ? String(localized: "Kısayol başka bir uygulama tarafından kullanılıyor")
-                    : String(localized: "Kısayol kaydedilemedi (\(status)).")
+                    ? "Shortcut already in use"
+                    : "Could not register shortcut (\(status))."
             }
         }
     }
@@ -113,7 +113,7 @@ final class ApplicationHotKeys: ObservableObject {
     private static func launchApplication(_ binding: Binding) async -> String? {
         let workspace = NSWorkspace.shared
         guard let url = workspace.urlForApplication(withBundleIdentifier: binding.bundleID) else {
-            return String(localized: "Uygulama bulunamadı: \(binding.appName)")
+            return "Application not found: \(binding.appName)"
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
@@ -121,7 +121,7 @@ final class ApplicationHotKeys: ObservableObject {
             _ = try await workspace.openApplication(at: url, configuration: configuration)
             return nil
         } catch {
-            return String(localized: "\(binding.appName) açılamadı: \(error.localizedDescription)")
+            return "Could not open \(binding.appName): \(error.localizedDescription)"
         }
     }
 }

@@ -225,7 +225,7 @@ check test ! -e "$output/PASS"
 check test -f "$output/BENCHMARK-PASS"
 check test "$(rg '^block:' "$output/events")" = $'block:candidate:1000:11:benchmark\nblock:baseline:2000:11:benchmark\nblock:baseline:3000:11:benchmark\nblock:candidate:4000:11:benchmark'
 
-for build in 53 56; do
+for build in 53 56 57 58; do
     new_case "archived_full_$build"
     archive_digest=$(ruby -r "${runner:h}/protocol.rb" -e 'print FocusAcceptanceProtocol::BASELINES.fetch(ARGV.fetch(0))' "$build")
     write_manifest "$archive_digest"
@@ -234,6 +234,20 @@ for build in 53 56; do
     check test -f "$output/PASS"
     check test "$(rg '^block:' "$output/events")" = "$expected_blocks"
 done
+
+new_case interactions_without_pipeline
+write_manifest "$archive_digest"
+run_mode=interactions
+expect_no_start
+
+new_case interactions_with_pipeline
+write_manifest "$archive_digest"
+ruby -rjson -e 'f=ARGV[0]; File.write(f, JSON.generate(JSON.parse(File.read(f)).merge("pipeline"=>true)))' "$output/inputs.json"
+run_mode=interactions-reverse
+capture
+check test "$result" -eq 0
+check test -f "$output/BENCHMARK-PASS"
+check test "$(rg '^block:' "$output/events")" = $'block:candidate:1000:11:interactions\nblock:baseline:2000:11:interactions\nblock:baseline:3000:11:interactions\nblock:candidate:4000:11:interactions'
 
 new_case modern_full_rejected
 write_manifest 666ec25f16d6b4a400124ef8f01208ec52e573b3

@@ -11,7 +11,7 @@ struct TrackpadDevice: Sendable, Identifiable, Equatable {
     var width: Double
     var height: Double
 
-    var name: String { builtIn ? String(localized: "Dahili trackpad") : "Magic Trackpad" }
+    var name: String { builtIn ? "Built-in trackpad" : "Magic Trackpad" }
 
     /// Sensor geometry is optional. Keep the Live preview visible when a driver omits it.
     var previewAspectRatio: Double { width > 0 && height > 0 ? width / height : 1.5 }
@@ -27,6 +27,9 @@ final class TouchSource: @unchecked Sendable {
     private let reset: () -> Void
     private let startDevices: (TouchSource) -> [TrackpadDevice]
     private let stopDevices: () -> Void
+    // MultitouchBridge serializes frame preparation (including across devices).
+    // The work returned by prepare never reads this slot.
+    private var previousFrame: TouchFrame?
     private(set) var isListening = false
 
     init(prepare: @escaping @Sendable (TouchFrame) -> FrameWork?, beginDrain: @escaping () -> Void,
@@ -68,6 +71,7 @@ final class TouchSource: @unchecked Sendable {
         guard isListening else { return }
         beginDrain()
         stopDevices()  // Drains in-flight frame callbacks before their state is cleared.
+        previousFrame = nil
         reset()
         isListening = false
     }
@@ -77,13 +81,15 @@ final class TouchSource: @unchecked Sendable {
         MTBStart({ context, deviceID, builtIn, touches, count, timestamp, frame in
             let source = Unmanaged<TouchSource>.fromOpaque(context!).takeUnretainedValue()
             let buffer = UnsafeBufferPointer(start: touches, count: Int(count))
-            let work = source.prepare(TouchFrame(
+            let next = TouchFrame(
                 timestamp: timestamp,
                 frameID: Int(frame),
                 deviceID: deviceID,
                 builtIn: builtIn,
-                touches: buffer.map(TouchSource.point)
-            ))
+                touches: buffer.map(TouchSource.point), reusingIDsFrom: source.previousFrame
+            )
+            source.previousFrame = next
+            let work = source.prepare(next)
             return work.map { Unmanaged.passRetained(PendingFrame($0)).toOpaque() }
         }, { item in
             guard let item else { return }

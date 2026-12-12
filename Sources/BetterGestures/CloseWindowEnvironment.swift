@@ -112,10 +112,11 @@ final class CloseWindowEnvironment {
         case systemFocusedElement, responderSurface, keyboardOwnerUnavailable, keyboardOwnerDiffersFromForeground
         case applicationFocusedWindow, applicationWindowIdentity, applicationFocusProof, keyboardOwnerChanged, applicationSurface
         case captureInactive, foregroundUnavailable, surfaceIdentity, applicationGone, foregroundChanged
-        case retryAfterCannotComplete, selectionChangedDuringRetry
+        case retryAfterCannotComplete, retryUnlistedWindow, selectionChangedDuringRetry
     }
 
-    private func keyboardSurface(onFailure: (OriginStage, WindowReadFailure?) -> Void = { _, _ in }) -> WindowSurface<AXUIElement>? {
+    private func keyboardSurface(onFailure: (OriginStage, WindowReadFailure?) -> Void = { _, _ in },
+                                 onUnlisted: (AXUIElement, Window) -> Void = { _, _ in }) -> WindowSurface<AXUIElement>? {
         func failed(_ stage: OriginStage, _ reason: WindowReadFailure? = nil) -> WindowSurface<AXUIElement>? {
             onFailure(stage, reason)
             return nil
@@ -135,7 +136,8 @@ final class CloseWindowEnvironment {
             case .value(let focused): element = focused
             case .unavailable(let reason): return failed(.applicationFocusedWindow, reason)
             }
-            guard let window = lookup.identity(of: element), window.pid == pid else { return failed(.applicationWindowIdentity) }
+            guard let window = lookup.identity(of: element, onUnlisted: { onUnlisted(element, $0) }),
+                  window.pid == pid else { return failed(.applicationWindowIdentity) }
             guard PointerWindow(target: window, until: deadline, canContinue: current).isFocused() else { return failed(.applicationFocusProof) }
             guard CloseKeyboardOwner.read() == pid else { return failed(.keyboardOwnerChanged) }
             switch lookup.surfaceResolver.surface(containing: element) {
@@ -280,13 +282,38 @@ final class CloseWindowEnvironment {
         case value(Value), unavailable(WindowReadFailure), selectionChanged
     }
 
-    /// If the initial system responder read could not complete, use the app's own
-    /// key window only as a reference. Return only a matching, freshly proven origin.
-    static func retryOrigin<Value: Equatable>(after failure: WindowReadFailure?, reference: () -> Value?,
-                                               sameContext: () -> Bool?, ownerMatches: () -> Bool?, wait: () -> Void,
+    enum OriginFailure: Equatable {
+        case system(WindowReadFailure?), unlisted
+    }
+
+    /// A new window can appear in AX a few milliseconds before it is listed.
+    /// Stop waiting as soon as its record exists. The caller still has to
+    /// prove keyboard ownership, AX identity and visibility from scratch.
+    private func waitForListing(_ window: Window, since input: InputStamp) -> Bool {
+        let start = DispatchTime.now()
+        for offset in [2, 7, 15] {
+            let end = min(deadline, start + .milliseconds(offset))
+            let now = DispatchTime.now()
+            guard current(), Self.inputStamp() == input else { return false }
+            if now < end {
+                Thread.sleep(forTimeInterval: Double(end.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9)
+            }
+            guard current(), Self.inputStamp() == input else { return false }
+            if offset == 15 { return true }
+            var missing = false
+            if window.isOnScreen(onUnlisted: { missing = true }) { return true }
+            if !missing { return false }
+        }
+        return false
+    }
+
+    /// The original AX reference is a constraint on a new proof. It never
+    /// authorizes a return on its own, even if its window number reappears.
+    static func retryOrigin<Value: Equatable>(after failure: OriginFailure, reference: () -> Value?,
+                                               sameContext: () -> Bool?, ownerMatches: () -> Bool?, wait: () -> Bool,
                                                reread: () -> WindowRead<Value>) -> OriginCapture<Value> {
         let transient = WindowReadFailure.axError(AXError.cannotComplete.rawValue)
-        guard failure == transient else { return .unavailable(failure ?? .invalidValue) }
+        if case .system(let reason) = failure, reason != transient { return .unavailable(reason ?? .invalidValue) }
         func interruption() -> OriginCapture<Value>? {
             switch sameContext() {
             case true: nil
@@ -296,15 +323,19 @@ final class CloseWindowEnvironment {
         }
         if let stop = interruption() { return stop }
         let firstOwner = ownerMatches()
-        guard firstOwner != false else { return .unavailable(.invalidValue) }
+        guard firstOwner != false, failure != .unlisted || firstOwner == true else { return .unavailable(.invalidValue) }
         var ownerConfirmed = firstOwner == true
         let expected = reference()
         if let stop = interruption() { return stop }
         guard let expected else { return .unavailable(.noValue) }
-        for _ in 0..<2 {
-            wait()
+        let attempts = failure == .unlisted ? 1 : 2
+        for _ in 0..<attempts {
+            let ready = wait()
             if let stop = interruption() { return stop }
-            if let matches = ownerMatches() {
+            guard ready else { return .unavailable(.invalidValue) }
+            let owner = ownerMatches()
+            if failure == .unlisted && owner == nil { return .unavailable(.invalidValue) }
+            if let matches = owner {
                 guard matches else { return ownerConfirmed ? .selectionChanged : .unavailable(.invalidValue) }
                 ownerConfirmed = true
             }
@@ -335,51 +366,73 @@ final class CloseWindowEnvironment {
         guard current() else { report(.captureInactive); return .unavailable(.timedOut) }
         foreground = foregroundPID()
         guard let foreground else { report(.foregroundUnavailable); return .unavailable(.noValue) }
-        func origin(for element: AXUIElement) -> Origin? {
-            guard let window = lookup.identity(of: element) else { report(.surfaceIdentity); return nil }
+        func reference(_ element: AXUIElement, _ window: Window) -> Origin? {
             guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated else { report(.applicationGone); return nil }
             guard foregroundPID() == foreground else { report(.foregroundChanged); return nil }
             guard current() else { report(.captureInactive); return nil }
             return Origin(window: window, application: app, element: element, foreground: foreground)
         }
+        var pending: (element: AXUIElement, window: Window)?
+        func remember(_ element: AXUIElement, _ window: Window) { pending = (element, window) }
         var failedStage: OriginStage?
         var failedRead: WindowReadFailure?
-        if let surface = keyboardSurface(onFailure: { failedStage = $0; failedRead = $1 }) {
-            return origin(for: surface.element).map(OriginCapture.value) ?? .unavailable(.invalidValue)
+        if let surface = keyboardSurface(onFailure: { failedStage = $0; failedRead = $1 }, onUnlisted: remember) {
+            if let window = lookup.identity(of: surface.element, onUnlisted: { remember(surface.element, $0) }) {
+                return reference(surface.element, window).map(OriginCapture.value) ?? .unavailable(.invalidValue)
+            }
+            failedStage = .surfaceIdentity
         }
         guard let failedStage else { return .unavailable(.invalidValue) }
-        guard failedStage == .systemFocusedElement, failedRead == .axError(AXError.cannotComplete.rawValue) else {
+        let failure: OriginFailure
+        if let pending, pending.window.pid == foreground {
+            failure = .unlisted
+        } else if failedStage == .systemFocusedElement, failedRead == .axError(AXError.cannotComplete.rawValue) {
+            failure = .system(failedRead)
+        } else {
             report(failedStage, failedRead)
             return .unavailable(failedRead ?? .invalidValue)
         }
-        let retry = Self.retryOrigin(after: failedRead, reference: {
+        let retry = Self.retryOrigin(after: failure, reference: {
+            if let pending { return reference(pending.element, pending.window) }
             let app = AXUIElementCreateApplication(foreground)
             guard case .value(let key) = lookup.readElement(app, kAXFocusedWindowAttribute),
-                  let candidate = origin(for: key), candidate.window.pid == foreground else { return nil }
-            return candidate
+                  let window = lookup.identity(of: key), window.pid == foreground else { return nil }
+            return reference(key, window)
         }, sameContext: {
             guard Self.inputStamp() == input else { return false }
             guard current(), let live = foregroundPID() else { return nil }
             return live == foreground && Self.inputStamp() == input
         }, ownerMatches: {
             CloseKeyboardOwner.read().map { $0 == foreground }
-        }, wait: lookup.waitForFocusPoll, reread: { () -> WindowRead<Origin> in
+        }, wait: {
+            if let pending { return waitForListing(pending.window, since: input) }
+            lookup.waitForFocusPoll()
+            return true
+        }, reread: { () -> WindowRead<Origin> in
+            if pending != nil {
+                // Reread the keyboard surface, including the application-level
+                // proof for double noValue. Require an explicit number again.
+                guard let surface = keyboardSurface(), let window = lookup.identity(of: surface.element, requiringNumber: true),
+                      let verified = reference(surface.element, window) else { return .unavailable(.invalidValue) }
+                return .value(verified)
+            }
             switch lookup.systemFocusedElement() {
             case .unavailable(let reason): return .unavailable(reason)
             case .value(let responder):
                 switch lookup.surfaceResolver.surface(containing: responder) {
                 case .unavailable(let reason): return .unavailable(reason)
                 case .value(let surface):
-                    guard let verified = origin(for: surface.element) else { return .unavailable(.invalidValue) }
+                    guard let window = lookup.identity(of: surface.element),
+                          let verified = reference(surface.element, window) else { return .unavailable(.invalidValue) }
                     return .value(verified)
                 }
             }
         })
         switch retry {
         case .value(let recovered):
-            Self.originLog.notice("origin capture recovered after cannotComplete frontPID=\(foreground) originWindow=\(recovered.window.id)")
+            Self.originLog.notice("origin capture recovered unlisted=\(failure == .unlisted) frontPID=\(foreground) originWindow=\(recovered.window.id)")
         case .unavailable(let reason):
-            report(.retryAfterCannotComplete, reason)
+            report(failure == .unlisted ? .retryUnlistedWindow : .retryAfterCannotComplete, reason)
         case .selectionChanged:
             report(.selectionChangedDuringRetry)
         }
@@ -639,7 +692,7 @@ final class CloseWindowEnvironment {
         }
     }
 
-    private func targetPresence() -> CloseWindowPresence {
+    func targetPresence() -> CloseWindowPresence {
         guard current() else { return .unknown }
         return CloseWindowPresence.read(target,
             records: CGWindowListCopyWindowInfo(.optionIncludingWindow, target.id) as? [NSDictionary],

@@ -107,7 +107,7 @@ static NSRunningApplication *fixtureApplication(pid_t pid) {
     return nil;
 }
 
-static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointView, NSDate *deadline) {
+static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointView, NSDate *deadline, BOOL confirmed) {
     if (![request[@"trial"] isEqual:value[@"trial"]]) return;
     NSString *scenario = value[@"scenario"];
     NSWindow *expected = siblingScenario(scenario) ? siblingWindow : target;
@@ -122,6 +122,14 @@ static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointVie
         (![scenario isEqualToString:@"noValue-modal"] || NSApp.modalWindow == target) &&
         NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == desiredForeground &&
         hitWindow == target.windowNumber;
+    if (settled && siblingScenario(scenario) && !confirmed && deadline.timeIntervalSinceNow > 0) {
+        // An earlier order-out can assign key status again on a later run-loop turn.
+        // Validate the setup twice before the sender starts measuring the gesture.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 45 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            publishReady(value, target, pointView, deadline, YES);
+        });
+        return;
+    }
     if (!settled && deadline.timeIntervalSinceNow > 0) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             // Dismissing a previous sheet can resign key status on a later main-loop turn.
@@ -133,7 +141,7 @@ static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointVie
                     [target makeFirstResponder:[scenario isEqualToString:@"empty"] ? nil : pointView];
                 }
             }
-            publishReady(value, target, pointView, deadline);
+            publishReady(value, target, pointView, deadline, NO);
         });
         return;
     }
@@ -145,7 +153,8 @@ static void publishReady(NSDictionary *value, NSWindow *target, NSView *pointVie
         @"expectedIsKeyWindow": @(expected.isKeyWindow),
         @"hitWindow": @(hitWindow),
         @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
-        @"expectedForegroundPID": @(desiredForeground), @"x": @(NSMidX(screen)), @"y": @(quartzY)});
+        @"expectedForegroundPID": @(desiredForeground), @"x": @(NSMidX(screen)), @"y": @(quartzY),
+        @"localX": @(NSMidX(inWindow)), @"localY": @(NSMidY(inWindow))});
 }
 
 static void setup(NSDictionary *value) {
@@ -164,7 +173,9 @@ static void setup(NSDictionary *value) {
         [panel makeKeyWindow];
         [panel makeFirstResponder:pointView];
     } else {
-        [normalWindow makeKeyAndOrderFront:nil];
+        // Do not enqueue two competing key-window transitions during sibling setup.
+        if (siblingScenario(scenario)) [normalWindow orderFront:nil];
+        else [normalWindow makeKeyAndOrderFront:nil];
         if ([@[@"sheet", @"noValue-sheet-parent", @"noValue-sheet"] containsObject:scenario]) {
             sheetWindow.contentView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 120)];
             pointView = field(sheetWindow);
@@ -206,7 +217,7 @@ static void setup(NSDictionary *value) {
             if (siblingScenario(scenario)) [siblingWindow makeKeyAndOrderFront:nil];
         }
     }
-    publishReady(value, target, pointView, [NSDate dateWithTimeIntervalSinceNow:1]);
+    publishReady(value, target, pointView, [NSDate dateWithTimeIntervalSinceNow:1], NO);
 }
 
 int main(int argc, char **argv) {
@@ -249,15 +260,18 @@ int main(int argc, char **argv) {
             [app finishLaunching];
             writeJSON(@"receiver.json", @{@"pid": @(getpid())});
         }
-        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged |
+                NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp
                 handler:^NSEvent *(NSEvent *event) {
                 uint64_t monitorEntry = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
                 CGEventRef cg = event.CGEvent;
                 uint64_t tag = cg ? CGEventGetIntegerValueField(cg, kCGEventSourceUserData) : 0;
                 if ((tag & 0xffffffff00000000ULL) != eventPrefix) return event;
+                BOOL click = event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeLeftMouseUp;
                 appendReceipt(@{@"trial": @(tag & 0xffffffffULL), @"type": @(event.type),
                     @"window": @(event.windowNumber), @"keyWindow": @(NSApp.keyWindow.windowNumber), @"receiverPID": @(getpid()),
-                    @"keyCode": @(event.keyCode), @"flags": @(event.modifierFlags),
+                    @"keyCode": @(click ? -1 : event.keyCode), @"clickCount": @(click ? event.clickCount : 0),
+                    @"flags": @(event.modifierFlags),
                     @"sourcePID": @(CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID)),
                     @"foregroundPID": @(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier),
                     @"uptime": @(NSProcessInfo.processInfo.systemUptime), @"monitorEntryNS": @(monitorEntry)});

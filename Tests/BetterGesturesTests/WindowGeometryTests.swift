@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Testing
 @testable import BetterGestures
@@ -56,7 +57,7 @@ struct WindowGeometryTests {
             (target.pid, target.id, .numbered), (target.pid, sibling.id, nil), (otherApp.pid, target.id, nil)
         ]
         for (owner, number, expected) in cases {
-            #expect(WindowGeometry.match(target, ownerPID: owner, windowNumber: number) {
+            #expect(WindowGeometry.match(target, ownerPID: owner, windowNumber: .value(number)) {
                 Issue.record("A reported window identity must not be overridden by geometry")
                 return true
             } == expected)
@@ -65,10 +66,30 @@ struct WindowGeometryTests {
 
     @Test func missingAXWindowNumberRequiresFreshUniqueGeometry() {
         var matching = true
-        let verify = { WindowGeometry.match(target, ownerPID: target.pid, windowNumber: nil) { matching } }
+        let verify = { WindowGeometry.match(target, ownerPID: target.pid, windowNumber: .unavailable(.noValue)) { matching } }
         #expect(verify() == .uniqueGeometry)
         matching = false
         #expect(verify() == nil)
+    }
+
+    @Test func onlyExplicitlyAbsentNumbersMayUseGeometry() {
+        for reason: WindowReadFailure in [.noValue, .unsupported, .invalidValue, .timedOut,
+            .axError(AXError.cannotComplete.rawValue), .axError(AXError.apiDisabled.rawValue),
+            .axError(AXError.invalidUIElement.rawValue), .axError(AXError.failure.rawValue)] {
+            let fallback = reason == .noValue || reason == .unsupported
+            var reads = 0
+            let match = WindowGeometry.match(target, ownerPID: target.pid, windowNumber: .unavailable(reason)) {
+                reads += 1
+                return true
+            }
+            #expect(match == (fallback ? .uniqueGeometry : nil))
+            #expect(reads == (fallback ? 1 : 0))
+            #expect(WindowGeometry.match(target, ownerPID: target.pid, windowNumber: .unavailable(reason),
+                                         requiringNumber: true) {
+                Issue.record("A numbered proof cannot degrade to geometry")
+                return true
+            } == nil)
+        }
     }
 
     private func uniqueAXIndex(for target: Window, in windows: [WindowGeometry], axFrames: [CGRect?]) -> Int? {

@@ -42,4 +42,7 @@ struct GestureTiming: Sendable, Equatable {
     var queue: TimeInterval?
     var dispatch: TimeInterval?
     var focusReturn: TimeInterval?
+    /// Recognition to return of the prepared action, independent of the later focus result.
+    var delivery: TimeInterval?
+    var route = RouteTiming()
 }

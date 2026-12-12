@@ -25,6 +25,8 @@ final class TrackpadMonitoring {
     private(set) var devices: [TrackpadDevice] = []
     @ObservationIgnored private var pending: DispatchWorkItem?
     @ObservationIgnored private var rescanToken: UInt64 = 0
+    @ObservationIgnored private var sleeping = false
+    @ObservationIgnored private var requested = false
     @ObservationIgnored private var deviceRetry = RetryDelay()
     @ObservationIgnored private var clicks = TrackpadClickSource()
 
@@ -49,18 +51,40 @@ final class TrackpadMonitoring {
     }
 
     func setListening(_ enabled: Bool, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        requested = enabled
+        guard !sleeping else { return }
         guard enabled != source.isListening else { return }
         if enabled { start(at: now); return }
         cancelRescan()
         source.stop() // Drain outstanding captures and advance the pipeline generation first.
+        DebugLogger.emit("[device] listener stopped")
         devices = []
         deviceRetry.reset()
         clicks = TrackpadClickSource()
         publishSenders([:], pipeline.clickDeviceGeneration)
     }
 
+    /// Revoke input immediately. Stopping the driver waits for callbacks, so
+    /// leave that work to the normal rescan after the machine is awake.
+    func willSleep() {
+        guard !sleeping else { return }
+        sleeping = true
+        cancelRescan()
+        if source.isListening { pipeline.beginDeviceDrain() }
+    }
+
+    func didWake(refreshPolicy: () -> Void) {
+        willSleep() // A late or missing sleep notification must not carry work into the next session.
+        refreshPolicy()
+        sleeping = false
+        guard requested else { setListening(false); return }
+        deviceRetry.reset()
+        start(at: ProcessInfo.processInfo.systemUptime)
+        if devices.isEmpty { devicesDidChange() }
+    }
+
     func devicesDidChange() {
-        guard source.isListening else { return }
+        guard !sleeping, source.isListening else { return }
         cancelRescan()
         let token = rescanToken
         pending = schedule { [weak self] in
@@ -77,7 +101,7 @@ final class TrackpadMonitoring {
     }
 
     func poll(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard source.isListening else { return }
+        guard !sleeping, source.isListening else { return }
         if deviceRetry.isDue(at: now) {
             if source.hasFailedDevices {
                 record(source.retryFailedDevices(), at: now)
@@ -122,17 +146,8 @@ struct RetryDelay {
     private var delay: TimeInterval = 2
     private var deadline: TimeInterval?
 
-    var isDue: Bool { deadline != nil && isDue(at: ProcessInfo.processInfo.systemUptime) }
-    var canAttempt: Bool { deadline == nil || isDue }
+    func canAttempt(at now: TimeInterval) -> Bool { deadline == nil || isDue(at: now) }
     func isDue(at now: TimeInterval) -> Bool { deadline.map { now >= $0 } ?? false }
-    /// The same deadline governs polling and settings-driven syncs such as repeated slider updates.
-    mutating func attemptIfDue(at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
-                               _ attempt: () -> Bool) -> Bool? {
-        guard deadline == nil || isDue(at: now) else { return nil }
-        let succeeded = attempt()
-        if succeeded { reset() } else { failed(at: now) }
-        return succeeded
-    }
     mutating func failed(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         deadline = now + delay
         delay = min(delay * 2, 60)

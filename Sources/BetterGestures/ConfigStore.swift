@@ -8,7 +8,7 @@ struct ConfigStore {
     struct Conflict: LocalizedError, Equatable {
         let field: String
         var errorDescription: String? {
-            String(localized: "Dosyada da değiştirilen alan korundu: \(field). Değişikliği yeniden uygulayabilirsiniz.")
+            "The field \(field) also changed on disk. The file’s version was kept. You can apply your change again."
         }
     }
 
@@ -17,8 +17,8 @@ struct ConfigStore {
 
         var errorDescription: String? {
             switch self {
-            case .removeHoldFirst: String(localized: "Önce üç parmakla basılı tutma atamasını kaldırın.")
-            case .removeTipTapsFirst: String(localized: "Önce üç sabit parmaklı TipTap atamalarını kaldırın.")
+            case .removeHoldFirst: "Clear the 3-finger Hold assignment first."
+            case .removeTipTapsFirst: "Clear the TipTap assignments with 3 resting fingers first."
             }
         }
 
@@ -28,7 +28,7 @@ struct ConfigStore {
             guard self == .removeTipTapsFirst, let bindings = saved?.resolve().configuredBindings else { return localizedDescription }
             let titles = [Gesture.threeAnchorTipTapLeft, .threeAnchorTipTapRight].filter { bindings[$0] != nil }.map(title)
             guard !titles.isEmpty else { return localizedDescription }
-            return localizedDescription + "\n" + ListFormatter.localizedString(byJoining: titles)
+            return localizedDescription + "\n" + titles.joined(separator: " and ")
         }
     }
 

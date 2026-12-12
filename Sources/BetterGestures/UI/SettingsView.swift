@@ -17,10 +17,10 @@ struct SettingsView: View {
 
         var title: String {
             switch self {
-            case .gestures: String(localized: "Jestler")
-            case .live: String(localized: "Canlı")
-            case .tuning: String(localized: "İnce ayar")
-            case .general: String(localized: "Genel")
+            case .gestures: "Gestures"
+            case .live: "Live"
+            case .tuning: "Tuning"
+            case .general: "General"
             }
         }
 

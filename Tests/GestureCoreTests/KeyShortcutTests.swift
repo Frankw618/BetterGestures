@@ -98,3 +98,14 @@ struct KeyShortcutTests {
         #expect(resolved.warnings.count == 2)
     }
 }
+
+extension KeyShortcutTests {
+    @Test func onlyExactPointerCommandWRequestsTheCloseCompletion() throws {
+        for chord in ["focus+cmd+w", "FOCUS+Command+keycode:13", "focus+⌘+w"] {
+            #expect(try GestureAction(parsing: chord).isPointerClose)
+        }
+        for chord in ["cmd+w", "focus+shift+cmd+w", "focus+cmd+t", "cmd+click", "focus+cmd+fn+w"] {
+            #expect(try !GestureAction(parsing: chord).isPointerClose)
+        }
+    }
+}

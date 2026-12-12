@@ -18,7 +18,7 @@ For a desktop run, obtain authorization to open controlled windows and send test
 
 ## Select the cases before launching
 
-This list selects **40 production cases** using process-directed or in-app input. It includes five per-gesture binding checks. Each name should appear once.
+This list selects **40 production cases** using process-directed or in-app input. It includes five per-gesture binding checks. Before launching any helper the runner rejects duplicate names and restricts the `unprotected` control to a standalone prototype run.
 
 ```zsh
 cases=(

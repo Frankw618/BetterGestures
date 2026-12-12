@@ -62,6 +62,11 @@ iconFile=$(plutil -extract CFBundleIconFile raw "$live/Contents/Info.plist")
 [[ -s "$live/Contents/Resources/Assets.car" && -s "$live/Contents/Resources/$iconName.icns" ]]
 cmp LICENSE "$live/Contents/Resources/LICENSE"
 print 'OK: the signed app references both the layered icon and its ICNS fallback'
+[[ $(plutil -extract CFBundleDevelopmentRegion raw "$live/Contents/Info.plist") == en ]]
+[[ $(plutil -extract CFBundleLocalizations json -o - "$live/Contents/Info.plist") == '["en"]' ]]
+translations=("$live"/Contents/Resources/**/*.(lproj|strings|stringsdict|xcstrings)(N))
+(( $#translations == 0 ))
+print 'OK: the assembled app declares English only and has no translation resources'
 expected=$(shasum -a 256 "$live/Contents/MacOS/BetterGestures" | cut -d' ' -f1)
 if FAIL_SIGN=1 ./Support/build-app.sh >/dev/null 2>&1; then
     print -u2 'expected signing failure'; exit 1
@@ -271,6 +276,16 @@ reject_reserved_output() {
 # First install on a machine that has never had this personal stable build.
 pin_publish "$fixture/build-1/BetterGestures.app"
 [[ $(version "$pinned") == 1 && ! -e "$pinSlot" && ! -e "$pinHistory/pinned-executable.sha256" ]]
+ln -s "$pinned/Contents" "$fixture/daily-contents"
+for dailyOutput in "${pinned:h}" "$pinned" "$fixture/daily-contents/scratch"; do
+    if FIXTURE_PUBLISHER="$fixture/pinned-publisher" make -s verify-build APP_BUILD_DIR="$dailyOutput" > "$fixture/daily-check.log" 2>&1; then
+        print -u2 'Verification wrote into the daily install'; exit 1
+    fi
+    grep -Eq 'inside the installed BetterGestures app|separate from the daily installation' "$fixture/daily-check.log" ||
+        { cat "$fixture/daily-check.log"; exit 1; }
+done
+[[ ! -e "$pinned/validation" && ! -e "$pinned/Contents/scratch" && ! -e "${pinned:h}/validation" ]]
+/usr/bin/codesign --verify --strict --deep "$pinned"
 pin_publish "$fixture/build-2/BetterGestures.app"
 [[ $(version "$pinned") == 2 && $(version "$pinSlot") == 1 ]]
 

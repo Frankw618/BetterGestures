@@ -24,6 +24,16 @@ enum WindowRead<Value> {
 
 extension WindowRead: Sendable where Value: Sendable {}
 
+extension WindowRead where Value == CGWindowID {
+    /// Transport, permission and stale-object errors cannot establish that a window has no number.
+    var permitsGeometry: Bool {
+        switch self {
+        case .unavailable(.unsupported), .unavailable(.noValue): true
+        default: false
+        }
+    }
+}
+
 extension WindowRead where Value == CFTypeRef {
     static func attribute(error: AXError, value: CFTypeRef?) -> Self {
         guard error == .success else { return .unavailable(.init(error)) }
@@ -78,7 +88,7 @@ final class WindowSystemQuery: Sendable {
     private static let limitMS = 150
     static let messageLimit = Float(limitMS) / 1_000
     static let shared = WindowSystemQuery {
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), $0) == .success
+        AccessibilityRevocations.shared.observe(AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), $0)) == .success
     }
 
     private let initialized = OSAllocatedUnfairLock(initialState: false)
@@ -158,15 +168,10 @@ final class WindowLookup {
     func match(_ window: AXUIElement, to target: PendingWindowShortcut.Window, requiringNumber: Bool = false,
                geometryMatches: () -> Bool) -> WindowIdentityMatch? {
         guard let owner = owner(of: window), owner == target.pid else { return nil }
-        let number = windowNumber(of: window)
+        let number = readWindowNumber(of: window)
         guard isCurrent else { return nil }
         return WindowGeometry.match(target, ownerPID: owner, windowNumber: number, requiringNumber: requiringNumber,
                                     geometryMatches: geometryMatches)
-    }
-
-    private func windowNumber(of element: AXUIElement) -> CGWindowID? {
-        if case .value(let number) = readWindowNumber(of: element) { return number }
-        return nil
     }
 
     func readWindowNumber(of element: AXUIElement) -> WindowRead<CGWindowID> {
@@ -174,6 +179,7 @@ final class WindowLookup {
         guard let getNumber = Self.getWindowNumber else { return .unavailable(.unsupported) }
         var number = kCGNullWindowID
         let status = getNumber(element, &number)
+        AccessibilityRevocations.shared.observe(status, current: isCurrent)
         guard isCurrent else { return .unavailable(.timedOut) }
         guard status == .success else { return .unavailable(.init(status)) }
         return number == kCGNullWindowID ? .unavailable(.noValue) : .value(number)
@@ -196,11 +202,12 @@ final class WindowLookup {
     private struct Responder: @unchecked Sendable { let element: AXUIElement }
 
     func systemFocusedElement() -> WindowRead<AXUIElement> {
-        let result: WindowRead<Responder> = WindowSystemQuery.shared.read(until: deadline, while: canContinue) {
+        let result: WindowRead<Responder> = WindowSystemQuery.shared.read(until: deadline, while: canContinue) { [deadline, canContinue] in
             ShortcutRoutingPlatform.recordFocus()
             // Never pass the system object to prepare(), which sets per-element timeouts.
             var raw: CFTypeRef?
             let status = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
+            AccessibilityRevocations.shared.observe(status, current: DispatchTime.now() < deadline && canContinue())
             switch WindowRead<CFTypeRef>.attribute(error: status, value: raw).element {
             case .value(let element): return .value(Responder(element: element))
             case .unavailable(let reason): return .unavailable(reason)
@@ -229,7 +236,8 @@ final class WindowLookup {
         // specific app so asynchronous preparation cannot alter the system AX timeout.
         guard prepare(app) else { return nil }
         var found: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success,
+        let hitStatus = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found)
+        guard AccessibilityRevocations.shared.observe(hitStatus, current: isCurrent) == .success,
               let element = found, isCurrent else { return nil }
         var reportedWindow: AXUIElement?
         var reportedGroup: AXUIElement?
@@ -288,7 +296,8 @@ final class WindowLookup {
     func prepare(_ element: AXUIElement) -> Bool {
         guard isCurrent else { return false }
         let timeout = min(WindowSystemQuery.messageLimit, Float(remainingSeconds))
-        return timeout > 0 && AXUIElementSetMessagingTimeout(element, timeout) == .success
+        return timeout > 0 && AccessibilityRevocations.shared.observe(
+            AXUIElementSetMessagingTimeout(element, timeout), current: isCurrent) == .success
     }
 
     func waitForFocusPoll() {
@@ -305,6 +314,7 @@ final class WindowLookup {
         guard prepare(element) else { return .unavailable(.axError(AXError.cannotComplete.rawValue)) }
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        AccessibilityRevocations.shared.observe(error, current: isCurrent)
         guard isCurrent else { return .unavailable(.timedOut) }
         return .attribute(error: error, value: value)
     }
@@ -341,7 +351,9 @@ final class WindowLookup {
 
     func owner(of element: AXUIElement) -> pid_t? {
         var pid: pid_t = 0
-        guard prepare(element), AXUIElementGetPid(element, &pid) == .success, isCurrent else { return nil }
+        guard prepare(element),
+              AccessibilityRevocations.shared.observe(AXUIElementGetPid(element, &pid), current: isCurrent) == .success,
+              isCurrent else { return nil }
         return pid
     }
 
@@ -352,6 +364,7 @@ final class WindowLookup {
             guard prepare(element) else { return nil }
             var raw: CFArray?
             let error = AXUIElementCopyMultipleAttributeValues(element, [first, second] as CFArray, [], &raw)
+            AccessibilityRevocations.shared.observe(error, current: isCurrent)
             switch error {
             case .success:
                 if let values = raw as? [AnyObject], values.count == 2,
@@ -376,7 +389,7 @@ final class WindowLookup {
         WindowGeometry.surface(for: target, requiringUniqueGeometry: requiringUniqueGeometry,
             initialGeometry: initialGeometry, canContinue: { isCurrent }, geometry: { ownedGeometry(for: target.pid) },
             axSurfaces: { surfaces(in: app, target: target, requiringUniqueGeometry: requiringUniqueGeometry,
-                                   requireCompleteInventory: requireCompleteInventory) },
+                                   requireCompleteInventory: requireCompleteInventory || requiringUniqueGeometry) },
             frameOf: frame, validate: { element in
                 guard self.match(element, to: target, geometryMatches: { true }) != nil,
                       case .value(let role) = self.readRole(element),
@@ -390,7 +403,7 @@ final class WindowLookup {
         ShortcutRoutingPlatform.recordWindowListRead()
         guard case .value(let windows) = elements(app, kAXWindowsAttribute) else { return nil }
         func numberedSurface(_ element: AXUIElement) -> WindowSurface<AXUIElement>? {
-            guard windowNumber(of: element) == target.id, owner(of: element) == target.pid,
+            guard case .value(target.id) = readWindowNumber(of: element), owner(of: element) == target.pid,
                   case .value(let role) = readRole(element), let kind = WindowSurfaceKind(role: role) else { return nil }
             return .init(element: element, kind: kind)
         }
@@ -400,18 +413,25 @@ final class WindowLookup {
                 if let match = numberedSurface(window) { return .numbered(match) }
             }
         }
+        // An unreadable sibling cannot rule out an attached sheet with the
+        // same frame. Only an exact numbered match can still succeed.
         var candidates = windows
+        var complete = true
         for window in windows {
             guard isCurrent else { return nil }
             let children: [AXUIElement]
             switch elements(window, kAXChildrenAttribute) {
             case .value(let value): children = value
-            case .unavailable: if requireCompleteInventory { return nil }; children = []
+            case .unavailable:
+                if requireCompleteInventory { return nil }
+                complete = false
+                continue
             }
             for child in children {
                 guard isCurrent else { return nil }
                 guard case .value(let role) = readRole(child) else {
                     if requireCompleteInventory { return nil }
+                    complete = false
                     continue
                 }
                 guard let kind = WindowSurfaceKind(role: role),
@@ -420,7 +440,7 @@ final class WindowLookup {
                 if !candidates.contains(where: { CFEqual($0, child) }) { candidates.append(child) }
             }
         }
-        return .candidates(candidates)
+        return complete ? .candidates(candidates) : nil
     }
 
     private func ownedGeometry(for pid: pid_t) -> [WindowGeometry]? {
@@ -451,20 +471,23 @@ final class WindowLookup {
 
     /// Inverse of the pointer hit lookup, for a surface obtained from the keyboard focus.
     /// With no AX window number, prove a unique match in both complete owner inventories.
-    func identity(of surface: AXUIElement) -> PendingWindowShortcut.Window? {
+    func identity(of surface: AXUIElement, requiringNumber: Bool = false,
+                  onUnlisted: (PendingWindowShortcut.Window) -> Void = { _ in })
+        -> PendingWindowShortcut.Window? {
         guard let pid = owner(of: surface), pid > 0 else { return nil }
-        if let number = windowNumber(of: surface) {
+        let read = readWindowNumber(of: surface)
+        if case .value(let number) = read {
             let window = PendingWindowShortcut.Window(id: number, pid: pid)
-            return isCurrent && window.isOnScreen() && isCurrent ? window : nil
+            return isCurrent && window.isOnScreen(onUnlisted: { onUnlisted(window) }) && isCurrent ? window : nil
         }
-        guard let bounds = frame(surface), let records = ownedGeometry(for: pid) else { return nil }
+        guard !requiringNumber, read.permitsGeometry, let bounds = frame(surface),
+              let records = ownedGeometry(for: pid) else { return nil }
         let matches = records.filter { $0.frame == bounds }
         // Use this exact inventory for the preflight. The post-enumeration
         // WindowServer check always reads a new inventory.
         guard matches.count == 1, let window = matches.first?.window, isCurrent, window.isOnScreen(),
               let verified = self.surface(in: AXUIElementCreateApplication(pid), matching: window,
-                                          requiringUniqueGeometry: true, requireCompleteInventory: true,
-                                          initialGeometry: records),
+                                          requiringUniqueGeometry: true, initialGeometry: records),
               CFEqual(verified.element, surface), isCurrent else { return nil }
         return window
     }

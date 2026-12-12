@@ -70,21 +70,38 @@ public struct TouchFrame: Sendable, Equatable {
         !timestamp.isFinite || (previous.isFinite && timestamp < previous)
     }
 
-    public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, builtIn: Bool = false, touches: [TouchPoint]) {
+    public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, builtIn: Bool = false,
+                touches: [TouchPoint], reusingIDsFrom previous: TouchFrame? = nil) {
         self.timestamp = timestamp
         self.frameID = frameID
         self.deviceID = deviceID
         self.builtIn = builtIn
         self.touches = touches
         pressedTouches = Self.pressed(in: touches)
-        pressedIDs = Set(pressedTouches.lazy.map(\.id))
+        // Reuse only the immutable ID set. Fresh coordinates, phases and frame
+        // numbers still drive every palm, continuity and recognition check.
+        if pressedTouches.isEmpty {
+            pressedIDs = []
+        } else if let previous, previous.deviceID == deviceID,
+           pressedTouches.elementsEqual(previous.pressedTouches, by: { $0.id == $1.id }) {
+            pressedIDs = previous.pressedIDs
+        } else {
+            pressedIDs = Set(pressedTouches.lazy.map(\.id))
+        }
     }
 
-    func ignoringPalm(_ id: Int) -> TouchFrame {
+    /// Only reuse the effective IDs for the same palm and unchanged raw membership.
+    func ignoringPalm(_ id: Int, reusingIDs: Set<Int>? = nil) -> TouchFrame {
         var effective = self
         effective.ignoredPalmID = id
+        if pressedTouches.count == 1, pressedTouches[0].id == id {
+            effective.pressedTouches = []
+            effective.pressedIDs = []
+            return effective
+        }
         effective.pressedTouches.removeAll { $0.id == id }
-        effective.pressedIDs.remove(id)
+        if let reusingIDs { effective.pressedIDs = reusingIDs }
+        else { effective.pressedIDs.remove(id) }
         return effective
     }
 

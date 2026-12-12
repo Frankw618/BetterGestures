@@ -11,9 +11,7 @@ final class AppState {
     var isEnabled: Bool {
         didSet { UserDefaults.standard.set(isEnabled, forKey: "enabled"); sync() }
     }
-    var isDebug: Bool {
-        didSet { UserDefaults.standard.set(isDebug, forKey: "debug"); sync() }
-    }
+    private let isDebug: Bool
     var optimizeThreeFingerDrag: Bool {
         didSet {
             guard optimizeThreeFingerDrag != oldValue else { return }
@@ -75,15 +73,20 @@ final class AppState {
     @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
         source: TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset),
         pipeline: pipeline, publishSenders: inputFilter.setClickDevices)
-    @ObservationIgnored private var filterRetry = RetryDelay()
     @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
+    static func launchSettings(defaults: UserDefaults, arguments: [String]) -> TouchPipeline.Settings {
+        defaults.register(defaults: ["enabled": true])
+        // Raw logging belongs only to this process, even if an earlier build saved a preference.
+        return .init(enabled: defaults.bool(forKey: "enabled"), debug: arguments.dropFirst().contains("--debug"),
+                     optimizeThreeFingerDrag: defaults.bool(forKey: dragPreference))
+    }
+
     init() {
-        UserDefaults.standard.register(defaults: ["enabled": true, "debug": false])
-        isEnabled = UserDefaults.standard.bool(forKey: "enabled")
-        optimizeThreeFingerDrag = UserDefaults.standard.bool(forKey: Self.dragPreference)
-        isDebug = UserDefaults.standard.bool(forKey: "debug")
-            || ProcessInfo.processInfo.arguments.contains("--debug")
+        let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
+        isEnabled = initial.enabled
+        optimizeThreeFingerDrag = initial.optimizeThreeFingerDrag
+        isDebug = initial.debug
         setvbuf(stdout, nil, _IOLBF, 0)
         pipeline.setDragReleaseHandler { [weak filter = inputFilter] press in filter?.requestDragRelease(press) }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
@@ -118,9 +121,21 @@ final class AppState {
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.monitoring.willSleep() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.monitoring.devicesDidChange() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.monitoring.didWake {
+                    self.frontmostApp = NSWorkspace.shared.frontmostApplication
+                    self.inputFilter.resetInstallationBackoff()
+                    self.refreshStatus(afterWake: true)
+                }
+            }
         }
 
         reloadConfig()
@@ -163,9 +178,17 @@ final class AppState {
         editor.reload()
         sync()
         let summary = "\(bindings.count) gestures loaded"
-        for line in [summary] + configWarnings + [configError].compactMap({ $0 }) {
-            print("[config] \(line)")
-            Self.log.notice("\(line, privacy: .public)")
+        print("[config] \(summary)")
+        Self.log.notice("\(summary, privacy: .public)")
+        // A parsing error can contain arbitrary text from the user's configuration.
+        if let configError {
+            Self.log.error("config read failed")
+            if isDebug { DebugLogger.emit("[config] " + configError) }
+        }
+        let warnings = editor.resolved?.warnings.count ?? 0
+        if warnings > 0 {
+            Self.log.notice("configuration warnings=\(warnings)")
+            if isDebug { for warning in configWarnings { DebugLogger.emit("[config] " + warning) } }
         }
     }
 
@@ -186,8 +209,8 @@ final class AppState {
                 if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                 lastError = nil
             } catch {
-                lastError = String(localized: "Girişte başlat: \(error.localizedDescription)")
-                Self.log.error("\(self.lastError ?? "", privacy: .public)")
+                lastError = "Launch at login: \(error.localizedDescription)"
+                Self.log.error("login item update failed")
             }
             refreshLoginItemStatus()
         }
@@ -207,15 +230,15 @@ final class AppState {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    private func refreshStatus() {
+    private func refreshStatus(afterWake: Bool = false) {
         let trusted = Accessibility.isTrusted
         let needsNativeDragState = optimizeThreeFingerDrag || !Gesture.threeAnchorTipTaps.isDisjoint(with: activeBindings.keys)
         let nativeDrag = needsNativeDragState ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
-        if trusted != isAccessibilityTrusted || nativeDrag != nativeThreeFingerDragEnabled {
+        if afterWake || trusted != isAccessibilityTrusted || nativeDrag != nativeThreeFingerDragEnabled {
             isAccessibilityTrusted = trusted
             nativeThreeFingerDragEnabled = nativeDrag
             sync()  // install the event filter if the permission was just granted
-        } else if filterRetry.canAttempt, inputFilter.needsInstallation {
+        } else if inputFilter.needsInstallation {
             syncInputFilter(enabled: true)
         }
         monitoring.poll()
@@ -255,25 +278,12 @@ final class AppState {
         pipeline.apply(settings)
         inputFilter.setStrictDragEnabled(settings.canOptimizeDrag)
         syncInputFilter(enabled: settings.capturesClicks)
-        monitoring.setListening(settings.gesturesEnabled || isDebug || isSettingsOpen)
+        monitoring.setListening(settings.needsTouchFrames || isSettingsOpen)
     }
 
     private func syncInputFilter(enabled: Bool) {
-        inputFilter.setCaptureClicks(enabled)
-        if !enabled || inputFilter.isInstalled {
-            inputFilterError = nil
-            filterRetry.reset()
-        } else if filterRetry.canAttempt {
-            inputFilter.install { [weak self] in
-                guard let self else { return }
-                if inputFilter.needsInstallation {
-                    filterRetry.failed()
-                    inputFilterError = String(localized: "Giriş filtresi başlatılamadı. Yeniden denenecek.")
-                } else {
-                    filterRetry.reset()
-                    inputFilterError = nil
-                }
-            }
+        inputFilter.syncCapture(enabled) { [weak self] failed in
+            self?.inputFilterError = failed ? "The input filter could not start. It will retry automatically." : nil
         }
     }
 }

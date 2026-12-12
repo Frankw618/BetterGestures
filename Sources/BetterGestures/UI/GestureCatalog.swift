@@ -9,21 +9,21 @@ extension Gesture {
     /// full name, for places outside its group (live view, menu bar).
     var title: String {
         switch self {
-        case .threeFingerTap: String(localized: "3 parmak dokunma")
-        case .fourFingerTap: String(localized: "4 parmak dokunma")
-        case .fiveFingerTap: String(localized: "5 parmak dokunma")
-        case .threeFingerHold: String(localized: "3 parmak basılı tut")
-        case .fourFingerHold: String(localized: "4 parmak basılı tut")
-        case .fiveFingerHold: String(localized: "5 parmak basılı tut")
-        case .tipTapLeft: String(localized: "TipTap sol")
-        case .tipTapRight: String(localized: "TipTap sağ")
-        case .twoAnchorTipTapLeft: String(localized: "TipTap sol · 2 sabit")
-        case .twoAnchorTipTapRight: String(localized: "TipTap sağ · 2 sabit")
-        case .threeAnchorTipTapLeft: String(localized: "TipTap sol · 3 sabit")
-        case .threeAnchorTipTapRight: String(localized: "TipTap sağ · 3 sabit")
-        case .threeFingerClick: String(localized: "3 parmak tıklama")
-        case .fourFingerClick: String(localized: "4 parmak tıklama")
-        case .fiveFingerClick: String(localized: "5 parmak tıklama")
+        case .threeFingerTap: "3-finger tap"
+        case .fourFingerTap: "4-finger tap"
+        case .fiveFingerTap: "5-finger tap"
+        case .threeFingerHold: "3-finger hold"
+        case .fourFingerHold: "4-finger hold"
+        case .fiveFingerHold: "5-finger hold"
+        case .tipTapLeft: "TipTap left"
+        case .tipTapRight: "TipTap right"
+        case .twoAnchorTipTapLeft: "TipTap left · 2 resting"
+        case .twoAnchorTipTapRight: "TipTap right · 2 resting"
+        case .threeAnchorTipTapLeft: "TipTap left · 3 resting"
+        case .threeAnchorTipTapRight: "TipTap right · 3 resting"
+        case .threeFingerClick: "3-finger click"
+        case .fourFingerClick: "4-finger click"
+        case .fiveFingerClick: "5-finger click"
         }
     }
 
@@ -31,7 +31,7 @@ extension Gesture {
     var rowTitle: String {
         switch kind {
         case .tap(let fingers), .hold(let fingers), .click(let fingers):
-            String(localized: "\(fingers) parmak")
+            "\(fingers) fingers"
         case .tipTap: title
         }
     }
@@ -39,12 +39,12 @@ extension Gesture {
     /// only where the name isn't enough; other rows are explained by their group's footer.
     var subtitle: String? {
         switch self {
-        case .tipTapLeft: String(localized: "Bir parmak dururken soluna kısa dokun")
-        case .tipTapRight: String(localized: "Bir parmak dururken sağına kısa dokun")
-        case .twoAnchorTipTapLeft: String(localized: "İki parmak dururken soluna dokun")
-        case .twoAnchorTipTapRight: String(localized: "İki parmak dururken sağına dokun")
-        case .threeAnchorTipTapLeft: String(localized: "Üç parmak dururken soluna dokun")
-        case .threeAnchorTipTapRight: String(localized: "Üç parmak dururken sağına dokun")
+        case .tipTapLeft: "With one finger resting, tap briefly to its left"
+        case .tipTapRight: "With one finger resting, tap briefly to its right"
+        case .twoAnchorTipTapLeft: "With two fingers resting, tap to their left"
+        case .twoAnchorTipTapRight: "With two fingers resting, tap to their right"
+        case .threeAnchorTipTapLeft: "With three fingers resting, tap to their left"
+        case .threeAnchorTipTapRight: "With three fingers resting, tap to their right"
         default: nil
         }
     }
@@ -57,19 +57,19 @@ enum GestureGroup: CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .taps: String(localized: "Tek dokunuş")
-        case .holds: String(localized: "Basılı tutma")
-        case .clicks: String(localized: "Tıklama")
-        case .tipTap: String(localized: "TipTap")
+        case .taps: "Single tap"
+        case .holds: "Hold"
+        case .clicks: "Clicks"
+        case .tipTap: "TipTap"
         }
     }
 
     var footer: String {
         switch self {
-        case .taps: String(localized: "Parmakları kıpırdatmadan kısa süre değdirip kaldırın.")
-        case .holds: String(localized: "Parmakları kıpırdatmadan bir an bekletin. Kaldırmadan tetiklenir.")
-        case .clicks: String(localized: "Parmaklar dururken trackpad'e bastırıp tıklayın. Eşlenmiş tıklama jesti tetiklendiğinde tıklamanın kendisi uygulamaya gitmez. Eşlenmemişse tıklama normal çalışır.")
-        case .tipTap: String(localized: "Sabit parmaklar kalkmadan art arda dokunabilirsiniz.")
+        case .taps: "Touch the fingers down briefly without moving them, then lift."
+        case .holds: "Rest the fingers without moving them for a moment. Triggers without lifting."
+        case .clicks: "Press the trackpad down to click while the fingers rest on it. When a mapped click gesture triggers, the click itself isn’t passed to the app. Unmapped clicks work normally."
+        case .tipTap: "You can tap repeatedly as long as the resting fingers stay down."
         }
     }
 

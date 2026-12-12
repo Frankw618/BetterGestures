@@ -62,7 +62,7 @@ struct WindowNoValueFocusTests {
         let target = PendingWindowShortcut.Window(id: 501, pid: 41)
         var enumerations = 0
         let result = evidence.evaluate(system: .unavailable(absence), match: { element, requiringNumber in
-            WindowGeometry.match(target, ownerPID: target.pid, windowNumber: element == 1 ? target.id : 502,
+            WindowGeometry.match(target, ownerPID: target.pid, windowNumber: .value(element == 1 ? target.id : 502),
                                  requiringNumber: requiringNumber) {
                 enumerations += 1
                 return false // This AX server does not implement AXWindows.
@@ -78,7 +78,7 @@ struct WindowNoValueFocusTests {
         let target = PendingWindowShortcut.Window(id: 501, pid: 41)
         var geometryReads = 0
         let result = evidence.evaluate(system: .unavailable(absence), match: { _, requiringNumber in
-            WindowGeometry.match(target, ownerPID: target.pid, windowNumber: nil, requiringNumber: requiringNumber) {
+            WindowGeometry.match(target, ownerPID: target.pid, windowNumber: .unavailable(.noValue), requiringNumber: requiringNumber) {
                 geometryReads += 1
                 return unique
             }
@@ -92,7 +92,7 @@ struct WindowNoValueFocusTests {
         let target = PendingWindowShortcut.Window(id: 501, pid: 41)
         let evidence = Evidence()
         let result = evidence.evaluate(system: .unavailable(absence), match: { _, requiringNumber in
-            WindowGeometry.match(target, ownerPID: otherOwner ? 42 : 41, windowNumber: otherOwner ? 501 : 502,
+            WindowGeometry.match(target, ownerPID: otherOwner ? 42 : 41, windowNumber: .value(otherOwner ? 501 : 502),
                                  requiringNumber: requiringNumber) {
                 Issue.record("A reported conflicting identity cannot use geometry")
                 return true
@@ -250,7 +250,8 @@ struct WindowNoValueFocusTests {
         var geometryReads = 0
         let result = evidence.evaluate(match: { _, requiringNumber in
             observations += 1
-            return WindowGeometry.match(target, ownerPID: target.pid, windowNumber: observations == 1 ? target.id : second,
+            return WindowGeometry.match(target, ownerPID: target.pid,
+                                        windowNumber: observations == 1 ? .value(target.id) : second.map { .value($0) } ?? .unavailable(.noValue),
                                         requiringNumber: requiringNumber) {
                 geometryReads += 1
                 return true
@@ -298,7 +299,7 @@ struct WindowNoValueFocusTests {
                     var number: CGWindowID? = target.id
                     if self == .sibling || (self == .changedNumber && requiringNumber) { number = 502 }
                     if self == .ambiguousGeometry { number = nil }
-                    return WindowGeometry.match(target, ownerPID: owner, windowNumber: number,
+                    return WindowGeometry.match(target, ownerPID: owner, windowNumber: number.map { .value($0) } ?? .unavailable(.noValue),
                                                 requiringNumber: requiringNumber) { false }
                 })
             case .parentOfFocusedSheet:

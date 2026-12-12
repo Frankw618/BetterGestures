@@ -13,6 +13,18 @@ cat > bin/make <<'STUB'
 if [ "$1" = test-packaging ]; then echo 'changed during tests' >> "$MUTATE_INPUT"; fi
 STUB
 chmod +x bin/make
+build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
+mkdir -p guarded/validation reserved
+for link in "guarded/validation/build-$build" "alias/validation"; do
+    mkdir -p "${link:h}"
+    ln -s "$fixture/reserved" "$link"
+    if PATH="$fixture/bin:$PATH" APP_BUILD_DIR="$fixture/${link%%/*}" zsh Support/verify-build.zsh --build-only >check.log 2>&1; then
+        print -u2 "Accepted redirected verification directory $link"; exit 1
+    fi
+    grep -q 'Unsafe validation directory' check.log && [[ -z $(ls -A reserved) ]] ||
+        { cat check.log >&2; print -u2 "Followed $link"; exit 1; }
+done
+print 'OK: verification refuses redirects at either level before writing evidence'
 for input in Support/helper.swift LICENSE 'Userscripts/Companion Script.user.js'; do
     if PATH="$fixture/bin:$PATH" APP_BUILD_DIR="$fixture/output" MUTATE_INPUT="$input" zsh Support/verify-build.zsh >check.log 2>&1; then
         print -u2 "Verification accepted a change to $input"

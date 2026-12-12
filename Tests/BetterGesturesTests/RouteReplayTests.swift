@@ -10,10 +10,11 @@ import os
 struct RouteReplayTests {
     enum Scenario: CaseIterable, Sendable {
         case stable, slowHit, windowChange, stackChange, stackDuringHit, foregroundDuringHit, deadline
-        case cancelledDuringHit, permissionLostDuringHit, unavailable
+        case cancelledDuringHit, permissionLostDuringHit, unavailable, pressDuringPoint, pressDuringHit, keyboardDuringHit
     }
 
     struct State {
+        var capturedPoint = false
         var hits = 0
         var reads = 0
         var edges: [CGEventType] = []
@@ -48,6 +49,11 @@ struct RouteReplayTests {
             }
         }, trusted: { scenario != .permissionLostDuringHit || !finishedHit() },
         foreground: { (scenario == .foregroundDuringHit && finishedHit() ? 84 : 42, "test") },
+        inputStamp: {
+            .init(leftDown: scenario == .pressDuringPoint && state.withLock({ $0.capturedPoint }) ? 2 : 1,
+                  rightDown: 2, otherDown: scenario == .pressDuringHit && finishedHit() ? 4 : 3,
+                  keyDown: scenario == .keyboardDuringHit && finishedHit() ? 6 : 5)
+        },
         post: { event in
             let edge = event.type
             let valid = event.flags == .maskCommand && event.location == point &&
@@ -70,12 +76,15 @@ struct RouteReplayTests {
                 }
             }
         }
-        let sender = ShortcutSender(router: .init(coordinator: .init(), click: simulated, point: { point }))
+        let sender = ShortcutSender(router: .init(coordinator: .init(), click: simulated, point: {
+            state.withLock { $0.capturedPoint = true }
+            return point
+        }))
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 42, requiresOriginalForeground: true,
                                     isCurrent: { scenario != .cancelledDuringHit || !finishedHit() })
         let result = sender.prepare(.commandClick, context, .now() + .milliseconds(500))()
         let expected: GestureOutcome = switch scenario {
-        case .stable, .slowHit: .sent
+        case .stable, .slowHit, .keyboardDuringHit: .sent
         case .deadline: .timedOut
         case .cancelledDuringHit: .cancelled
         case .permissionLostDuringHit: .permissionDenied

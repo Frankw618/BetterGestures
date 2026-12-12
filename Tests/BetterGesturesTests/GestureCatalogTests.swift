@@ -3,6 +3,18 @@ import Testing
 @testable import BetterGestures
 
 struct GestureCatalogTests {
+    @Test func labelsAndGestureFeedbackUseEnglishWithoutABundle() {
+        #expect(GestureGroup.allCases.map(\.title) == ["Single tap", "Hold", "Clicks", "TipTap"])
+        #expect(Gesture.threeFingerTap.rowTitle == "3 fingers")
+        #expect(Gesture.twoAnchorTipTapLeft.title == "TipTap left · 2 resting")
+        #expect(Gesture.threeAnchorTipTapRight.subtitle == "With three fingers resting, tap to their right")
+        #expect(GestureOutcome.close(.restored).label == "Sent · Original window restored")
+        #expect(GestureOutcome.timedOut.label == "Timed out")
+        #expect(GestureConfig.Warning.unknownGesture("custom").text == "Unknown gesture: custom")
+        #expect(RejectionReason.anchorLifted.text == "resting finger lifted")
+        #expect(TrackpadDevice(id: 1, familyID: 0, builtIn: true, width: 0, height: 0).name == "Built-in trackpad")
+    }
+
     @Test func previewKeepsItsShapeWhenSensorDimensionsAreMissing() {
         var device = TrackpadDevice(id: 1, familyID: 0, builtIn: false, width: 140, height: 80)
         #expect(device.previewAspectRatio == 1.75)

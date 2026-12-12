@@ -130,31 +130,33 @@ public struct GestureRecognizer: Sendable {
     public var enabledGestures: Set<Gesture> {
         didSet {
             if enabledGestures != oldValue {
-                tracksHolds = !Gesture.holds.isDisjoint(with: enabledGestures)
-                tracksTipTapContacts = Self.needsTipTapContacts(enabledGestures)
-                heldThreeAnchorGestures = enabledGestures.intersection(Gesture.threeAnchorTipTaps)
+                tracking = Tracking(enabledGestures)
                 reset()
             }
         }
     }
-    private var heldThreeAnchorGestures: Set<Gesture>
-    private var tracksHolds: Bool
-    private var tracksTipTapContacts: Bool
+    /// Derived only when bindings change. No per-frame scans of the binding set.
+    private struct Tracking: Sendable {
+        let stationaryTipTaps: Set<Gesture>
+        let recognizesHolds: Bool
+        let arrivals: Bool
+
+        init(_ gestures: Set<Gesture>) {
+            stationaryTipTaps = gestures.intersection(Gesture.threeAnchorTipTaps)
+            recognizesHolds = !Gesture.holds.isDisjoint(with: gestures)
+            // A four-finger tap must also distinguish an unassigned three-anchor TipTap.
+            arrivals = gestures.contains(.fourFingerTap) ||
+                gestures.contains { if case .tipTap = $0.kind { true } else { false } }
+        }
+    }
+    private var tracking: Tracking
     private var devices: [UInt64: DeviceState] = [:]
 
     public init(tuning: RecognizerTuning = RecognizerTuning(),
                 enabledGestures: Set<Gesture> = Set(Gesture.allCases)) {
         self.tuning = tuning
         self.enabledGestures = enabledGestures
-        tracksHolds = !Gesture.holds.isDisjoint(with: enabledGestures)
-        tracksTipTapContacts = Self.needsTipTapContacts(enabledGestures)
-        heldThreeAnchorGestures = enabledGestures.intersection(Gesture.threeAnchorTipTaps)
-    }
-
-    private static func needsTipTapContacts(_ gestures: Set<Gesture>) -> Bool {
-        // Four-finger single taps must distinguish a clear three-anchor TipTap even
-        // when no TipTap action is assigned.
-        gestures.contains(.fourFingerTap) || gestures.contains { if case .tipTap = $0.kind { true } else { false } }
+        tracking = Tracking(enabledGestures)
     }
 
     public mutating func reset(preservingContactsOn retained: Set<UInt64> = []) {
@@ -228,10 +230,10 @@ public struct GestureRecognizer: Sendable {
     public mutating func process(_ frame: TouchFrame, physicalButtonHeld: Bool = false,
                                  permitsStationaryThreeAnchorTap: Bool = false) -> [RecognitionEvent] {
         guard !enabledGestures.isEmpty else { return [] }
-        let heldTipTap = physicalButtonHeld && permitsStationaryThreeAnchorTap && !heldThreeAnchorGestures.isEmpty
+        let heldTipTap = physicalButtonHeld && permitsStationaryThreeAnchorTap && !tracking.stationaryTipTaps.isEmpty
         return devices[frame.deviceID, default: DeviceState()].process(
-            frame, tuning: tuning, enabled: heldTipTap ? heldThreeAnchorGestures : enabledGestures,
-            tracksTipTapContacts: tracksTipTapContacts, tracksHolds: tracksHolds,
+            frame, tuning: tuning, enabled: heldTipTap ? tracking.stationaryTipTaps : enabledGestures,
+            tracksTipTapContacts: tracking.arrivals, tracksHolds: tracking.recognizesHolds,
             physicalButtonHeld: physicalButtonHeld, heldTipTap: heldTipTap
         )
     }
@@ -341,6 +343,9 @@ private struct FingerTracker: Sendable {
 
 private struct DeviceState: Sendable {
     var contacts: [Int: Contact] = [:]
+    // TouchFrame shares these IDs across steady frames. Palm corrections
+    // can remove a contact between frames, so the count must also agree.
+    var lastContactIDs: Set<Int> = []
     var tipTap: TipTapCandidate?
     var wasTrackingHeldTipTaps = false
     /// A completed, unambiguous two-anchor tap established the edge's role. Keep it
@@ -390,10 +395,13 @@ private struct DeviceState: Sendable {
             cancelForButton()
             wasTrackingHeldTipTaps = heldTipTap
         }
+        // Process the first lift and all clock, button and continuity changes.
+        if !frame.hasRawPress && !previousRawPress && contacts.isEmpty && sessionStart == nil { return [] }
         let trackArrivals = tracksTipTapContacts && (!physicalButtonHeld || heldTipTap)
-        let landed = trackArrivals ? active.filter { contacts[$0.id] == nil } : []
-        let sameContacts = trackArrivals && landed.isEmpty && contacts.count == activeIDs.count
+        let sameContacts = contacts.count == activeIDs.count && lastContactIDs == activeIDs
+        let landed = !sameContacts && trackArrivals ? active.filter { contacts[$0.id] == nil } : []
         let lifted: Set<Int> = sameContacts ? [] : Set(contacts.keys.lazy.filter { !activeIDs.contains($0) })
+        if !sameContacts { lastContactIDs = activeIDs }
 
         var events: [RecognitionEvent] = []
         for t in active {

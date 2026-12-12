@@ -8,8 +8,10 @@ require 'cgi'
 
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
+pipeline = ARGV[2] == '--pipeline'
+ARGV.pop if pipeline
 baseline_build = ARGV.fetch(1, '31')
-usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35|36|53|56]'
+usage = 'usage: ruby Support/FocusAcceptance/build.rb NEW_OUTPUT_DIRECTORY [31|33|34|35|36|53|56|57|58] [--pipeline (56, 57 or 58)]'
 abort usage unless (1..2).cover?(ARGV.length)
 # Use the same fixture bytes to validate the CLI before creating any output and to build the replay package.
 fixtures = Dir[File.join(support, '*')].select { |file| File.file?(file) }.sort.to_h do |file|
@@ -19,6 +21,7 @@ protocol = Module.new
 protocol.module_eval(fixtures.fetch('protocol.rb'), File.join(support, 'protocol.rb'), 1)
 baseline = protocol::FocusAcceptanceProtocol::BASELINES[baseline_build]
 abort usage unless baseline
+abort usage if pipeline && !protocol::FocusAcceptanceProtocol::PIPELINE_ARCHIVES.include?(baseline)
 output = File.expand_path(ARGV.fetch(0))
 claimed_output = false
 begin
@@ -54,6 +57,7 @@ begin
   end
 
   manifest = { 'baseline' => baseline, 'benchmarkTimingVersion' => 2, 'variants' => {}, 'fixture' => {} }
+  manifest['pipeline'] = true if pipeline
   fixture = File.join(output, 'fixture')
   Dir.mkdir(fixture)
   # Capture every fixture and production input before invoking a compiler. The replay runner
@@ -70,6 +74,9 @@ begin
   require File.join(fixture, 'routing_source.rb')
   fixture_platform = File.join(fixture, 'FixtureRoutingPlatform.swift')
   RoutingSource.check_endpoints!(fixture_platform, File.binread(fixture_platform))
+  if pipeline
+    RoutingSource.check_endpoints!('PipelineTrial.swift', fixtures.fetch('PipelineTrial.swift'))
+  end
   archived = protocol::FocusAcceptanceProtocol::ARCHIVES.key?(baseline_build)
   if archived
     # Pin the actual bytes before listing or reading members. Never substitute HEAD or the
@@ -128,10 +135,20 @@ begin
     else
       %w[GestureOutcome PointerWindow ShortcutSender WindowFocus]
     end
+    if pipeline
+      names += %w[TouchPipeline TouchPipeline+Live GestureHistory GestureActionDispatcher DebugLogger
+                  NativeDragReleaseTracker StationaryThreeAnchorPress TrackpadFrameSample InputFilter]
+    end
     sources = names.map do |name|
       relative = "Sources/BetterGestures/#{name}.swift"
       contents = read_source.call(relative)
       inputs[relative] = Digest::SHA256.hexdigest(contents)
+      if name == 'InputFilter'
+        # Only the value types shared with TouchPipeline. No HID or event tap.
+        parts = contents.split('/// Captures a trackpad button press', -1)
+        raise 'Unexpected input declarations' unless parts.length == 2 && parts.first.include?('struct TrackpadPress:')
+        contents = parts.first
+      end
       if legacy_bindings
         contents = RoutingSource.restrict_sender(contents) if name == 'ShortcutSender'
         contents = RoutingSource.count_baseline_window_list(contents) if name == 'PointerWindow'
@@ -179,6 +196,7 @@ begin
     app = File.join(output, "#{variant.capitalize}Sender.app")
     bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender")
     conditions = variant == 'candidate' || archived ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
+    conditions += ['-D', 'PIPELINE_ACCEPTANCE', File.join(fixture, 'PipelineTrial.swift')] if pipeline
     run(*compiler, *conditions, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
         File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))

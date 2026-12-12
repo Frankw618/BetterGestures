@@ -256,6 +256,18 @@ struct WindowFocusTests {
             == .unavailable(failure))
     }
 
+    @Test(arguments: [WindowReadFailure.timedOut, .axError(AXError.apiDisabled.rawValue)], [true, false])
+    func terminalFocusFailureCannotStartOrContinueActivation(reason: WindowReadFailure, alreadyRequested: Bool) {
+        var steps: [WindowFocusResult] = [.unavailable(reason), .matched]
+        if alreadyRequested { steps.insert(.different, at: 0) }
+        var writes = 0, waits = 0
+        let matched = WindowFocus.ensure(isCurrent: { true }, readFocus: { steps.removeFirst() },
+            activate: { writes += 1; return true }, wait: { waits += 1 })
+        #expect(!matched)
+        #expect(writes == (alreadyRequested ? 1 : 0))
+        #expect(waits == 0)
+    }
+
     @Test func aSiblingNeedsARealFocusChangeBeforeSending() {
         let tree = Tree()
         var current = 4

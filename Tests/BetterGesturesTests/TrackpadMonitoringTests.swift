@@ -51,6 +51,96 @@ struct TrackpadMonitoringTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func wakeCannotSendAQueuedPreSleepAction(receivedSleep: Bool) throws {
+        let completed = DispatchSemaphore(value: 0)
+        let decisions = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
+        let pipeline = TouchPipeline { _, _, _ in
+            { .sent }
+        }
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: .commandClick], frontmostPID: 10))
+        pipeline.setEventHandler { result in
+            if result.outcome != .pending {
+                decisions.withLock { $0.append(result.outcome) }
+                completed.signal()
+            }
+        }
+        let input = Devices(pipeline: pipeline)
+        let monitor = input.monitor()
+        monitor.setListening(true)
+        func prepareTap(_ time: Double) throws -> TouchPipeline.Work {
+            let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+            pipeline.handle(.init(timestamp: time, deviceID: 1, builtIn: true, touches: fingers))
+            return try #require(pipeline.prepare(.init(timestamp: time + 0.05, deviceID: 1, builtIn: true, touches: [])))
+        }
+        let pending = try prepareTap(1.2)
+        if receivedSleep { monitor.willSleep() }
+        monitor.didWake {
+            #expect(pipeline.latestFrames().isEmpty)
+            monitor.setListening(true)
+        }
+        #expect(input.drains == 1 && input.starts == 2)
+        pending()
+        try #require(completed.wait(timeout: .now() + 1) == .success)
+        #expect(decisions.withLock { $0 } == [.cancelled])
+        let fresh = try prepareTap(2.2)
+        fresh()
+        try #require(completed.wait(timeout: .now() + 1) == .success)
+        #expect(decisions.withLock { $0 } == [.cancelled, .sent])
+    }
+
+    @Test func suspendedContactAndStaleHotplugCannotSurviveWake() throws {
+        let input = Devices()
+        let monitor = input.monitor()
+        monitor.observeDeviceChanges()
+        monitor.setListening(true)
+        input.change?()
+        let stale = try #require(input.scheduled.first)
+        monitor.willSleep()
+        monitor.willSleep()
+        input.change?()
+        input.hasFailedDevices = true
+        monitor.poll(at: .greatestFiniteMagnitude)
+        input.pipeline.handle(.init(timestamp: 1.8, deviceID: 1, touches: []))
+        stale()
+        #expect(input.scheduled.count == 1 && input.retries == 0 && input.starts == 1)
+        #expect(input.pipeline.latestFrames().isEmpty)
+        input.hasFailedDevices = false
+        monitor.didWake {
+            input.ids = [1: [[300]]]
+            monitor.setListening(true)
+            #expect(input.starts == 1)
+        }
+        stale()
+        #expect(input.starts == 2 && input.drains == 1)
+        #expect(input.maps.last?.0 == [300: 1] && input.maps.last?.1 == 1)
+        #expect(input.pipeline.latestFrames()[1]?.timestamp == 2)
+    }
+
+    @Test func wakeRespectsTheLatestPolicyAndRecoversAnEmptyFirstScan() throws {
+        let input = Devices()
+        let monitor = input.monitor()
+        monitor.willSleep()
+        monitor.setListening(true)
+        #expect(input.starts == 0)
+        monitor.didWake { monitor.setListening(false) }
+        #expect(input.starts == 0 && !input.isListening)
+        monitor.setListening(true)
+        monitor.willSleep()
+        let pad = input.active
+        input.active = []
+        monitor.didWake { monitor.setListening(true) }
+        #expect(input.starts == 2 && monitor.devices.isEmpty)
+        let retry = try #require(input.scheduled.first)
+        input.active = pad
+        retry()
+        #expect(input.starts == 3 && monitor.devices == pad)
+        monitor.willSleep()
+        monitor.didWake { monitor.setListening(false) }
+        retry()
+        #expect(!input.isListening && monitor.devices.isEmpty && input.starts == 3)
+    }
+
     @Test func aCancelledRescanCannotRestartOrClearANewListener() {
         let input = Devices()
         let monitor = input.monitor()
@@ -144,8 +234,7 @@ struct TrackpadMonitoringTests {
         #expect(filter.shouldDrop(.leftMouseDown, old))
         #expect(pipeline.latestEventID() == 1)
 
-        // AppState forwards didWake to this entry point. Reuse the hardware ID, but
-        // simulate a missing registry path followed by a different sender.
+        // A hotplug can reuse a hardware ID with a new or temporarily missing sender.
         input.ids = [:]
         monitor.devicesDidChange()
         let rescan = try #require(input.scheduled.first)
@@ -171,8 +260,8 @@ struct TrackpadMonitoringTests {
         #expect(pipeline.latestEventID() == 2)
     }
 
-    @Test(arguments: [true, false])
-    func aMissedPressStaysBlockedAcrossWakeAndAnEmptyScan(recoverTapFirst: Bool) throws {
+    @Test(arguments: [true, false], [true, false])
+    func aMissedPressStaysBlockedAcrossWakeAndAnEmptyScan(recoverTapFirst: Bool, wake: Bool) throws {
         let held = OSAllocatedUnfairLock(initialState: true)
         let actions = OSAllocatedUnfairLock(initialState: [String]())
         let pipeline = TouchPipeline(captureAction: { action, _, _ in
@@ -188,9 +277,14 @@ struct TrackpadMonitoringTests {
         pipeline.observeButtons(.interrupted)
         if recoverTapFirst { pipeline.observeButtons(.resumed) }
         input.active = []
-        monitor.devicesDidChange()
-        let rescan = try #require(input.scheduled.first)
-        rescan()
+        if wake {
+            monitor.willSleep()
+            monitor.didWake { monitor.setListening(true) }
+        } else {
+            monitor.devicesDidChange()
+            let rescan = try #require(input.scheduled.first)
+            rescan()
+        }
         #expect(monitor.devices.isEmpty && input.maps.last?.0.isEmpty == true)
         input.active = pad
         monitor.poll(at: .greatestFiniteMagnitude)

@@ -243,15 +243,19 @@ final class CloseFocusContinuity: @unchecked Sendable {
             }
             let deadline = request.deadline.uptimeNanoseconds
             let remaining = deadline - min(deadline, DispatchTime.now().uptimeNanoseconds)
-            guard remaining > 0, request.current(), AXUIElementSetMessagingTimeout(app, min(0.05, Float(remaining) / 1e9)) == .success,
-                  AXObserverCreate(target.pid, { _, element, _, context in
+            func accepted(_ status: AXError) -> Bool {
+                AccessibilityRevocations.shared.observe(status, current: request.current()) == .success
+            }
+            guard remaining > 0, request.current(),
+                  accepted(AXUIElementSetMessagingTimeout(app, min(0.05, Float(remaining) / 1e9))),
+                  accepted(AXObserverCreate(target.pid, { _, element, _, context in
                       guard let context else { return }
                       MainActor.assumeIsolated {
                           Unmanaged<Registration>.fromOpaque(context).takeUnretainedValue().focusedWindowChanged(element)
                       }
-                  }, &observer) == .success, let observer, request.current(),
-                  AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification as CFString,
-                                            Unmanaged.passUnretained(self).toOpaque()) == .success else {
+                  }, &observer)), let observer, request.current(),
+                  accepted(AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification as CFString,
+                                                     Unmanaged.passUnretained(self).toOpaque())) else {
                 remove()
                 return false
             }

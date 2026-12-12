@@ -646,25 +646,126 @@ extension StrictDragInputFilterTests {
     /// Run the actual MainActor → CFRunLoop → MainActor path, with an inert tap.
     /// Calling recoverTapOnEventThread directly cannot detect actor inheritance.
     @Test @MainActor func installationRunsOnTheTapThreadAndCompletesOnMain() async {
-        let filter = InputFilter(handlePress: { _, _ in false }, hardwareButtonDown: { _ in false })
-        filter.setCaptureClicks(true)
+        let clock = OSAllocatedUnfairLock(initialState: 10.0)
         let attempts = OSAllocatedUnfairLock(initialState: [String]())
-        for succeed in [false, true] {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                filter.install(create: { _ in
-                    let thread = Thread.current.name ?? ""
-                    attempts.withLock { $0.append(thread) }
-                    #expect(!Thread.isMainThread)
-                    return succeed ? MemoryTap() : nil
-                }, completion: {
+        let tap = MemoryTap()
+        let filter = InputFilter(handlePress: { _, _ in false }, uptime: { clock.withLock { $0 } }, makeTap: { _ in
+            #expect(!Thread.isMainThread)
+            let count = attempts.withLock { $0.append(Thread.current.name ?? ""); return $0.count }
+            return count == 3 ? tap : nil
+        }, hardwareButtonDown: { _ in false })
+        func attempt(at time: Double, succeeds: Bool) async {
+            clock.withLock { $0 = time }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                filter.syncCapture(true) { failed in
                     MainActor.preconditionIsolated()
-                    #expect(Thread.isMainThread)
-                    #expect(filter.isInstalled == succeed)
-                    continuation.resume()
-                })
+                    #expect(failed != succeeds && filter.isInstalled == succeeds)
+                    done.resume()
+                }
+                filter.syncCapture(true) { _ in Issue.record("Repeated an in-flight attempt") }
             }
         }
-        #expect(attempts.withLock { $0 } == ["InputFilter", "InputFilter"])
-        filter.finishRedragBeforeTermination()
+        func early(_ time: Double) {
+            clock.withLock { $0 = time }
+            filter.syncCapture(true) { _ in Issue.record("Settings bypassed retry deadline") }
+        }
+        await attempt(at: 10, succeeds: false)
+        early(10.01); early(11.99)
+        await attempt(at: 12, succeeds: false)
+        early(14); early(15.99)
+        await attempt(at: 16, succeeds: true)
+        tap.isEnabled = false
+        tap.canEnable = false
+        await attempt(at: 16.1, succeeds: false)
+        early(18.09)
+        await attempt(at: 18.1, succeeds: false)
+        #expect(attempts.withLock { $0 } == Array(repeating: "InputFilter", count: 5))
+    }
+
+    @Test @MainActor func disablingWhileCreatingThePortDiscardsALateSuccess() async {
+        let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        let tap = MemoryTap()
+        let filter = InputFilter(handlePress: { _, _ in false }, makeTap: { _ in
+            entered.signal()
+            _ = resume.wait(timeout: .now() + 3)
+            return tap
+        }, hardwareButtonDown: { _ in false })
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            filter.syncCapture(true) { failed in
+                #expect(!failed && !filter.isInstalled && !filter.needsInstallation)
+                done.resume()
+            }
+            #expect(entered.wait(timeout: .now() + 2) == .success)
+            filter.syncCapture(false) { failed in #expect(!failed) }
+            resume.signal()
+        }
+        #expect(tap.removals == 1)
+    }
+
+    @Test @MainActor func wakeRetriesAFailedEventTapWithoutWaitingForTheOldBackoff() async throws {
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let tap = MemoryTap()
+        let filter = InputFilter(handlePress: { _, _ in false }, uptime: { 10 }, makeTap: { _ in
+            let count = attempts.withLock { $0 += 1; return $0 }
+            return count == 1 ? nil : tap
+        }, hardwareButtonDown: { _ in false })
+        let firstFailed = await withCheckedContinuation { done in
+            filter.syncCapture(true) { done.resume(returning: $0) }
+        }
+        try #require(firstFailed && filter.needsInstallation)
+        filter.syncCapture(true) { _ in Issue.record("Routine retries must still back off") }
+        filter.resetInstallationBackoff()
+        filter.syncCapture(true) { failed in #expect(!failed) }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !filter.isInstalled && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(filter.isInstalled)
+        #expect(attempts.withLock { $0 } == 2)
+    }
+
+    @Test func replacementAfterNotificationUsesTheSameInertFactory() throws {
+        let tap = MemoryTap()
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let filter = InputFilter(handlePress: { _, _ in false }, makeTap: { _ in
+            attempts.withLock { $0 += 1; return $0 == 1 ? tap : nil }
+        }, hardwareButtonDown: { _ in false })
+        filter.setCaptureClicks(true)
+        filter.recoverTapOnEventThread(nil)
+        tap.canEnable = false
+        tap.isEnabled = false
+        #expect(try !filter.receive(.tapDisabledByTimeout, Fixture().event(.leftMouseDown), from: tap, insertBefore: { _ in }))
+        #expect(!filter.isInstalled && tap.removals == 1 && attempts.withLock { $0 } == 2)
+    }
+}
+
+extension StrictDragInputFilterTests {
+    @Test @MainActor func disablingDuringPortEnableNeverPublishesAStaleTap() async {
+        final class BlockedTap: InputEventTap, @unchecked Sendable {
+            let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+            var isEnabled = false
+            var removed = false
+            func enable() -> Bool {
+                entered.signal()
+                _ = resume.wait(timeout: .now() + 3)
+                isEnabled = true
+                return true
+            }
+            func invalidate() { removed = true; isEnabled = false }
+        }
+        let port = BlockedTap()
+        let filter = InputFilter(handlePress: { _, _ in false }, observeButtons: { event in
+            if case .resumed = event { Issue.record("Announced a disabled port") }
+        }, makeTap: { _ in port }, hardwareButtonDown: { _ in false })
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            filter.syncCapture(true) { failed in
+                #expect(!failed && !filter.isInstalled && !filter.needsInstallation)
+                done.resume()
+            }
+            #expect(port.entered.wait(timeout: .now() + 2) == .success)
+            filter.syncCapture(false) { failed in #expect(!failed) }
+            port.resume.signal()
+        }
+        #expect(port.removed)
     }
 }

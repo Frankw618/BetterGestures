@@ -1,7 +1,7 @@
 # Controlled window-focus acceptance
 
-This fixture supplies a shortcut and a coordinate to `ShortcutSender.capture` after gesture
-recognition. It checks the exact AppKit window that receives the key and measures delivery
+The default fixture supplies a shortcut and a coordinate to `ShortcutSender.capture` after gesture
+recognition. The optional pipeline benchmarks start with synthetic touches. Both check the exact AppKit window that receives the event and measure delivery
 time. Use the [close and return fixture](../RestoreCloseAcceptance/README.md) for actual
 close behavior and the [Finder trial](../QuickLookAcceptance/README.md) for Quick Look.
 
@@ -25,7 +25,29 @@ The candidate always comes from the working tree, including uncommitted changes.
 | 31 (default) | Git commit `81af6f9677eec061e9a7d8a78a90bdef77f52f2c` | `full`, `benchmark`, `benchmark-reverse` |
 | 33, 34, 35, 36 | Corresponding Git commit pinned in [protocol.rb](protocol.rb) | `benchmark`, `benchmark-reverse` |
 | 53 | Local `build.noindex/validation/build-53/source-inputs.zip` | `full`, `benchmark`, `benchmark-reverse` |
-| 56 | Local `build.noindex/validation/build-56/source-inputs.zip` | `full`, `benchmark`, `benchmark-reverse` |
+| 56 | Local `build.noindex/validation/build-56/source-inputs.zip` | Full matrix, benchmarks and interactions |
+| 57 | Local `build.noindex/validation/build-57/source-inputs.zip` | Full matrix, benchmarks and interactions |
+| 58 | Local `build.noindex/validation/build-58/source-inputs.zip` | Full matrix, benchmarks and interactions |
+
+### Pipeline comparison
+
+For builds 56, 57 and 58, append `--pipeline` to **both** build commands to include the
+recognizer, TouchPipeline, dispatcher, history callback and normal logging policy. For example
+`ruby Support/FocusAcceptance/build.rb "$pair_root/forward" 56 --pipeline`. Prepare a fresh
+reverse package the same way. Use a matching pair of benchmark or interaction modes below. Keep the full matrix in
+separate default packages. A pair must use a single measurement mode.
+
+[PipelineTrial](PipelineTrial.swift) supplies two resting contacts, a left tap and a lift.
+It requires exactly one capture and a pending-to-terminal transition in one history row.
+Only the input value declarations are extracted from InputFilter. No event tap, trackpad listener,
+global event sink, user configuration or haptic feedback is used. The same restricted
+platform and independent Receiver ledger checks apply to both variants.
+
+The `pipelineMS` fields include processing of the lift, capture, queue, execution and
+lift-to-Receiver time. In this mode `startToReceiver` starts at recognition, `elapsedMS`
+ends at the terminal history callback and `firstKeyReceiptMS` includes the lift. Logging
+is asynchronous and may finish afterwards. The times overlap. Do not add them together.
+P99 is descriptive and equals the maximum for a 20-sample group.
 
 For the default comparison with build 31, prepare one package.
 
@@ -36,7 +58,7 @@ focus_package="$focus_root/controlled" &&
 ruby Support/FocusAcceptance/build.rb "$focus_package"
 ```
 
-For build 56, prepare two packages for the two benchmark orders. To reproduce the
+For build 56, 57 or 58, prepare two packages for the two benchmark orders. To reproduce the
 earlier reference, set `baseline=53` below. Each archive has its own routing source list. A fresh Git clone needs
 the original ZIP at the path above. The builder copies it into each package and checks
 its pinned SHA-256 before reading the source list. Missing or mismatched archives stop
@@ -68,7 +90,7 @@ Only [full verification](../../README.md#signed-startup-check) launches the sign
 
 ## Run with desktop permission
 
-Get authorization to open Host and Receiver, change focus and send tagged keyboard input.
+Get authorization to open Host and Receiver, change focus and send tagged keyboard events and, for interactions, tagged mouse events.
 Keep the desktop idle. The sender verifies the target window and Receiver PID and bundle
 path before directing input to that process. A rejected target or post fails the trial.
 The fixture rejects global posts and leaves the physical pointer in place.
@@ -90,6 +112,43 @@ zsh "${pair_root:?Prepare the two packages first}/forward/fixture/run.zsh" "$pai
 zsh "$pair_root/reverse/fixture/run.zsh" "$pair_root/reverse" benchmark-reverse
 ```
 
+### Five gesture interactions
+
+Prepare two new packages with `--pipeline`. For the original three-path TipTap
+comparison use `benchmark` and `benchmark-reverse`. For the five bindings run the
+following two commands in the authorized desktop session. A completed package
+cannot be reused.
+
+```sh
+zsh "${pair_root:?Build two pipeline packages}/forward/fixture/run.zsh" "$pair_root/forward" interactions &&
+zsh "$pair_root/reverse/fixture/run.zsh" "$pair_root/reverse" interactions-reverse
+```
+
+Each of four sender processes starts one pipeline with five fixed actions,
+one unrelated exclusion and a 100 ms resting-finger threshold. Both versions have
+the same 100 ms interval after the fixture activates. There are 11 rounds per process. Each round exercises ⌘W, ⌘T,
+⌘[, ⌘] and Command-click twice on the same receiver window. Each TipTap pair
+keeps the same anchors. The last gesture in every round sends ⌘] to a window
+while a sibling initially owns the keyboard. Before that lift the receiver
+confirms the same key window twice, then the sender compares fresh AppKit
+and AX observations. Setup is outside the measured interval. If the window
+changes during setup, the trial stops before any shortcut is sent.
+A new pair starts at least 330 ms
+after the previous onset. Repeats are scheduled 160 ms after the first onset.
+The ledger checks actual start times, receiver monitor entry, the input sequence
+and the complete history transition. Each order produces 484 observations.
+Only the first close in each process is a process-first sample. The other
+first-round observations are warmups. Report both separately from warm timings.
+
+Mouse trials validate the original command flag, count, tag and captured point
+before adapting each edge to a window-numbered AppKit event for the verified
+Receiver PID. Neither the live global sink nor the physical pointer is used.
+The receiver must report down then up in the exact expected window. For clicks
+the primary event is mouse-down, `targetResolved` ends at the adapter after the
+final hit check, and `firstKeyReceiptMS` measures lift to its monitor entry.
+These samples do not time macOS global mouse delivery. Neither mode measures
+drawing, browser navigation or a physical haptic pulse.
+
 After both orders, revalidate the completed runs and print one JSON report.
 
 ```sh
@@ -101,7 +160,7 @@ the local report and protocol hashes, run order, completion markers and original
 ledgers. The output retains both source lists. The pair report does not reread source ZIPs. Exit status 0 means both
 orders passed their timing gates. Status 2 lists the orders requiring a fresh measurement
 in `repeatOrders`. An invalid or incomplete comparison fails with status 1. The two orders
-stay separate. This command is for builds 53 and 56 as baselines. It does not infer
+stay separate. This command accepts builds 53, 56, 57 and 58 as baselines. It does not infer
 a candidate version from the checkout. Compare its source hashes with the intended archive.
 
 Before opening windows, the runner verifies all four executable hashes, the actual and saved
@@ -115,14 +174,14 @@ in the precise target window.
 
 ## Functional matrix
 
-Each of the 17 cases runs three times on each version. Builds 53, 56 and the candidate follow the
+Each of the 17 cases runs three times on each version. The archive builds and the candidate follow the
 same expectations, including delivery in all four cases below where build 31 refuses.
 Both use the close outcome for pointer-targeted ⌘W and the ordinary sent outcome for ⌘T.
 
 | Case | Independently established condition | Expected receipt |
 |---|---|---|
 | ordinary / empty / custom | Original ordinary-window responder variations | Complete shortcut to target |
-| sibling | A sibling is initially key and the target can become key | Send only after actual target focus |
+| sibling | The sibling named by setup is still the key window in both AppKit and AX immediately before the trial | Send only after actual target focus. An already-focused outcome invalidates the trial |
 | sheet | Sheet is pointer and keyboard target | Complete shortcut to sheet |
 | panel | Receiver panel key while Host is foreground | Deliver while Host stays foreground before, during and after dispatch |
 | noValue | System and app focused-element reads return `AXError.noValue` while the ordinary target is key | Complete shortcut to target |
@@ -181,7 +240,7 @@ and the same benchmark order. For a BAAB repeat, use `benchmark-reverse` on the 
 mkdir -p build.noindex/validation &&
 repeat_root=$(mktemp -d "$PWD/build.noindex/validation/focus-repeat.XXXXXXXX") &&
 repeat_package="$repeat_root/controlled" &&
-ruby Support/FocusAcceptance/build.rb "$repeat_package" "${baseline:?Choose 53 or 56}" &&
+ruby Support/FocusAcceptance/build.rb "$repeat_package" "${baseline:?Choose 53, 56, 57 or 58}" &&
 zsh "$repeat_package/fixture/run.zsh" "$repeat_package" benchmark
 ```
 

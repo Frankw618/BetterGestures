@@ -22,6 +22,7 @@ final class TouchPipeline: @unchecked Sendable {
         var nativeThreeFingerDragEnabled = false
 
         var gesturesEnabled: Bool { enabled && !frontmostExcluded }
+        var needsTouchFrames: Bool { gesturesEnabled || debug }
         var capturesClicks: Bool { gesturesEnabled && accessibilityTrusted }
         var canOptimizeDrag: Bool { capturesClicks && optimizeThreeFingerDrag }
     }
@@ -37,6 +38,10 @@ final class TouchPipeline: @unchecked Sendable {
     }
 
     private var heldButtons: [UInt64: HeldButtons] = [:]
+    // A rescan retires ownership, not a physical hold. Keep only a veto for
+    // that device and button. It cannot authorize a click, release or redrag.
+    private var retiredHolds: [TrackpadPress] = []
+    private var currentSenders: [UInt64: UInt64]?
     private var stationaryPress: [UInt64: StationaryThreeAnchorPress] = [:]
     private var tracksStationaryPress = false
     private enum ButtonContinuity: Equatable { case live, unavailable, awaitingRelease(left: Bool, right: Bool) }
@@ -106,7 +111,7 @@ final class TouchPipeline: @unchecked Sendable {
             previewDragDevices.removeAll()
         }
         if inputPolicyChanged || previewChanged {
-            if !keepNativeDrag { heldButtons.removeAll() }
+            if !keepNativeDrag { retireHeldButtons() }
             dispatcher.invalidateActions()
             // Frames from a still-held contact must not start a fresh gesture in the new mode.
             let touching = Set(frames.compactMap { device, frame in frame.pressedTouches.isEmpty ? nil : device })
@@ -218,6 +223,13 @@ final class TouchPipeline: @unchecked Sendable {
         lock.withLock {
             let resumed: Bool
             switch observation {
+            case .routes(let generation, let senders):
+                guard generation == deviceGeneration else { return }
+                currentSenders = senders
+                // A down sampled during the gap used an old sender map. A
+                // changed mapping must not suppress an unrelated new device.
+                retiredHolds.removeAll { !matchesPublishedDevice($0) }
+                return
             case .interrupted:
                 buttonContinuity = .unavailable
                 for (device, held) in heldButtons where held.tokens[.left] != nil {
@@ -263,6 +275,41 @@ final class TouchPipeline: @unchecked Sendable {
         if press.button == .left { heldButtons[press.device]?.awaitingReleaseConfirmation = nil }
         if heldButtons[press.device]?.tokens.isEmpty == true { heldButtons[press.device] = nil }
         refreshLiveLocked(on: press.device)
+    }
+
+    private func matchesPublishedDevice(_ press: TrackpadPress) -> Bool {
+        guard let sender = press.sender, let currentSenders else { return true }
+        if let device = currentSenders[sender] { return device == press.device }
+        // HID can recover later than touch. Keep the veto until attribution is known.
+        return !currentSenders.values.contains(press.device)
+    }
+
+    private func rememberRetired(_ press: TrackpadPress) {
+        retiredHolds.removeAll { $0.device == press.device && $0.button == press.button }
+        retiredHolds.append(press)
+    }
+
+    private func retireHeldButtons() {
+        for (device, held) in heldButtons {
+            for (button, id) in held.tokens {
+                // A known down is tied to the device. Only a provisional down
+                // during rescan needs its sender checked against the new map.
+                rememberRetired(.init(device: device, button: button, id: id, generation: deviceGeneration))
+            }
+        }
+        heldButtons.removeAll()
+        retiredHolds.removeAll { !hardwareButtonDown($0.button) }
+    }
+
+    private func stillHeldAfterReset(_ frame: TouchFrame) -> Bool {
+        guard !retiredHolds.isEmpty else { return false }
+        let device = frame.deviceID
+        // Exact releases arrive through handlePress. Probe only at contact
+        // transitions to recover a missing up without polling every frame.
+        if frames[device]?.pressedIDs != frame.pressedIDs {
+            retiredHolds.removeAll { $0.device == device && !hardwareButtonDown($0.button) }
+        }
+        return retiredHolds.contains { $0.device == device }
     }
 
     /// A matching button-up can arrive after the last touch frame.
@@ -338,7 +385,7 @@ final class TouchPipeline: @unchecked Sendable {
             lock.unlock()
         }
         guard !drainingDevices else { return nil }
-        let unverifiedDown = unverifiedButtonHeld()
+        let unverifiedDown = unverifiedButtonHeld() || stillHeldAfterReset(rawFrame)
         let buttonHeld = physicalButtonHeld(in: rawFrame) || unverifiedDown
         let (frame, transition) = palmFilter.process(rawFrame)
         frames[frame.deviceID] = frame
@@ -446,8 +493,17 @@ final class TouchPipeline: @unchecked Sendable {
     func handlePress(_ press: TrackpadPress, _ phase: TrackpadPress.Phase) -> Bool {
         let started = DispatchTime.now()
         let (work, swallow): (Work?, Bool) = lock.withLock {
-            guard !drainingDevices, press.generation == deviceGeneration else { return (nil, false) }
             let device = press.device
+            if phase == .up, !retiredHolds.isEmpty { retiredHolds.removeAll { $0 == press } }
+            guard !drainingDevices, press.generation == deviceGeneration else {
+                // An obsolete token can only suppress recognition. Never use it
+                // as proof of a fresh click or as authority to post a release.
+                if phase == .down && matchesPublishedDevice(press) {
+                    rememberRetired(press)
+                    recognizer.physicalDrag(deviceID: device)
+                }
+                return (nil, false)
+            }
             if phase == .up {
                 let orphan = resumeTracker.end(press)
                 if settings.canOptimizeDrag { _ = dragTracker.observe(press, phase: phase, at: uptime()) }
@@ -466,6 +522,9 @@ final class TouchPipeline: @unchecked Sendable {
                 }
             }
             if phase == .drag, heldButtons[device]?.tokens[press.button] == press.id { return (nil, false) }
+            if phase == .down, !retiredHolds.isEmpty {
+                retiredHolds.removeAll { $0.device == device && $0.button == press.button }
+            }
             let freshLeft = phase == .down && press.button == .left && heldButtons[device] == nil
             if press.button == .left, let prior = heldButtons[device]?.tokens[.left], prior != press.id {
                 stationaryPress[device]?.end(.init(device: device, button: .left, id: prior, generation: deviceGeneration))
@@ -483,7 +542,8 @@ final class TouchPipeline: @unchecked Sendable {
             let results = recognizer.click(deviceID: device)
             let work = prepare(results, started: started)
             guard case .recognized(let gesture)? = results.last, case .click = gesture.kind else {
-                if tracksStationaryPress && freshLeft && buttonContinuity == .live && resumeTracker.activePress?.device != device {
+                if tracksStationaryPress && freshLeft && !retiredHolds.contains(where: { $0.device == device }) &&
+                    buttonContinuity == .live && resumeTracker.activePress?.device != device {
                     stationaryPress[device]?.begin(press, at: uptime())
                 }
                 return (work, false)
@@ -499,11 +559,12 @@ final class TouchPipeline: @unchecked Sendable {
     /// Revoke old work before the bridge waits for outstanding window captures. A late callback
     /// from this group of devices must not start a new gesture while the bridge is draining.
     func beginDeviceDrain() {
-        let finishRedrag = lock.withLock {
+        let finishRedrag: Work? = lock.withLock {
+            guard !drainingDevices else { return nil }
             drainingDevices = true
             stationaryPress.removeAll()
             dragTracker = NativeDragReleaseTracker()
-            heldButtons.removeAll()
+            retireHeldButtons()
             dispatcher.invalidateActions()
             frames.removeAll()
             reloadLiveLocked()
@@ -523,9 +584,10 @@ final class TouchPipeline: @unchecked Sendable {
         if settings.debug { debugFrames = .init() }
         dragTracker = NativeDragReleaseTracker()
         dragSurfaces.removeAll()
+        retireHeldButtons()
+        currentSenders = nil
         deviceGeneration &+= 1
         resumeTracker = NativeDragResumeTracker()
-        heldButtons.removeAll()
         dispatcher.invalidateActions()
         recognizer.reset()
         palmFilter = CornerPalmFilter()

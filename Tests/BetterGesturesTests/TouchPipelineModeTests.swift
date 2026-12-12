@@ -29,7 +29,7 @@ struct TouchPipelineModeTests {
         let livePID: pid_t = change == .freshForegroundDiffers ? 20 : 10
         let pipeline = TouchPipeline { _, context, deadline in
             {
-                ShortcutRouter.postPlainShortcut(chord, context: context, until: deadline,
+                ShortcutRouter.postPlainShortcut(chord, check: DispatchCheck(context, deadline),
                     trusted: { change != .freshPermissionDenied }, foreground: {
                         (livePID, change == .freshForegroundExcluded ? "excluded" : "allowed")
                     }, postEvent: { event in

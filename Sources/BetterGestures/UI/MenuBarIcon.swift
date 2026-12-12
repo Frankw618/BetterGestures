@@ -25,8 +25,8 @@ enum MenuBarIcon {
         }
         image.isTemplate = true
         image.accessibilityDescription = enabled
-            ? String(localized: "BetterGestures (etkin)")
-            : String(localized: "BetterGestures (kapalı)")
+            ? "BetterGestures (enabled)"
+            : "BetterGestures (disabled)"
         return image
     }
 }

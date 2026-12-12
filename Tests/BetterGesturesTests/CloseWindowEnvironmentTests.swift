@@ -200,10 +200,62 @@ struct CloseWindowEnvironmentTests {
 
     private let cannotComplete = WindowReadFailure.axError(AXError.cannotComplete.rawValue)
 
+    @Test func newlyListedOriginNeedsExactKeyboardFocusAndIdentity() {
+        var waits = 0
+        let confirmed = CloseWindowEnvironment.retryOrigin(after: .unlisted, reference: { 24 },
+            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1; return true },
+            reread: { .value(24) })
+        guard case .value(24) = confirmed else { Issue.record("Same visible origin was not recovered"); return }
+        #expect(waits == 1)
+
+        for finalOwner: Bool? in [true, false, nil] {
+            var reads = 0
+            let result = CloseWindowEnvironment.retryOrigin(after: .unlisted, reference: { 24 },
+                sameContext: { true }, ownerMatches: { reads == 0 ? true : finalOwner }, wait: { true },
+                reread: { reads += 1; return .value(finalOwner == true ? 25 : 24) })
+            if case .value = result { Issue.record("An uncertain or changed origin was used") }
+            if finalOwner != nil, case .selectionChanged = result { continue }
+            #expect(finalOwner == nil)
+        }
+    }
+
+    @Test func uncertainOriginNeverTurnsIntoAuthorityByWaiting() {
+        let conflict = CloseWindowEnvironment.retryOrigin(after: .unlisted, reference: { 24 },
+            sameContext: { true }, ownerMatches: { true }, wait: { false },
+            reread: { Issue.record("A conflicting listing cannot authorize another read"); return .value(24) })
+        guard case .unavailable(.invalidValue) = conflict else {
+            Issue.record("Rejected visibility observation was ignored")
+            return
+        }
+        for firstOwner: Bool? in [false, nil] {
+            let initial = CloseWindowEnvironment.retryOrigin(after: .unlisted, reference: { 24 },
+                sameContext: { true }, ownerMatches: { firstOwner },
+                wait: { Issue.record("Do not wait for unknown keyboard ownership"); return true },
+                reread: { .value(24) })
+            guard case .unavailable = initial else { Issue.record("Unproven owner"); return }
+        }
+        var waits = 0
+        let stillMissing = CloseWindowEnvironment.retryOrigin(after: .unlisted, reference: { 24 },
+            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1; return true },
+            reread: { .unavailable(cannotComplete) })
+        guard case .unavailable = stillMissing else { Issue.record("Missing evidence became visible"); return }
+        #expect(waits == 1)
+        for unchanged: Bool? in [false, nil] {
+            var didWait = false
+            let current = CloseWindowEnvironment.retryOrigin(after: .unlisted, reference: { 24 },
+                sameContext: { didWait ? unchanged : true }, ownerMatches: { true }, wait: { didWait = true; return true },
+                reread: { Issue.record("Input or deadline veto was ignored"); return .value(24) })
+            switch (unchanged, current) {
+            case (false, .selectionChanged), (nil, .unavailable(.timedOut)): break
+            default: Issue.record("Unexpected activation decision")
+            }
+        }
+    }
+
     @Test func coldOriginRequiresTheSameAppWindowAndAFreshKeyboardOwner() {
         var reads = 0
-        let result = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
-            sameContext: { true }, ownerMatches: { reads == 0 ? nil : true }, wait: {}) {
+        let result = CloseWindowEnvironment.retryOrigin(after: .system(cannotComplete), reference: { 24 },
+            sameContext: { true }, ownerMatches: { reads == 0 ? nil : true }, wait: { true }) {
             reads += 1
             return reads == 1 ? .unavailable(cannotComplete) : .value(24)
         }
@@ -214,30 +266,30 @@ struct CloseWindowEnvironmentTests {
     @Test func transientOriginStopsOnWindowSwitchOwnerConflictOrChangedInput() {
         for (finalWindow, owner, inputOrFocusChanged) in [(25, true, false), (24, false, false), (24, true, true)] {
             var waited = false
-            let result = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
+            let result = CloseWindowEnvironment.retryOrigin(after: .system(cannotComplete), reference: { 24 },
                 sameContext: { !(waited && inputOrFocusChanged) }, ownerMatches: { waited ? owner : true },
-                wait: { waited = true }, reread: { .value(finalWindow) })
+                wait: { waited = true; return true }, reread: { .value(finalWindow) })
             guard case .selectionChanged = result else { Issue.record("A changed origin must cancel before target activation"); continue }
         }
-        let unresolved = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
-            sameContext: { true }, ownerMatches: { nil }, wait: {}, reread: { .value(24) })
+        let unresolved = CloseWindowEnvironment.retryOrigin(after: .system(cannotComplete), reference: { 24 },
+            sameContext: { true }, ownerMatches: { nil }, wait: { true }, reread: { .value(24) })
         guard case .unavailable = unresolved else { Issue.record("The foreground PID alone cannot identify the keyboard owner"); return }
     }
 
     @Test func missingOriginAndPermanentAXFailuresDoNotDelayTheClose() {
         for reason in [WindowReadFailure.noValue, .unsupported, .invalidValue, .timedOut, .axError(AXError.apiDisabled.rawValue)] {
             var inspected = false
-            _ = CloseWindowEnvironment.retryOrigin(after: reason, reference: { inspected = true; return 24 },
-                sameContext: { true }, ownerMatches: { true }, wait: { inspected = true }, reread: { .value(24) })
+            _ = CloseWindowEnvironment.retryOrigin(after: .system(reason), reference: { inspected = true; return 24 },
+                sameContext: { true }, ownerMatches: { true }, wait: { inspected = true; return true }, reread: { .value(24) })
             #expect(!inspected)
         }
         var waits = 0
-        let missing = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { nil as Int? },
-            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1 }, reread: { .value(24) })
+        let missing = CloseWindowEnvironment.retryOrigin(after: .system(cannotComplete), reference: { nil as Int? },
+            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1; return true }, reread: { .value(24) })
         guard case .unavailable(.noValue) = missing else { Issue.record("Cannot reconstruct an absent original key window"); return }
         #expect(waits == 0)
-        let exhausted = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
-            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1 }, reread: { .unavailable(cannotComplete) })
+        let exhausted = CloseWindowEnvironment.retryOrigin(after: .system(cannotComplete), reference: { 24 },
+            sameContext: { true }, ownerMatches: { true }, wait: { waits += 1; return true }, reread: { .unavailable(cannotComplete) })
         guard case .unavailable(let reason) = exhausted else { Issue.record("Retries must be bounded"); return }
         #expect(reason == cannotComplete)
         #expect(waits == 2)
@@ -245,8 +297,8 @@ struct CloseWindowEnvironmentTests {
 
     @Test func inputDuringFailedOriginReadCancelsBeforeActivation() {
         var sameContext = true
-        let interrupted = CloseWindowEnvironment.retryOrigin(after: cannotComplete, reference: { 24 },
-            sameContext: { sameContext }, ownerMatches: { true }, wait: {}, reread: {
+        let interrupted = CloseWindowEnvironment.retryOrigin(after: .system(cannotComplete), reference: { 24 },
+            sameContext: { sameContext }, ownerMatches: { true }, wait: { true }, reread: {
                 sameContext = false
                 return .unavailable(.noValue)
             })

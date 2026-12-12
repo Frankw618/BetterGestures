@@ -75,13 +75,14 @@ final class GestureActionDispatcher: Sendable {
         let trace = debug ? RouteTrace(start: recognizedAt) : nil
         let awaitingReturn: OSAllocatedUnfairLock<(GestureEvent, DispatchTime)?>?
         let completion: (@Sendable (GestureOutcome) -> Void)?
-        if case .focusedShortcut(let shortcut) = action, shortcut.sameKeys(as: .commandW) {
+        if action.isPointerClose {
             let pending = OSAllocatedUnfairLock<(GestureEvent, DispatchTime)?>(initialState: nil)
             awaitingReturn = pending
             completion = { [self] outcome in
                 // The close monitor can finish before execute() returns. Queue behind this
                 // dispatch so the final history row always carries its original timings.
                 let finished = DispatchTime.now()
+                trace?.mark("return.end")
                 actionQueue.async { [self] in
                     guard let (posted, began) = pending.withLock({ state in
                         defer { state = nil }
@@ -90,8 +91,7 @@ final class GestureActionDispatcher: Sendable {
                     var completed = posted
                     completed.outcome = outcome
                     completed.timing.focusReturn = GestureTiming.elapsed(began, max(began, finished))
-                    trace?.mark("return.end")
-                    publish(completed, debug: debug, trace: trace)
+                    publish(completed, debug: debug, trace: trace, stage: .restore)
                 }
             }
         } else {
@@ -115,28 +115,37 @@ final class GestureActionDispatcher: Sendable {
             if let capturedAt = captured.finished {
                 completed.timing.queue = GestureTiming.elapsed(capturedAt, began)
             }
-            if let stopped { completed.outcome = stopped }
+            if let stopped { completed.outcome = stopped == .cancelled ? context.cancellation : stopped }
             else if began >= deadline { completed.outcome = .timedOut }
-            else if !context.isCurrent() { completed.outcome = .cancelled }
+            else if !context.isCurrent() { completed.outcome = context.cancellation }
             else if let execute = captured.execute {
                 trace?.mark("execute.begin")
                 completed.outcome = execute()
                 trace?.mark("execute.end")
                 completed.timing.dispatch = GestureTiming.elapsed(began, .now())
             } else { completed.outcome = .timedOut }
+            let posted = DispatchTime.now()
+            completed.timing.delivery = GestureTiming.elapsed(recognizedAt, posted)
+            completed.timing.route = context.routeTiming(at: posted)
+            completed.timing.route.include(.capture, completed.timing.capture)
+            completed.timing.route.include(.queue, completed.timing.queue)
             if completed.outcome == .pending, let awaitingReturn {
                 let dispatched = completed
-                let posted = DispatchTime.now()
                 awaitingReturn.withLock { $0 = (dispatched, posted) }
             } else {
-                publish(completed, debug: debug, trace: trace)
+                let stage: RouteStage
+                if completed.timing.dispatch == nil { stage = captured.finished == nil ? .capture : .queue }
+                else if completed.sent || completed.outcome == .eventCreationFailed { stage = .send }
+                else if case .closeNotSent(.eventCreationFailed, _) = completed.outcome { stage = .send }
+                else { stage = context.stage }
+                publish(completed, debug: debug, trace: trace, stage: stage)
             }
         }
         return { [captureAction = sender.prepare] in
             let start = DispatchTime.now()
             let prepared: ShortcutSender.Prepared
             if start >= deadline { prepared = { .timedOut } }
-            else if !context.isCurrent() { prepared = { .cancelled } }
+            else if !context.isCurrent() { prepared = { context.cancellation } }
             else {
                 slot.state.withLock { $0.started = start }
                 prepared = captureAction(action, context, deadline)
@@ -150,21 +159,39 @@ final class GestureActionDispatcher: Sendable {
     }
 
     /// Preserve pending → terminal order without running observers or formatting log text in the input callback.
-    func publish(_ event: GestureEvent, debug: Bool, trace: RouteTrace? = nil) {
+    func publish(_ event: GestureEvent, debug: Bool, trace: RouteTrace? = nil, stage: RouteStage = .capture) {
         eventQueue.async { [self] in
             eventHandler.withLock { $0 }?(event)
-            if event.outcome == .pending { return }
-            if debug || event.recognized {
-                func milliseconds(_ duration: TimeInterval?) -> String {
-                    duration.map { String(format: "%.2fms", $0 * 1_000) } ?? "—"
-                }
-                let timing = event.timing
-                let line = "[gesture] \(event.gesture.rawValue) → \(event.action?.text ?? "—") (\(event.outcome))" +
-                    " capture=\(milliseconds(timing.capture)) queue=\(milliseconds(timing.queue))" +
-                    " dispatch=\(milliseconds(timing.dispatch))" +
-                    (timing.focusReturn.map { " return=\(milliseconds($0))" } ?? "")
-                if debug { logger.enqueue(line + (trace.map { " stages(ms from recognition) " + $0.summary() } ?? "")) } else { Self.log.notice("\(line, privacy: .public)") }
+            guard let line = Self.logLine(event, debug: debug, stage: stage) else { return }
+            if debug { logger.enqueue(line + (trace.map { " stages(ms from recognition) " + $0.summary() } ?? "")) }
+            else { Self.log.notice("\(line, privacy: .public)") }
+        }
+    }
+
+    /// History and haptics are independent of this policy. No configured keys,
+    /// touch coordinates or application data go into the normal log.
+    static func logLine(_ event: GestureEvent, debug: Bool, stage: RouteStage) -> String? {
+        let timing = event.timing
+        if event.outcome == .pending { return nil }
+        if !debug {
+            switch event.outcome {
+            case .preview, .disabled, .rejected: return nil
+            case .sent, .close(.alreadyFocused), .close(.restored), .close(.targetStillVisible):
+                guard (timing.delivery ?? 0) >= 0.1 || (timing.focusReturn ?? 0) >= 0.1 else { return nil }
+            default: break
             }
         }
+        func ms(_ seconds: TimeInterval?) -> String {
+            seconds.map { String(format: "%.2fms", $0 * 1_000) } ?? "—"
+        }
+        let action = debug ? " → " + (event.action?.text ?? "—") : ""
+        let route = timing.route
+        let longest = route.longest.map { " longest=\($0.rawValue) duration=\(ms(route.duration))" } ?? ""
+        let waits = route.lastMiss.map { " polls=\(route.focusPolls) lastMiss=\($0)" } ?? ""
+        let presence = route.lastPresence.map { " presence=\($0)" } ?? ""
+        return "[gesture] \(event.gesture.rawValue)\(action) (\(event.outcome.receiptName)) stage=\(stage.rawValue)" +
+            " capture=\(ms(timing.capture)) queue=\(ms(timing.queue)) dispatch=\(ms(timing.dispatch))" +
+            " delivery=\(ms(timing.delivery))" + (timing.focusReturn.map { " return=\(ms($0))" } ?? "") +
+            longest + waits + presence
     }
 }

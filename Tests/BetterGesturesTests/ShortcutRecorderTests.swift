@@ -25,10 +25,36 @@ struct ShortcutRecorderTests {
     }
 
     private func event(_ code: UInt16, flags: NSEvent.ModifierFlags = [], window: Int = 7,
-                       type: NSEvent.EventType = .keyDown) throws -> NSEvent {
+                       type: NSEvent.EventType = .keyDown, repeating: Bool = false) throws -> NSEvent {
         try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
                                      windowNumber: window, context: nil, characters: "", charactersIgnoringModifiers: "",
-                                     isARepeat: false, keyCode: code))
+                                     isARepeat: repeating, keyCode: code))
+    }
+
+    @Test func aKeyHeldBeforeRecordingCannotBecomeANewBinding() throws {
+        let monitor = Monitor()
+        let recorder = monitor.recorder()
+        var keys: [KeyShortcut] = []
+        recorder.start(for: .threeFingerTap) { keys.append($0) }
+        let handle = try #require(monitor.handler)
+        #expect(handle(try event(49, repeating: true)) == nil)
+        #expect(keys.isEmpty && recorder.gesture == .threeFingerTap)
+        #expect(handle(try event(17, flags: .command)) == nil)
+        #expect(keys == [KeyShortcut(modifiers: .command, keyCode: 17)])
+        #expect(monitor.removed == 1 && monitor.handler == nil)
+    }
+
+    @Test func releasingTheRecorderRemovesTheMonitorEvenIfTheRowDidNotDisappear() {
+        let monitor = Monitor()
+        weak var released: ShortcutRecorder?
+        do {
+            let recorder = monitor.recorder()
+            released = recorder
+            recorder.start(for: .threeFingerTap) { _ in Issue.record("No shortcut entered") }
+            #expect(monitor.installed == 1)
+        }
+        #expect(released == nil)
+        #expect(monitor.handler == nil && monitor.removed == 1)
     }
 
     @Test func switchingRowsCommitsOnlyToTheCurrentRow() throws {

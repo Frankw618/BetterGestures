@@ -43,10 +43,15 @@ struct PendingWindowShortcut: Sendable {
         // Query only the captured window by ID.
         func isOnScreen(info: (CGWindowID) -> [NSDictionary]? = {
             CGWindowListCopyWindowInfo(.optionIncludingWindow, $0) as? [NSDictionary]
-        }) -> Bool {
-            guard let record = info(id)?.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id })
-            else { return false }
-            return record[kCGWindowOwnerPID as String] as? pid_t == pid && Self.visibility(in: record) == true
+        }, onUnlisted: () -> Void = {}) -> Bool {
+            guard let records = info(id) else { return false }
+            // A newly shown AX window can precede its WindowServer record. Neither
+            // an offscreen record nor a conflicting reply is an empty listing.
+            if records.isEmpty { onUnlisted(); return false }
+            guard records.count == 1, let record = records.first,
+                  record[kCGWindowNumber as String] as? CGWindowID == id,
+                  record[kCGWindowOwnerPID as String] as? pid_t == pid else { return false }
+            return Self.visibility(in: record) == true
         }
 
         /// Quartz omits this key for offscreen windows. Numeric values cannot prove visibility.
@@ -112,7 +117,12 @@ struct PendingWindowShortcut: Sendable {
 
     static func sameStack(_ original: [Window], _ current: [Window], through index: Int?) -> Bool {
         guard let index else { return original == current }
-        return current.prefix(index + 1).elementsEqual(original[...index])
+        guard current.prefix(index + 1).elementsEqual(original[...index]) else { return false }
+        // Windows below the hit are irrelevant unless another record claims
+        // the very same number. That would make the recipient ambiguous.
+        let hit = original[index].id
+        return !original.dropFirst(index + 1).contains { $0.id == hit }
+            && !current.dropFirst(index + 1).contains { $0.id == hit }
     }
 
     static func windows(at point: CGPoint) -> [Window]? {
@@ -358,11 +368,12 @@ struct WindowGeometry {
     let frame: CGRect
 
     /// A reported CG window number is authoritative, including a conflicting number for a sibling.
-    static func match(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: CGWindowID?, requiringNumber: Bool = false,
+    static func match(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: WindowRead<CGWindowID>,
+                      requiringNumber: Bool = false,
                       geometryMatches: () -> Bool) -> WindowIdentityMatch? {
         guard ownerPID == target.pid else { return nil }
-        if let windowNumber { return windowNumber == target.id ? .numbered : nil }
-        return !requiringNumber && geometryMatches() ? .uniqueGeometry : nil
+        if case .value(let number) = windowNumber { return number == target.id ? .numbered : nil }
+        return !requiringNumber && windowNumber.permitsGeometry && geometryMatches() ? .uniqueGeometry : nil
     }
 
     private static func uniqueFrame(for target: PendingWindowShortcut.Window, in windows: [Self]) -> CGRect? {
@@ -454,6 +465,7 @@ final class PointerWindow {
     }
 
     func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool,
+               beforeRetry: (WindowFocusResult) -> Bool = { _ in true },
                willWrite: (ActivationWrite) -> Void = { _ in }) -> Bool {
         WindowFocus.ensure(isCurrent: isCurrent, readFocus: focusResult, activate: {
             guard let surface = lookup.surface(in: app, matching: target), let window = containingWindow(for: surface) else { return false }
@@ -464,7 +476,7 @@ final class PointerWindow {
                 lookup.prepare(step == .makeFrontmost ? app : window) && lookup.isCurrent
             }, write: { step in
                 willWrite(step)
-                switch step {
+                let status: AXError = switch step {
                 case .makeMain:
                     AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
                 case .makeFrontmost:
@@ -472,11 +484,12 @@ final class PointerWindow {
                 case .raise:
                     AXUIElementPerformAction(window, kAXRaiseAction as CFString)
                 }
+                AccessibilityRevocations.shared.observe(status, current: lookup.isCurrent)
             })
             guard activated, lookup.isCurrent else { return false }
             geometryProof.activationAttempted(on: surface.element)
             return true
-        }, wait: lookup.waitForFocusPoll)
+        }, beforeRetry: beforeRetry, wait: lookup.waitForFocusPoll)
     }
 
     private func targetMatch(_ element: AXUIElement, requiringNumber: Bool = false) -> WindowIdentityMatch? {

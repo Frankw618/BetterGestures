@@ -260,7 +260,7 @@ struct ConfigStoreTests {
                 let error = ConfigStore.BindingConflict.removeTipTapsFirst
                 let expectedTitles = [left, right].filter(assignments.contains).map(\.title)
                 #expect(error.inlineMessage(for: editor.config, title: \.title)
-                        == error.localizedDescription + "\n" + ListFormatter.localizedString(byJoining: expectedTitles))
+                        == error.localizedDescription + "\n" + expectedTitles.joined(separator: " and "))
                 let hold = ConfigStore.BindingConflict.removeHoldFirst
                 #expect(hold.inlineMessage(for: editor.config, title: \.title) == hold.localizedDescription)
             }

@@ -19,6 +19,74 @@ extension PendingWindowShortcut.Window {
 struct QueuedPointerShortcutTests {
     typealias Window = PendingWindowShortcut.Window
 
+    @Test func initialSelectionRunsIndependentlyAndDiscardsAStaleSample() throws {
+        let original = CloseWindowEnvironment.InputStamp(leftDown: 1, rightDown: 0, otherDown: 0, keyDown: 1)
+        let changed = CloseWindowEnvironment.InputStamp(leftDown: 2, rightDown: 0, otherDown: 0, keyDown: 1)
+        let first = Window(id: 12, pid: 6), second = Window(id: 13, pid: 6)
+        let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 6, requiresOriginalForeground: false, isCurrent: { true })
+        let check = DispatchCheck(context, .now() + .seconds(3))
+        let router = ShortcutRouter(coordinator: .init())
+        let older = router.initialSelection(check: check, since: original, read: { pid, _, limit in
+            #expect(pid == 6)
+            #expect(limit.map { $0 <= .now() + .milliseconds(35) } == true)
+            entered.signal()
+            _ = resume.wait(timeout: .now() + .seconds(2))
+            return first
+        }, currentInput: { changed })
+        try #require(entered.wait(timeout: .now() + .seconds(1)) == .success)
+        let order = OSAllocatedUnfairLock(initialState: [String]())
+        let newer = router.initialSelection(check: check, since: changed, read: { _, _, _ in
+            order.withLock { $0.append("selection") }
+            return second
+        }, currentInput: { changed })
+        order.withLock { $0.append("inventory") }
+        #expect(newer()?.sourceWindow == second)
+        #expect(order.withLock { $0 } == ["inventory", "selection"])
+        resume.signal()
+        let stale = try #require(older())
+        #expect(stale.sourcePID == 6 && stale.sourceWindow == nil)
+    }
+
+    @Test func laterSamplesUseTheCallingWorkerAndStillRespectCancellation() throws {
+        let router = ShortcutRouter(coordinator: .init())
+        let initial = CloseWindowEnvironment.InputStamp(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 0)
+        let live = OSAllocatedUnfairLock(initialState: true)
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 1, requiresOriginalForeground: false,
+                                    isCurrent: { live.withLock { $0 } })
+        let check = DispatchCheck(context, .now() + .seconds(2))
+        let cold = router.initialSelection(check: check, since: initial, read: { _, _, _ in nil }, currentInput: { initial })
+        try #require(cold() != nil)
+        let worker = DispatchQueue(label: "test.selection.worker")
+        let changed = router.initialSelection(check: check, since: initial, read: { _, _, _ in
+            dispatchPrecondition(condition: .onQueue(worker))
+            return Window(id: 72, pid: 1)
+        }, currentInput: { initial })
+        #expect(worker.sync { changed()?.sourceWindow } == Window(id: 72, pid: 1))
+        let retired = router.initialSelection(check: check, since: initial, read: { _, _, _ in
+            Issue.record("Cancelled work must not read another selection")
+            return nil
+        }, currentInput: { initial })
+        live.withLock { $0 = false }
+        #expect(retired() == nil)
+    }
+
+    @Test func cancellationRetiresTheEarlierSelectionWithoutUsingALateRead() {
+        let live = OSAllocatedUnfairLock(initialState: true)
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 6, requiresOriginalForeground: false,
+                                    isCurrent: { live.withLock { $0 } })
+        let check = DispatchCheck(context, .now() + .seconds(1))
+        let input = CloseWindowEnvironment.InputStamp(leftDown: 1, rightDown: 1, otherDown: 0, keyDown: 0)
+        let router = ShortcutRouter(coordinator: .init())
+        let read = router.initialSelection(check: check, since: input, read: { _, _, _ in
+            live.withLock { $0 = false }
+            return Window(id: 12, pid: 6)
+        }, currentInput: { input })
+        #expect(read() == nil)
+        #expect(check.outcome(false, otherwise: .targetUnavailable) == .cancelled)
+    }
+
     private func unexpectedKeyboardRead() -> Window? {
         Issue.record("An unchanged input stamp only needs the app's selected window")
         return nil
@@ -164,6 +232,7 @@ struct QueuedPointerShortcutTests {
         let extra = Window(id: 40, pid: 999)
         let changed: [[NSDictionary]] = [
             [], [overlayRecord], [a.windowRecord()], [overlayRecord, otherOwner.windowRecord(visible: "unknown")],
+            [overlayRecord, a.windowRecord(), otherOwner.windowRecord()], [overlayRecord, a.windowRecord(), a.windowRecord()],
             [overlayRecord, a.windowRecord(visible: false)], [overlayRecord, a.windowRecord(visible: nil)],
             [overlayRecord, a.windowRecord(frame: .zero)], [extra.windowRecord(), overlayRecord, a.windowRecord()],
             [a.windowRecord(visible: "unknown"), overlayRecord]
@@ -203,14 +272,18 @@ struct QueuedPointerShortcutTests {
 
     @Test func anOffscreenMissingOrReassignedWindowCannotBeRaised() {
         for records: [NSDictionary]? in [nil, [], [b.windowRecord()], [a.windowRecord(visible: false)],
+                                         [a.windowRecord(), a.windowRecord()], [a.windowRecord(), b.windowRecord()],
+                                         [a.windowRecord(), Window(id: a.id, pid: 777).windowRecord()],
                                          [a.windowRecord(visible: nil)], [Window(id: a.id, pid: 777).windowRecord()]] {
-            let visible = a.isOnScreen { originalID in
+            var unlisted = false
+            let visible = a.isOnScreen(info: { originalID in
                 #expect(originalID == a.id)
                 return records
-            }
+            }, onUnlisted: { unlisted = true })
             #expect(!visible)
+            #expect(unlisted == (records?.isEmpty == true))
         }
-        #expect(a.isOnScreen { _ in [a.windowRecord()] })
+        #expect(a.isOnScreen(info: { _ in [a.windowRecord()] }, onUnlisted: { Issue.record("Already visible") }))
     }
 
     @Test func aNewlyExposedSiblingCannotInheritTheGestureBeforeAppKitRuns() {

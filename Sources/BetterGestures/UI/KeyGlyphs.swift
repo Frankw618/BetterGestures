@@ -1,14 +1,13 @@
 import Carbon.HIToolbox
 import GestureCore
 
-/// shows a shortcut like menus do (⌃⇧⇥). letter/symbol keys are labeled with the active keyboard
-/// layout, e.g. key 30 shows as "Ü" on the turkish layout.
+/// Show menu-style shortcuts (⌃⇧⇥) using the active keyboard layout.
 @MainActor
 enum KeyGlyphs {
     static func display(_ action: GestureAction) -> String {
         switch action {
         case .shortcut(let shortcut), .focusedShortcut(let shortcut): display(shortcut)
-        case .commandClick: String(localized: "⌘ + Tıklama")
+        case .commandClick: "⌘ + Click"
         }
     }
 

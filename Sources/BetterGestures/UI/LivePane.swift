@@ -11,7 +11,7 @@ struct LivePane: View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 20) {
                 if state.devices.isEmpty {
-                    ContentUnavailableView("Trackpad bulunamadı", systemImage: "rectangle.dashed")
+                    ContentUnavailableView("No trackpad found", systemImage: "rectangle.dashed")
                 }
                 ForEach(state.devices) { device in
                     TrackpadView(device: device, frame: live.frames[device.id],
@@ -51,11 +51,11 @@ private struct TrackpadView: View {
     private var touches: [TouchPoint] { frame?.touches ?? [] }
     private var fingerCount: Int { frame?.pressedTouches.count ?? 0 }
 
-    private var pauseMessage: LocalizedStringKey? {
+    private var pauseMessage: String? {
         if heldButtons.isEmpty { return nil }
-        if heldButtons == [.left] { return "Sol düğme basılı" }
-        if heldButtons == [.right] { return "Sağ düğme basılı, TipTap duraklatıldı" }
-        return "Düğmeler basılı, TipTap duraklatıldı"
+        if heldButtons == [.left] { return "Left button held" }
+        if heldButtons == [.right] { return "Right button held · TipTap paused" }
+        return "Buttons held · TipTap paused"
     }
 
     var body: some View {
@@ -64,16 +64,16 @@ private struct TrackpadView: View {
                 Text(device.name).font(.headline)
                 Spacer()
                 if tipTapOnlyPalm {
-                    Label("TipTap: \(fingerCount) · Tıklama: \(fingerCount + 1)", systemImage: "circle")
+                    Label("TipTap: \(fingerCount) · Click: \(fingerCount + 1)", systemImage: "circle")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 } else {
                     if frame?.ignoredPalmID != nil {
-                        Label("Avuç içi yok sayıldı", systemImage: "circle")
+                        Label("Palm ignored", systemImage: "circle")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    Text(fingerCount == 0 ? "boş" : "\(fingerCount) parmak")
+                    Text(fingerCount == 0 ? "idle" : fingerCount == 1 ? "1 finger" : "\(fingerCount) fingers")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
@@ -133,18 +133,18 @@ private struct HistoryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Jest geçmişi").font(.headline)
-                Text("tanınan ve reddedilen (gerekçesiyle)").font(.caption).foregroundStyle(.secondary)
+                Text("Gesture history").font(.headline)
+                Text("recognized and rejected (with reason)").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("Temizle") { state.clearHistory() }
+                Button("Clear") { state.clearHistory() }
                     .disabled(state.history.isEmpty)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
 
             if state.history.isEmpty {
-                ContentUnavailableView("Henüz jest yok", systemImage: "hand.tap",
-                                       description: Text("Trackpad'de atanmış bir jest deneyin."))
+                ContentUnavailableView("No gestures yet", systemImage: "hand.tap",
+                                       description: Text("Try an assigned gesture on the trackpad."))
                     .frame(maxHeight: .infinity)
             } else {
                 List(state.history) { entry in
@@ -182,7 +182,12 @@ private struct HistoryRow: View {
                 .frame(width: 150, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(detail).foregroundStyle(.secondary)
-                Text(entry.timing.summary).font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                let explanation = entry.timing.detail
+                Text(entry.timing.summary)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help(explanation)
+                    .accessibilityHint(explanation)
             }
             Spacer()
             Text(entry.date, format: .dateTime.hour().minute().second())
@@ -198,13 +203,57 @@ private struct HistoryRow: View {
     }
 }
 
-private extension GestureTiming {
-    var summary: String {
-        func stage(_ name: String, _ seconds: Double?) -> String? {
-            seconds.map { "\(name) \(($0 * 1000).formatted(.number.precision(.fractionLength(0...2)))) ms" }
+extension GestureTiming {
+    private func stage(_ name: String, _ seconds: TimeInterval?) -> String? {
+        guard let seconds else { return nil }
+        if seconds > 0 && seconds < 0.001 {
+            let value = (seconds * 1_000_000).formatted(.number.precision(.fractionLength(0...1)))
+            return "\(name) \(value) µs"
         }
-        return [stage(String(localized: "Tanıma"), recognition), stage(String(localized: "Hedef tespiti"), capture),
-                stage(String(localized: "Sıra"), queue), stage(String(localized: "Gönderim"), dispatch)]
+        let value = (seconds * 1000).formatted(.number.precision(.fractionLength(0...2)))
+        return "\(name) \(value) ms"
+    }
+
+    var summary: String {
+        [stage("Recognition", recognition), stage("Dispatch", delivery),
+         stage("Focus return", focusReturn)]
             .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Delivery includes the synchronous dispatch stages. Focus return is a
+    /// separate observation and neither value is a receipt from another app.
+    var detail: String {
+        guard let delivery else { return summary }
+        var lines = [stage("Recognition to end of dispatch", delivery),
+                     stage("Capture target", capture),
+                     stage("Queue", queue),
+                     stage("Route and send", dispatch)]
+        if let step = route.longest {
+            lines.append(stage("Longest step · \(step.label)", route.duration))
+        }
+        if let miss = route.lastMiss, route.focusPolls > 0 {
+            let note: String = switch miss {
+            case .different: "Another window had focus"
+            case .targetUnavailable: "Target unavailable"
+            case .matched: "Focus confirmed"
+            case .unavailable(.noValue): "No focus reported"
+            case .unavailable(.unsupported): "Focus check unavailable"
+            case .unavailable(.invalidValue): "Invalid focus information"
+            case .unavailable(.timedOut): "Focus check timed out"
+            case .unavailable(.axError(let code)): "Accessibility error (\(code))"
+            }
+            lines.append("Focus rechecks · \(route.focusPolls) · \(note)")
+        }
+        if let presence = route.lastPresence {
+            let status = switch presence {
+            case .visible: "Visible"
+            case .offscreen: "Off screen"
+            case .destroyed: "Window gone"
+            case .unknown: "Unknown"
+            }
+            lines.append("Last window check · \(status)")
+        }
+        if let focusReturn { lines.append(stage("Focus return", focusReturn)) }
+        return lines.compactMap { $0 }.joined(separator: "\n")
     }
 }
