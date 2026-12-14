@@ -152,7 +152,7 @@ struct PendingWindowShortcut: Sendable {
         CGWindowListCopyWindowInfo(options, relativeTo) as? [NSDictionary]
     }
 
-    private static func windows(at point: CGPoint, in records: [NSDictionary]) -> [Window] {
+    static func windows(at point: CGPoint, in records: [NSDictionary]) -> [Window] {
         records.compactMap { covers(point, record: $0) ? listedWindow($0) : nil }
     }
 

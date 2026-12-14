@@ -12,6 +12,14 @@ final class AppState {
         didSet { UserDefaults.standard.set(isEnabled, forKey: "enabled"); sync() }
     }
     private let isDebug: Bool
+    var overviewFocus = OverviewFocusPreferences(defaults: .standard) {
+        didSet {
+            guard overviewFocus != oldValue else { return }
+            overviewFocus.saveChanges(from: oldValue, to: .standard)
+            refreshOverviewBindings()
+        }
+    }
+    @ObservationIgnored private var overviewBindings = OverviewBindings()
     var dragPreferences = ThreeFingerDragPreferences(defaults: .standard) {
         didSet {
             guard dragPreferences != oldValue else { return }
@@ -93,7 +101,10 @@ final class AppState {
         let connection = KeyboardConnection()
         keyboardConnection = connection
         let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel)
-        pipeline = TouchPipeline(sender: keyboard.route(.production))
+        let coordinator = CloseWindowCoordinator()
+        let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: { monitor.current()?.contains(.pointer) == false })
+        pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
+                                 focusOverview: overview.capture)
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
         isEnabled = initial.enabled
         isDebug = initial.debug
@@ -117,6 +128,15 @@ final class AppState {
             }
         }
         monitoring.observeDeviceChanges()
+        // The vertical swipe notifications can arrive before the matching Dock
+        // preference. The existing status timer also covers Dock-only changes.
+        for name in ["3FVertSwipeDidChangeNotification", "4FVertSwipeDidChangeNotification",
+                     "com.apple.IOTrackpadPropertyDidChangeNotification"] {
+            DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshOverviewBindings() }
+            }
+        }
+        overviewBindings = overviewFocus.bindings()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
@@ -292,6 +312,7 @@ final class AppState {
     }
 
     private func refreshStatus(afterWake: Bool = false) {
+        refreshOverviewBindings()
         let trusted = Accessibility.isTrusted
         let needsNativeDragState = dragPreferences.needsNativeDragState ||
             !Gesture.threeAnchorTipTaps.isDisjoint(with: activeBindings.keys)
@@ -307,6 +328,13 @@ final class AppState {
         monitoring.poll()
         if isGeneralVisible || keyboardStatus == .requiresApproval || afterWake { refreshLoginItemStatus() }
         if afterWake { keyboardConnection.refreshAfterWake() }
+    }
+
+    private func refreshOverviewBindings() {
+        let updated = overviewFocus.bindings()
+        guard updated != overviewBindings else { return }
+        overviewBindings = updated
+        pipeline.updateOverviewBindings(updated)
     }
 
     private func refreshLoginItemStatus() {
@@ -347,7 +375,7 @@ final class AppState {
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
             frontmostExcluded: isFrontmostExcluded,
             optimizeThreeFingerDrag: dragPreferences.optimizeOnMac && nativeThreeFingerDragEnabled,
-            nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled)
+            nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled, overview: overviewBindings)
         pipeline.apply(settings)
         let hasFocusedShortcut = settings.bindings.values.contains { action in
             if case .focusedShortcut = action { return true }

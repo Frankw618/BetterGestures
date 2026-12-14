@@ -70,6 +70,37 @@ final class GestureActionDispatcher: Sendable {
         eventHandler.withLock { $0 = handler }
     }
 
+    typealias CaptureOverview = @Sendable (OverviewSwipe, DispatchCheck, CloseWindowEnvironment.InputStamp) -> ShortcutSender.Prepared?
+
+    /// A native overview has no key to send, haptic or return job. Serialize
+    /// its one focus request with shortcuts, but never replay a late entry.
+    func reserveOverview(_ entry: OverviewSwipeTracker.Entry, started: DispatchTime, excluded: Set<String>,
+                         capture: @escaping CaptureOverview) -> @Sendable () -> Void {
+        let original = actionState.withLock { $0 }
+        // Input can change while the touch bridge hands off the capture.
+        let input = CloseWindowEnvironment.inputStamp()
+        let context = ActionContext(excludedBundleIDs: excluded, frontmostPID: original.frontmostPID,
+                                    requiresOriginalForeground: false, recognizedAt: started) { [actionState] in
+            entry.isCurrent && actionState.withLock { $0.modeGeneration == original.modeGeneration }
+        }
+        // The short swipe budget includes a cold AX connection. The live
+        // overview check and the finger lift can each end it earlier.
+        let check = DispatchCheck(context, started + .milliseconds(85))
+        let slot = ActionSlot()
+        actionQueue.async { [actionState] in
+            guard waitForAction(slot.ready, until: check.deadline, while: context.isCurrent) == nil,
+                  actionState.withLock({ $0.foregroundGeneration == original.foregroundGeneration }),
+                  check.current(), let execute = slot.state.withLock({ $0.execute }) else { return }
+            _ = execute()
+        }
+        return {
+            defer { slot.ready.leave() }
+            guard check.current() else { return }
+            let perform = capture(entry.swipe, check, input)
+            slot.state.withLock { $0.execute = perform }
+        }
+    }
+
     func reserve(_ event: GestureEvent, action: GestureAction, recognizedAt: DispatchTime,
                  excludedBundleIDs: Set<String>, debug: Bool) -> @Sendable () -> Void {
         // Keep chords in recognition order. Only pointer actions have a target that expires.

@@ -42,6 +42,16 @@ struct GeneralPane: View {
             }
 
             Section {
+                Toggle("App Exposé", isOn: $state.overviewFocus.appExpose)
+                Toggle("Mission Control", isOn: $state.overviewFocus.missionControl)
+            } header: {
+                Text("Focus Window Under Pointer")
+            } footer: {
+                Text("Focus the window once as you swipe into the overview. Uses your gestures from System Settings → Trackpad.")
+            }
+            .toggleStyle(.switch)
+
+            Section {
                 Toggle(isOn: $state.dragPreferences.optimizeOnMac) {
                     Text("Optimize dragging on Mac")
                     Text("Lift one finger to end a drag on the built-in trackpad. Move all three fingers again to start a new drag.")

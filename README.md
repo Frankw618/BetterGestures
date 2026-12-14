@@ -6,11 +6,17 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 69** replaced build 68 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app to the signed candidate. The running app and keyboard service both match build 69. The [rollback slot](#roll-back) holds the previous daily version, build 68.
+**BetterGestures 1.1.16 build 70** replaced build 69 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app to the signed candidate. The running app and keyboard service both match build 70. The [rollback slot](#roll-back) holds the previous daily version, build 69.
 
 Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
+
+### Build 70 verification and installation
+
+**Settings → General → Focus Window Under Pointer** adds separate switches for App Exposé and Mission Control. Both start off. See [native overview swipes](#native-overview-swipes) for how they follow Trackpad settings.
+
+In the built-in trackpad trials, the signed candidate focused B1 on a four-finger swipe down and a five-finger swipe up. When the pointer moved to B2 or A before swiping out, macOS selected that window. The same exits on build 69 produced the same selections. The automated checks covered 17 focus scenarios with synthetic touches and real windows, plus 40 existing window-routing cases.
 
 ### Build 69 verification and installation
 
@@ -220,7 +226,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 69 moved build 68 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 70 moved build 69 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -327,9 +333,19 @@ Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reo
 - **Gestures** groups the actions by gesture type and highlights recognized gestures. Click the field to record a physical key combination or use the adjacent menu to choose **⌘ + Click**. Escape can be recorded. Use **Cancel** or leave the field to abandon a recording. The × button clears the binding. When a keyboard shortcut is assigned, its menu also offers **Focus window under pointer first**. Re-recording preserves that setting. Only an enabled window option with exactly ⌘W can return focus after an entire target window closes. macOS can intercept a shortcut already assigned to a system action. On this Mac, F18 switched input sources and the test window received no F18 events. Changing only the temporary gesture binding to J delivered the key to the window. Physical shortcut test
 - **Live** shows finger positions and orders gestures by recognition time. The display wakes on touch, button or device changes, coalesces updates to at most about 60 Hz, and sleeps after the last update. A label shows which trackpad button is held. A queued action updates its original row when it finishes. In build 58, each row shows recognition, total dispatch and any subsequent focus return separately. Hover over the timing line for capture, queue, routing and the longest synchronous step. Dispatch ends at the sender and does not measure when the recipient redraws. An arrow indicates the `sent` outcome. Close gestures show a separate outcome label alongside the keys.
 - **Tuning** applies slider changes immediately and saves them when you release the slider.
-- **General** shows menu bar, permission, launch at login, device and configuration settings. Installed build 56 also has the raw touch logging switch. Builds 57 and later use a launch argument for this.
+- **General** includes menu bar settings, permissions, [native overview swipes](#native-overview-swipes), three-finger drag, application shortcuts, Universal Control, launch at login and configuration.
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
+
+### Native overview swipes
+
+Open **Settings → General → Focus Window Under Pointer**. Turn on **App Exposé** to focus the window under the pointer as you start swiping down. Turn on **Mission Control** to do the same when swiping up. The two preferences are independent of your shortcut bindings.
+
+Choose each gesture in **System Settings → Trackpad → More Gestures**. BetterGestures reads those assignments and follows changes while running. It accepts five fingers with the four-finger setting on this Mac. Turning a system gesture off suspends its focus behavior without clearing the BetterGestures preference. Keyboard shortcuts and hot corners are unaffected.
+
+BetterGestures requests focus once, early enough for macOS to choose the app. A short swipe can change focus even if you cancel it. macOS controls the animation, highlighting, selection and exit. BetterGestures never moves the pointer or restores a previous window for these swipes. An unverified window, a remote pointer, a slow lookup or an already open overview can prevent the request. Settings preview and app exclusions still apply.
+
+### Three-Finger Drag
 
 **Settings → General → Three-Finger Drag** has two independent switches. Both are off by default.
 
@@ -343,7 +359,7 @@ While Settings is in front, recognized trackpad gestures highlight their rows an
 
 Use `cmd+w` to follow the keyboard or `focus+cmd+w` to follow the pointer. The `focus+` prefix is the per-row keyboard option. Only a focused shortcut with exactly ⌘W on the Mac can start a focus return. See [Universal Control](#universal-control) for cross-device behavior. The pointer preset is written as `cmd+click`.
 
-Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement and both **Three-Finger Drag** switches. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
+Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement, the two overview focus switches and both **Three-Finger Drag** switches. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
 
 A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 
@@ -395,6 +411,7 @@ Starting with build 58, a slow operation or failure also reports its longest mea
 - `Sources/MultitouchBridge/` loads the private framework and delivers contact frames to Swift. While listening, the app schedules a rescan on connection changes or wake. Stopping or restarting invalidates old scan requests. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
 - `AppState` decides when to listen. `TrackpadMonitoring` owns device scans, retries and click maps. `GestureConfigEditor` applies edits through `ConfigStore` for Settings and its isolated test window. The settings list displays configured bindings, including conflicts, but the recognizer receives only active bindings. `ApplicationHotKeys` manages the two independent app-launch shortcuts.
 - `TouchPipeline` orders input and mode changes under a lock. Window capture and shortcut delivery occur outside that lock. The initial early release of a native drag pairs the final checks with posting the tagged mouse-up under the lock. `TouchPipeline+Live` coalesces updates for a visible Live pane. The UI does not issue the gesture’s keyboard or mouse events.
+- [OverviewSwipe](Sources/BetterGestures/OverviewSwipe.swift) resolves the two native gesture assignments and recognizes the first coordinated vertical movement per trackpad. [OverviewFocus](Sources/BetterGestures/OverviewFocus.swift) uses the existing pointer hit test and window activation routine, with an 85 ms budget and a check for an open overview before activation.
 - `InputFilter` and `DragOwnership` match native presses and releases. `TrackpadFrameSample` shares continuity checks between native dragging and stationary three-finger presses. The stationary exception requires numbered frames and retains the original finger identities in `StationaryThreeAnchorPress`. A gap in button observation revokes an old press’s eligibility.
 - `GestureActionDispatcher` reserves actions in recognition order. `ShortcutSender` pairs capture with cancellation. `UniversalKeyboard` selects the device and tracks the active remote request. `KeyboardConnection` carries requests and cancellations over XPC. In `Support/UniversalControl/`, `KeyboardDelivery` checks focus and deadlines, and `KeyboardClient.cpp` sends paired reports through Karabiner.
 - On the Mac, `ShortcutRouter` selects the route and shares its window coordinator with both input paths. `KeyboardEventSender` balances key chords and `CommandClickSender` posts tagged mouse pairs. Only exact pointer-targeted ⌘W enters the close-and-return path. `WindowLookup` reads Accessibility attributes. `PointerWindow` and `WindowFocus` verify the target. `CloseWindowCoordinator` owns the return decision and `CloseWindowEnvironment` reads live window and dialog state. Keep fresh checks across asynchronous work and focus changes.

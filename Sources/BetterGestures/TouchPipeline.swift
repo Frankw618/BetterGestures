@@ -20,6 +20,7 @@ final class TouchPipeline: @unchecked Sendable {
         var frontmostExcluded = false
         var optimizeThreeFingerDrag = false
         var nativeThreeFingerDragEnabled = false
+        var overview = OverviewBindings()
 
         var gesturesEnabled: Bool { enabled && !frontmostExcluded }
         var needsTouchFrames: Bool { gesturesEnabled || debug }
@@ -74,15 +75,19 @@ final class TouchPipeline: @unchecked Sendable {
     private let dispatcher: GestureActionDispatcher
     private var palmFilter = CornerPalmFilter()
     private var recognizer = GestureRecognizer(enabledGestures: [])
+    private let focusOverview: GestureActionDispatcher.CaptureOverview?
+    private var swipes: [UInt64: OverviewSwipeTracker] = [:]
     private var awaitingLift: Set<UInt64> = []
     // Switching the key Settings window cancels shortcuts, but an already-started
     // native drag can cross that focus change, including on its very first mouse down.
     private var previewDragDevices: Set<UInt64> = []
     init(actionLifetime: DispatchTimeInterval = .milliseconds(500), logger: DebugLogger = DebugLogger(),
          sender: ShortcutSender = .production,
+         focusOverview: GestureActionDispatcher.CaptureOverview? = nil,
          hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) },
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.hardwareButtonDown = hardwareButtonDown
+        self.focusOverview = focusOverview
         self.uptime = uptime
         self.logger = logger
         dispatcher = GestureActionDispatcher(lifetime: actionLifetime, sender: sender, logger: logger)
@@ -111,6 +116,9 @@ final class TouchPipeline: @unchecked Sendable {
         let dragChanged = canOptimizeDrag != nextDrag
         let keepNativeDrag = canOptimizeDrag && nextDrag && !inputPolicyChanged
         dispatcher.updateForeground(newValue.frontmostPID)
+        if settings.overview != newValue.overview || inputPolicyChanged || previewChanged {
+            resetOverview(whileTouching: newValue.overview.enabled)
+        }
         if inputPolicyChanged || dragChanged { finishRedrag = resetDragPolicyLocked(enabled: nextDrag) }
         if inputPolicyChanged || previewChanged {
             if !keepNativeDrag { retireHeldButtons() }
@@ -146,6 +154,14 @@ final class TouchPipeline: @unchecked Sendable {
         }
     }
 
+    func updateOverviewBindings(_ bindings: OverviewBindings) {
+        lock.withLock {
+            guard settings.overview != bindings else { return }
+            resetOverview(whileTouching: bindings.enabled)
+            settings.overview = bindings
+        }
+    }
+
     func updateFrontmostPID(_ pid: pid_t?) {
         lock.withLock { dispatcher.updateForeground(pid) }
     }
@@ -153,6 +169,7 @@ final class TouchPipeline: @unchecked Sendable {
     func deviceFocusChanged(pointerIsRemote remote: Bool?, invalidation: ShortcutSender.Invalidation = .all) {
         let finish: Work? = lock.withLock {
             dispatcher.invalidateActions(invalidation)
+            if settings.overview.enabled { resetOverview(whileTouching: true) }
             // A keyboard-only transition or an inconclusive read does not end a drag.
             guard let remote, pointerIsRemote != remote else { return nil }
             pointerIsRemote = remote
@@ -405,6 +422,17 @@ final class TouchPipeline: @unchecked Sendable {
         prepare(frame)?()
     }
 
+    /// Changing an overview switch must not reset anchors, drag ownership or queued keys.
+    private func resetOverview(whileTouching: Bool) {
+        for device in swipes.keys { swipes[device]?.blockUntilLift() }
+        swipes.removeAll()
+        if whileTouching {
+            for (device, frame) in frames where !frame.pressedTouches.isEmpty {
+                swipes[device, default: .init()].blockUntilLift()
+            }
+        }
+    }
+
     /// The bridge orders this short state transition by frame arrival. It invokes returned work
     /// immediately on the same callback after dropping its ordering lock.
     func prepare(_ rawFrame: TouchFrame) -> Work? {
@@ -418,8 +446,13 @@ final class TouchPipeline: @unchecked Sendable {
         let unverifiedDown = unverifiedButtonHeld() || stillHeldAfterReset(rawFrame)
         let buttonHeld = physicalButtonHeld(in: rawFrame) || unverifiedDown
         let (frame, transition) = palmFilter.process(rawFrame)
+        let previous = settings.overview.enabled ? frames[frame.deviceID] : nil
         frames[frame.deviceID] = frame
         let pressed = frame.pressedTouches.count
+        if !swipes.isEmpty, pressed == 0 || transition == .previousContactsLifted,
+           var previousSwipe = swipes.removeValue(forKey: frame.deviceID) {
+            previousSwipe.blockUntilLift()
+        }
 
         switch transition {
         case .confirmedSolitaryPalm(let palm):
@@ -480,9 +513,20 @@ final class TouchPipeline: @unchecked Sendable {
         } else {
             results = recognizer.process(frame, physicalButtonHeld: buttonHeld, permitsStationaryThreeAnchorTap: permitsHeldTipTap)
         }
-        let work = prepare(results, started: started)
+        var work = prepare(results, started: started)
+        if settings.overview.enabled, pressed > 0, let focusOverview, settings.capturesClicks,
+           !settings.previewing, !pointerIsRemote,
+           pressed >= 3 || swipes[frame.deviceID] != nil {
+            let id = frame.deviceID
+            if let entry = swipes[id, default: .init()].process(frame, previous: previous, bindings: settings.overview,
+                                                               blocked: buttonHeld || !results.isEmpty) {
+                recognizer.consumeSwipe(deviceID: id)
+                work = dispatcher.reserveOverview(entry, started: started, excluded: settings.excludedBundleIDs,
+                                                  capture: focusOverview)
+            }
+        }
         if let release, let dragReleaseHandler {
-            return { dragReleaseHandler(release); work?() }
+            return { [work] in dragReleaseHandler(release); work?() }
         }
         return work
     }
@@ -542,6 +586,7 @@ final class TouchPipeline: @unchecked Sendable {
                 return (nil, false)
             }
             guard settings.capturesClicks else { return (nil, false) }
+            if settings.overview.enabled { swipes[device]?.blockUntilLift() }
             let waiting = awaitingLift.contains(device)
             let trackDrag = canOptimizeDrag && frames[device]?.builtIn == true
             if waiting && !(trackDrag && previewDragDevices.contains(device) && press.button == .left) { return (nil, false) }
@@ -592,6 +637,7 @@ final class TouchPipeline: @unchecked Sendable {
         let finishRedrag: Work? = lock.withLock {
             guard !drainingDevices else { return nil }
             drainingDevices = true
+            resetOverview(whileTouching: false)
             stationaryPress.removeAll()
             dragTracker = NativeDragReleaseTracker()
             retireHeldButtons()
@@ -610,6 +656,7 @@ final class TouchPipeline: @unchecked Sendable {
         let finishRedrag = resetRedragLocked()
         defer { lock.unlock(); finishRedrag?() }
         drainingDevices = false
+        resetOverview(whileTouching: false)
         stationaryPress.removeAll()
         if settings.debug { debugFrames = .init() }
         dragTracker = NativeDragReleaseTracker()

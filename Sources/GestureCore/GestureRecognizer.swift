@@ -258,6 +258,12 @@ public struct GestureRecognizer: Sendable {
     public mutating func physicalDrag(deviceID: UInt64) {
         devices[deviceID]?.cancelForButton()
     }
+
+    /// A native swipe can become unambiguous before it exceeds tap tolerance.
+    /// Its lift must not also deliver an assigned tap or hold.
+    public mutating func consumeSwipe(deviceID: UInt64) {
+        devices[deviceID]?.cancelForButton()
+    }
 }
 
 private struct Contact: Sendable {

@@ -76,10 +76,12 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         return final.withLock { $0 }
     }
 
-    func performWindowAction(check: DispatchCheck, perform: () -> GestureOutcome) -> GestureOutcome {
+    func performWindowAction(check: DispatchCheck, endsCloseSequence: Bool = false,
+                             perform: () -> GestureOutcome) -> GestureOutcome {
         queue.sync {
             guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
             if let active { finish(active, .unconfirmed) }
+            if endsCloseSequence { clearContinuation() }
             return perform()
         }
     }

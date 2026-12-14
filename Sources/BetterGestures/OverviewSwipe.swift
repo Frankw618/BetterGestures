@@ -1,0 +1,187 @@
+import Foundation
+import GestureCore
+import Synchronization
+
+/// The two app preferences survive changes to the gestures assigned in macOS.
+struct OverviewFocusPreferences: Equatable, Sendable {
+    private static let exposeKey = "focusOnAppExpose"
+    private static let missionKey = "focusOnMissionControl"
+
+    var appExpose: Bool
+    var missionControl: Bool
+
+    init(defaults: UserDefaults) {
+        appExpose = defaults.bool(forKey: Self.exposeKey)
+        missionControl = defaults.bool(forKey: Self.missionKey)
+    }
+
+    func saveChanges(from previous: Self, to defaults: UserDefaults) {
+        if appExpose != previous.appExpose { defaults.set(appExpose, forKey: Self.exposeKey) }
+        if missionControl != previous.missionControl { defaults.set(missionControl, forKey: Self.missionKey) }
+    }
+
+    func bindings(read: (String, String) -> Int? = Self.preference) -> OverviewBindings {
+        guard appExpose || missionControl else { return .init() }
+        // Up and down share the vertical swipe setting, but Dock can turn either one off.
+        let down = appExpose && read("com.apple.dock", "showAppExposeGestureEnabled") == 1
+        // The Trackpad pane defaults Mission Control to on and App Exposé to off.
+        let up = missionControl && (read("com.apple.dock", "showMissionControlGestureEnabled") ?? 1) == 1
+        guard down || up else { return .init() }
+        func fingers(_ domain: String) -> OverviewBindings.Fingers {
+            .init(three: read(domain, "TrackpadThreeFingerVertSwipeGesture") == 2 &&
+                         read(domain, "TrackpadThreeFingerDrag") != 1,
+                  four: read(domain, "TrackpadFourFingerVertSwipeGesture") == 2)
+        }
+        return .init(appExpose: down, missionControl: up,
+                     builtIn: fingers("com.apple.AppleMultitouchTrackpad"),
+                     external: fingers("com.apple.driver.AppleBluetoothMultitouch.trackpad"))
+    }
+
+    private static func preference(_ domain: String, _ key: String) -> Int? {
+        if let value = CFPreferencesCopyAppValue(key as CFString, domain as CFString) {
+            return (value as? NSNumber)?.intValue
+        }
+        // macOS also stores these under the current host. An explicit zero
+        // from the device's own domain must take precedence over this fallback.
+        let hostKey: String
+        switch key {
+        case "TrackpadThreeFingerVertSwipeGesture": hostKey = "com.apple.trackpad.threeFingerVertSwipeGesture"
+        case "TrackpadFourFingerVertSwipeGesture": hostKey = "com.apple.trackpad.fourFingerVertSwipeGesture"
+        case "TrackpadThreeFingerDrag": hostKey = "com.apple.trackpad.threeFingerDragGesture"
+        default: return nil
+        }
+        return (CFPreferencesCopyValue(hostKey as CFString, kCFPreferencesAnyApplication,
+                                     kCFPreferencesCurrentUser, kCFPreferencesCurrentHost) as? NSNumber)?.intValue
+    }
+}
+
+struct OverviewBindings: Equatable, Sendable {
+    struct Fingers: Equatable, Sendable {
+        var three = false
+        var four = false
+
+        func accepts(_ count: Int) -> Bool {
+            switch count {
+            case 3: three
+            case 4, 5: four
+            default: false
+            }
+        }
+    }
+
+    var appExpose = false
+    var missionControl = false
+    var builtIn = Fingers()
+    var external = Fingers()
+
+    var enabled: Bool { appExpose || missionControl }
+
+    func permits(_ swipe: OverviewSwipe) -> Bool {
+        (swipe.destination == .appExpose ? appExpose : missionControl) &&
+            (swipe.builtIn ? builtIn : external).accepts(swipe.fingers)
+    }
+}
+
+struct OverviewSwipe: Equatable, Sendable {
+    enum Destination: Sendable { case appExpose, missionControl }
+    let destination: Destination
+    let fingers: Int
+    let builtIn: Bool
+}
+
+/// One continuous touch can enter only one overview, even if a fifth finger joins
+/// or the user reverses direction to cancel. Only the short entry attempt is revocable.
+struct OverviewSwipeTracker {
+    final class Entry: Sendable {
+        let swipe: OverviewSwipe
+        private let cancelled = Atomic(false)
+        init(_ swipe: OverviewSwipe) { self.swipe = swipe }
+        var isCurrent: Bool { !cancelled.load(ordering: .acquiring) }
+        func cancel() { cancelled.store(true, ordering: .releasing) }
+    }
+
+    private var origin: TouchFrame?
+    private var decided = false
+    private var entry: Entry?
+
+    mutating func blockUntilLift() {
+        entry?.cancel()
+        entry = nil
+        decided = true
+        origin = nil
+    }
+
+    mutating func process(_ frame: TouchFrame, previous: TouchFrame?, bindings: OverviewBindings,
+                          blocked: Bool) -> Entry? {
+        let points = frame.pressedTouches
+        if points.isEmpty {
+            entry?.cancel()
+            self = .init()
+            return nil
+        }
+        if blocked || frame.hasUncertainPalm || !frame.timestamp.isFinite ||
+            points.count != frame.pressedIDs.count {
+            blockUntilLift()
+            return nil
+        }
+        if let previous, !previous.pressedTouches.isEmpty,
+           frame.timestamp < previous.timestamp || (frame.frameID > 0 && previous.frameID > 0 &&
+                                                   frame.frameID - 1 != previous.frameID) {
+            blockUntilLift()
+            return nil
+        }
+        guard !decided else { return nil }
+        let fingers = frame.builtIn ? bindings.builtIn : bindings.external
+        guard fingers.accepts(points.count) else {
+            // Ignore staggered landings. Losing fingers from a candidate cannot
+            // start another swipe on the way back up.
+            if origin != nil || points.count > 5 { blockUntilLift() }
+            return nil
+        }
+        guard let start = origin else { origin = frame; return nil }
+        if start.pressedIDs != frame.pressedIDs {
+            if start.pressedIDs.isStrictSubset(of: frame.pressedIDs) { origin = frame }
+            else { blockUntilLift() }
+            return nil
+        }
+
+        var vertical = 0.0, sideways = 0.0
+        var lowest = Double.infinity, highest = -Double.infinity
+        var up = 0, down = 0
+        for point in points {
+            guard let initial = start.pressedTouches.first(where: { $0.id == point.id }) else { return nil }
+            let dx = abs(point.x - initial.x), dy = point.y - initial.y
+            vertical += dy
+            sideways += dx
+            lowest = min(lowest, dy)
+            highest = max(highest, dy)
+            if abs(dy) > max(0.0024, dx * 0.88) {
+                if dy > 0 { up += 1 } else { down += 1 }
+            }
+        }
+
+        // The Dock chooses its app early. Require coherent motion by about 1 mm
+        // on a 96 mm pad. Never reinterpret the return from a pinch or a Space swipe.
+        let count = Double(points.count)
+        let distance = abs(vertical) / count
+        if (sideways / count >= 0.012 && sideways >= abs(vertical)) || highest - lowest > 0.045 {
+            blockUntilLift()
+            return nil
+        }
+        guard distance >= 0.009, abs(vertical) > sideways * 1.9 else { return nil }
+        let upward = vertical > 0
+        // Two scrolling fingers alongside a resting contact are not a three-finger swipe.
+        guard (upward ? up : down) >= max(3, points.count - 1),
+              (upward ? lowest : -highest) > 0,
+              (upward ? highest : -lowest) < distance * 2.55 else { return nil }
+
+        decided = true
+        origin = nil
+        let swipe = OverviewSwipe(destination: upward ? .missionControl : .appExpose,
+                                  fingers: points.count, builtIn: frame.builtIn)
+        guard bindings.permits(swipe) else { return nil }
+        let attempt = Entry(swipe)
+        entry = attempt
+        return attempt
+    }
+}
