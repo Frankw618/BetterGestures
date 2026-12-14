@@ -184,6 +184,9 @@ struct NativeDragResumeTracker {
     /// still deliver a matching up even on lost frames, disabling the option or device removal.
     @discardableResult
     mutating func cancel() -> TrackpadPress? {
+        // A quick trip to the other device and back can precede the release
+        // acknowledgment. Keep ownership until that up, but request it only once.
+        guard ending != .cancelled else { return nil }
         releasedPress = nil
         nativeOwner = nil
         chord = nil

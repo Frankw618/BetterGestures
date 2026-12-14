@@ -59,7 +59,7 @@ focus_package="$focus_root/controlled" &&
 ruby Support/FocusAcceptance/build.rb "$focus_package"
 ```
 
-For the installed build 59 reference, prepare two packages for the two benchmark orders.
+For the frozen build 59 reference, prepare two packages for the two benchmark orders.
 Set `baseline` to 53, 56, 57 or 58 for an earlier direct routing comparison.
 Each archive has its own routing source list. A fresh Git clone needs
 the original ZIP at the path above. The builder copies it into each package and checks

@@ -31,6 +31,7 @@ final class GestureActionDispatcher: Sendable {
         var modeGeneration: UInt64 = 0
         var foregroundGeneration: UInt64 = 0
         var frontmostPID: pid_t?
+        var lastDirectEventID: UInt64?
     }
     private let actionState = OSAllocatedUnfairLock(initialState: ActionState())
     private let logger: DebugLogger
@@ -64,18 +65,17 @@ final class GestureActionDispatcher: Sendable {
 
     func reserve(_ event: GestureEvent, action: GestureAction, recognizedAt: DispatchTime,
                  excludedBundleIDs: Set<String>, debug: Bool) -> @Sendable () -> Void {
-        let deadline = recognizedAt + actionLifetime
-        let requiresOriginalForeground: Bool
-        switch action {
-        case .focusedShortcut: requiresOriginalForeground = false
-        case .shortcut, .commandClick: requiresOriginalForeground = true
-        }
+        // Keep chords in recognition order. Only pointer actions have a target that expires.
+        let direct = if case .shortcut = action { true } else { false }
+        let deadline = direct ? DispatchTime.distantFuture : recognizedAt + actionLifetime
+        let requiresOriginalForeground = action == .commandClick
         let original = actionState.withLock { $0 }
         let slot = ActionSlot()
         let trace = debug ? RouteTrace(start: recognizedAt) : nil
         let awaitingReturn: OSAllocatedUnfairLock<(GestureEvent, DispatchTime)?>?
         let completion: (@Sendable (GestureOutcome) -> Void)?
-        if action.isPointerClose {
+        let closeID = action.isPointerClose ? event.id : nil
+        if closeID != nil {
             let pending = OSAllocatedUnfairLock<(GestureEvent, DispatchTime)?>(initialState: nil)
             awaitingReturn = pending
             completion = { [self] outcome in
@@ -98,11 +98,13 @@ final class GestureActionDispatcher: Sendable {
             awaitingReturn = nil
             completion = nil
         }
-        let context = ActionContext(excludedBundleIDs: excludedBundleIDs, frontmostPID: original.frontmostPID,
+        let context = ActionContext(excludedBundleIDs: direct ? [] : excludedBundleIDs,
+                                    frontmostPID: direct ? nil : original.frontmostPID,
                                     requiresOriginalForeground: requiresOriginalForeground, recognizedAt: recognizedAt,
                                     trace: trace, closeCompletion: completion) { [actionState] in
             actionState.withLock { live in
-                live.modeGeneration == original.modeGeneration &&
+                if let closeID, let directID = live.lastDirectEventID, closeID < directID { return false }
+                return live.modeGeneration == original.modeGeneration &&
                     (!requiresOriginalForeground || live.foregroundGeneration == original.foregroundGeneration)
             }
         }
@@ -119,6 +121,8 @@ final class GestureActionDispatcher: Sendable {
             else if began >= deadline { completed.outcome = .timedOut }
             else if !context.isCurrent() { completed.outcome = context.cancellation }
             else if let execute = captured.execute {
+                // An older focused close must not take focus back during a direct chord.
+                if direct { actionState.withLock { $0.lastDirectEventID = event.id } }
                 trace?.mark("execute.begin")
                 completed.outcome = execute()
                 trace?.mark("execute.end")

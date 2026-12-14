@@ -1,0 +1,136 @@
+import Foundation
+import GestureCore
+import Testing
+import os
+@testable import BetterGestures
+
+/// The only event sinks below are counters and value arrays.
+struct UniversalKeyboardTests {
+    private func context() -> ActionContext {
+        .init(excludedBundleIDs: [], frontmostPID: nil, requiresOriginalForeground: false, isCurrent: { true })
+    }
+
+    @Test(arguments: [UInt64(0), 1, 2, 3],
+          ["cmd+w", "focus+cmd+w", "cmd+shift+t", "focus+ctrl+opt+tab", "cmd+click"])
+    func usesDeviceFocusBeforeAnyMacWindowCapture(bits: UInt64, binding: String) throws {
+        let action = try GestureAction(parsing: binding)
+        let local = OSAllocatedUnfairLock(initialState: [GestureAction]())
+        let reports = OSAllocatedUnfairLock(initialState: [VirtualChord]())
+        let routing = UniversalKeyboard(focus: { .init(rawValue: bits) }, send: { key, flags, _ in
+            guard let report = VirtualChord(key: key, modifiers: flags) else { return .unsupported }
+            reports.withLock { $0.append(report) }
+            return .posted
+        })
+        let sender = routing.route(.init(prepare: { item, _, _ in
+            local.withLock { $0.append(item) }
+            return { .sent }
+        }, invalidate: {}))
+        let outcome = sender.prepare(action, context(), .now() + .seconds(1))()
+        let expected: GestureOutcome
+        if bits == 0 || (bits == 1 && (binding.hasPrefix("focus+") || action == .commandClick)) { expected = .sent }
+        else if action == .commandClick { expected = .remoteUnsupported }
+        else if bits == 2 { expected = .remoteNeedsClick }
+        else { expected = .remotePosted }
+        #expect(outcome == expected)
+        #expect(local.withLock { $0 } == (expected == .sent ? [action] : []))
+        #expect(reports.withLock { $0.count } == (expected == .remotePosted ? 1 : 0))
+    }
+
+    @Test func mapsNamedPhysicalPositionsAndAllModifierCombinations() throws {
+        let expected: [String: UInt16] = [
+            "w": 0x1a, "t": 0x17, "[": 0x2f, "]": 0x30, "tab": 0x2b, "escape": 0x29, "return": 0x28,
+            "a": 4, "z": 29, "1": 30, "0": 39, "delete": 0x2a, "forwarddelete": 0x4c, "space": 0x2c,
+            "f1": 0x3a, "f12": 0x45, "keycode:90": 0x6f, "keycode:76": 0x58, "keycode:89": 0x5f,
+            "up": 0x52, "down": 0x51, "left": 0x50, "right": 0x4f, "keycode:93": 0x89
+        ]
+        for (name, target) in expected {
+            let shortcut = try KeyShortcut(parsing: name)
+            #expect(VirtualChord(key: shortcut.keyCode, modifiers: 0)?.usage == target)
+        }
+        for code in KeyShortcut.keyNames.keys {
+            for mask in UInt8(0)..<32 {
+                let flags = KeyShortcut.Modifiers(rawValue: mask)
+                let report = try #require(VirtualChord(key: code, modifiers: UniversalKeyboard.modifiers(flags)))
+                #expect(report.function == flags.contains(.function))
+                #expect((report.usbModifiers & 1 != 0) == flags.contains(.control))
+                #expect((report.usbModifiers & 2 != 0) == flags.contains(.shift))
+                #expect((report.usbModifiers & 4 != 0) == flags.contains(.option))
+                #expect((report.usbModifiers & 8 != 0) == flags.contains(.command))
+            }
+        }
+        for unsupported: UInt16 in [55, 63, 127, 128, 256, 65535] {
+            #expect(VirtualChord(key: unsupported, modifiers: 0) == nil)
+        }
+        #expect(VirtualChord(key: 0, modifiers: 32) == nil)
+    }
+
+    @Test(arguments: [KeyboardBridge.Result.disconnected, .targetChanged, .expired, .unsupported])
+    func noLocalRetryAfterRemoteFailure(failure: KeyboardBridge.Result) {
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let router = UniversalKeyboard(focus: { [.pointer, .keyboard] }, send: { _, _, _ in
+            attempts.withLock { $0 += 1 }
+            return failure
+        })
+        let sender = router.route(.init(prepare: { _, _, _ in
+            Issue.record("An iPad action was redirected to a Mac window")
+            return { .sent }
+        }, invalidate: {}))
+        for action in [GestureAction.shortcut(.commandW), .focusedShortcut(.commandW)] {
+            let outcome = sender.prepare(action, context(), .now() + 1)()
+            #expect(!outcome.sentShortcut)
+        }
+        #expect(attempts.withLock { $0 } == 2)
+    }
+
+    @Test func aDeviceChangeDiscardsPreparedRemoteKeys() {
+        let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: [.pointer, .keyboard])
+        let router = UniversalKeyboard(focus: { focus.withLock { $0 } }, send: { _, _, _ in
+            Issue.record("Stale remote key"); return .posted
+        })
+        let sender = router.route(.init(prepare: { _, _, _ in
+            Issue.record("Accidental Mac input"); return { .sent }
+        }, invalidate: {}))
+        let execute = sender.prepare(.shortcut(.commandW), context(), .distantFuture)
+        focus.withLock { $0 = [] }
+        #expect(execute() == .cancelled)
+        focus.withLock { $0 = nil }
+        #expect(sender.prepare(.focusedShortcut(.commandW), context(), .distantFuture)() == .deviceUnknown)
+    }
+
+    @Test(arguments: ["cmd+w", "focus+cmd+w", "cmd+opt+shift+f7", "ctrl+fn+left", "keycode:89"])
+    func realTipTapUsesTheConfiguredChord(binding: String) throws {
+        let action = try GestureAction(parsing: binding)
+        let completed = DispatchSemaphore(value: 0)
+        let reports = OSAllocatedUnfairLock(initialState: [VirtualChord]())
+        let events = OSAllocatedUnfairLock(initialState: [GestureEvent]())
+        let router = UniversalKeyboard(focus: { [.keyboard, .pointer] }, send: { code, flags, _ in
+            guard let chord = VirtualChord(key: code, modifiers: flags) else { return .unsupported }
+            reports.withLock { $0.append(chord) }
+            return .posted
+        })
+        let sender = router.route(.init(prepare: { _, _, _ in
+            Issue.record("Unexpected Mac capture"); return { .sent }
+        }, invalidate: {}))
+        let pipeline = TouchPipeline(sender: sender, hardwareButtonDown: { _ in false })
+        pipeline.setEventHandler { event in
+            events.withLock { $0.append(event) }
+            if event.outcome != .pending { completed.signal() }
+        }
+        let observe = DeviceFocusMonitor.observer(for: pipeline) { [.keyboard, .pointer] }
+        observe()
+        pipeline.apply(.init(enabled: true, bindings: [.twoAnchorTipTapLeft: action],
+                             optimizeThreeFingerDrag: true, nativeThreeFingerDragEnabled: true))
+        let anchors = [TouchPoint(id: 1, phase: .touching, x: 0.4, y: 0.5),
+                       TouchPoint(id: 2, phase: .touching, x: 0.5, y: 0.5)]
+        let tap = TouchPoint(id: 3, phase: .touching, x: 0.2, y: 0.5)
+        pipeline.handle(.init(timestamp: 1, touches: anchors))
+        pipeline.handle(.init(timestamp: 1.3, touches: anchors + [tap]))
+        pipeline.handle(.init(timestamp: 1.35, touches: anchors))
+        try #require(completed.wait(timeout: .now() + 2) == .success)
+        let chord = try KeyShortcut(parsing: binding.replacingOccurrences(of: "focus+", with: ""))
+        let expected = try #require(VirtualChord(key: chord.keyCode, modifiers: UniversalKeyboard.modifiers(chord.modifiers)))
+        #expect(reports.withLock { $0 } == [expected])
+        #expect(events.withLock { $0.map(\.outcome) } == [.pending, .remotePosted])
+        #expect(events.withLock { $0.filter(\.requestsHapticFeedback).count } == 1)
+    }
+}

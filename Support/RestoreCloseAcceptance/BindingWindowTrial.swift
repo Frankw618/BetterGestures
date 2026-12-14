@@ -47,8 +47,8 @@ extension Trial {
         }
         let chord = name == "binding-shift-w" ? "shift+cmd+w" : (on ? "cmd+t" : "cmd+w")
         let action = try GestureAction(parsing: (on ? "focus+" : "") + chord)
-        let ctx = ActionContext(excludedBundleIDs:[], frontmostPID:sourcePID,
-                                requiresOriginalForeground:!on, isCurrent:{
+        let ctx = ActionContext(excludedBundleIDs:[], frontmostPID:on ? sourcePID : nil,
+                                requiresOriginalForeground:false, isCurrent:{
             guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
             return (pid == sourcePID || pid == targetPID) && Probe.known(pid)
         })

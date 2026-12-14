@@ -20,6 +20,12 @@ export FIXTURE_BIN="$fixture/bin"
 export PATH="$toolsDir:$PATH"
 export SIGN_IDENTITY=-
 cp /usr/bin/true "$FIXTURE_BIN/BetterGestures"
+# Keep publisher fixtures offline. The full verifier compiles the real helper.
+cat > "$project/Support/UniversalControl/build.zsh" <<'STUB'
+set -eu
+cp /usr/bin/true "$1/BetterGesturesKeyboard"
+cp /usr/bin/true "$1/BetterGesturesDrag"
+STUB
 cat > "$toolsDir/swift" <<'STUB'
 #!/bin/zsh
 if [[ " $* " == *' --show-bin-path '* ]]; then print -r -- "$FIXTURE_BIN"; fi
@@ -56,6 +62,14 @@ chmod +x "$toolsDir"/{swift,codesign,xcrun,spctl}
 cd "$project"
 ./Support/build-app.sh >"$fixture/build.log" 2>&1 || { cat "$fixture/build.log"; exit 1; }
 live="$project/build.noindex/BetterGestures.app"
+[[ -x "$live/Contents/MacOS/BetterGesturesKeyboard" ]]
+[[ -x "$live/Contents/MacOS/BetterGesturesDrag" ]]
+/usr/bin/codesign --verify --strict "$live/Contents/MacOS/BetterGesturesDrag"
+service=dev.ozberk.BetterGestures.UniversalKeyboard
+plist="$live/Contents/Library/LaunchDaemons/$service.plist"
+[[ "$(plutil -extract BundleProgram raw "$plist")" == Contents/MacOS/BetterGesturesKeyboard ]]
+[[ "$(/usr/libexec/PlistBuddy -c "Print MachServices:$service" "$plist")" == true ]]
+/usr/bin/codesign --verify --strict "$live/Contents/MacOS/BetterGesturesKeyboard"
 iconName=$(plutil -extract CFBundleIconName raw "$live/Contents/Info.plist")
 iconFile=$(plutil -extract CFBundleIconFile raw "$live/Contents/Info.plist")
 [[ "$iconName" == BetterGestures && "${iconFile:r}" == "$iconName" ]]

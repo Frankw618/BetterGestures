@@ -16,7 +16,7 @@ struct GeneralPane: View {
                     if state.optimizeThreeFingerDrag && !state.nativeThreeFingerDragEnabled {
                         Text("First enable three-finger dragging in macOS Accessibility settings.")
                     } else {
-                        Text("On the built-in trackpad, lift one finger to end a drag. Keep the other two down for your next TipTap.")
+                        Text("Lift one finger to end a drag on the built-in trackpad. When the pointer moves to another device via Universal Control, BetterGestures turns off three-finger drag for all Mac trackpads and restores it on return.")
                     }
                 }
                 .toggleStyle(.switch)
@@ -74,6 +74,23 @@ struct GeneralPane: View {
                 if let error = hotKeys.launchError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
+            }
+
+            Section("Universal Control") {
+                LabeledContent("Karabiner virtual keyboard") {
+                    switch state.keyboardStatus {
+                    case .enabled:
+                        Label("Enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                        Button("Remove Helper") { state.setKeyboardService(enabled: false) }
+                    case .requiresApproval:
+                        Button("Open Login Items for Approval") { state.openLoginItemsSettings() }
+                        Button("Remove Helper") { state.setKeyboardService(enabled: false) }
+                    default:
+                        Button("Enable Helper") { state.setKeyboardService(enabled: true) }
+                    }
+                }
+                Text("Click on the other device to give it keyboard focus. Gestures then send your shortcuts through Karabiner. If the helper is unavailable, the shortcut is skipped.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
 
             Section("Startup") {

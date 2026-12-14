@@ -8,10 +8,10 @@ struct ShortcutRouter: Sendable {
     let coordinator: CloseWindowCoordinator
     var click = CommandClickSender()
     var point: @Sendable () -> CGPoint? = { ShortcutRoutingPlatform.point }
+    var postGlobal: @Sendable (CGEvent) -> Void = ShortcutRoutingPlatform.postGlobal
 
     typealias Prepared = ShortcutSender.Prepared
     typealias ModifierState = KeyboardEventSender.ModifierState
-    private static let recipientChecks = DispatchQueue(label: "dev.ozberk.BetterGestures.recipient", qos: .userInteractive)
     private static let windowCapture = DispatchQueue(label: "dev.ozberk.BetterGestures.windowCapture", qos: .userInteractive, attributes: .concurrent)
 
     // The production sender keeps one router. After the first AX connection,
@@ -109,22 +109,24 @@ struct ShortcutRouter: Sendable {
         }
     }
 
-    /// Called on the recognizing callback immediately after releasing its lock. The returned work
-    /// runs in recognition order on the sending queue, with the original point, stack and deadline.
+    /// Only pointer actions capture a target. Direct keys go to the system in recognition order.
     func capture(_ action: GestureAction, context: ActionContext, until deadline: DispatchTime) -> Prepared {
-        let check = DispatchCheck(context, deadline)
-        guard check.current() else { return { check.outcome(false, otherwise: .cancelled) } }
         switch action {
         case .shortcut(let shortcut):
-            return {
-                coordinator.performWindowAction(check: check) {
-                    Self.postPlainShortcut(shortcut, check: check)
-                }
+            return { [postGlobal] in
+                context.enter(.send)
+                let sent = KeyboardEventSender.postShortcut(shortcut, heldFlags: CGEventSource.flagsState(.combinedSessionState),
+                                                            trace: context.trace, post: postGlobal)
+                return sent ? .sent : .eventCreationFailed
             }
         case .commandClick:
+            let check = DispatchCheck(context, deadline)
+            guard check.current() else { return { check.outcome(false, otherwise: .cancelled) } }
             let perform = click.prepare(point: point, check: check)
             return { coordinator.performWindowAction(check: check, perform: perform) }
         case .focusedShortcut(let shortcut):
+            let check = DispatchCheck(context, deadline)
+            guard check.current() else { return { check.outcome(false, otherwise: .cancelled) } }
             return captureFocused(shortcut, check: check)
         }
     }
@@ -274,30 +276,6 @@ struct ShortcutRouter: Sendable {
             if let verifiedInput, CloseWindowEnvironment.inputStamp() != verifiedInput { return check.reject(.targetChanged) }
             return check.current()
         }, keyboard: keyboard, trace: check.context.trace, post: post)
-        return check.outcome(sent, otherwise: .eventCreationFailed)
-    }
-
-    static func postPlainShortcut(_ shortcut: KeyShortcut, check: DispatchCheck,
-                                  heldFlags: CGEventFlags = CGEventSource.flagsState(.combinedSessionState),
-                                  trusted: @escaping @Sendable () -> Bool = { Accessibility.isTrusted },
-                                  foreground: @escaping @Sendable () -> (pid_t?, String?) = ActionContext.foreground,
-                                  keyboard: (CGKeyCode) -> ModifierState = ModifierState.current,
-                                  validationQueue: DispatchQueue = recipientChecks,
-                                  postEvent: (CGEvent) -> Void = ShortcutRoutingPlatform.postGlobal) -> GestureOutcome {
-        let deadline = check.deadline
-        check.context.enter(.verify)
-        let sent = KeyboardEventSender.postShortcut(shortcut, heldFlags: heldFlags,
-                                beforeModifiers: { check.allowed(trusted: trusted, foreground: foreground) },
-                                beforeKey: { ownsModifiers in
-                                    // Workspace notifications may still be queued even though the recipient changed.
-                                    guard ownsModifiers else { return check.allowed(trusted: trusted, foreground: foreground) }
-                                    let limit = min(deadline, .now() + .milliseconds(35))
-                                    let read = captureBeforeDeadline(on: validationQueue, until: limit, while: check.current) {
-                                        check.allowed(trusted: trusted, foreground: foreground)
-                                    }
-                                    guard let allowed = read() else { return check.reject(.timedOut) }
-                                    return allowed && check.current()
-                                }, keyboard: keyboard, trace: check.context.trace, post: postEvent)
         return check.outcome(sent, otherwise: .eventCreationFailed)
     }
 }

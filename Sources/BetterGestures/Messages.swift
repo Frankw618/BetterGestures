@@ -25,6 +25,11 @@ extension GestureOutcome {
         switch self {
         case .pending: "Queued"
         case .sent: "Sent"
+        case .remotePosted: "Sent to Karabiner for Universal Control"
+        case .remoteUnavailable: "Virtual keyboard unavailable · Check General and Karabiner"
+        case .remoteUnsupported: "This action has no virtual keyboard equivalent"
+        case .remoteNeedsClick: "Click the other device to move keyboard focus"
+        case .deviceUnknown: "Universal Control state unavailable"
         case .close(let result): ["Sent", result.label].joined(separator: " · ")
         case .closeNotSent(let failure, let result):
             ["Not sent", failure.label, result.label].joined(separator: " · ")

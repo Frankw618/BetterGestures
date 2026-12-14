@@ -6,11 +6,44 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 59** replaced build 56 at `~/Applications/BetterGestures.app` on December 12, 2026. The installation check matched the complete installed bundle and running executable to the signed candidate. The app detected the built-in trackpad, loaded five saved bindings and registered an active input event tap. Configuration and preferences were unchanged. Builds 55 and 56 remain available as separate copies. The [rotating rollback](#roll-back) currently holds **build 56**, the previous daily version.
+**BetterGestures 1.1.16 build 64** replaced build 63 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 63.
+
+Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
 
+### Build 64 verification and installation
+
+Build 64 temporarily switches off native Mac three-finger dragging while the [Universal Control](#universal-control) pointer is on another device. The existing **Optimize three-finger dragging** option controls this behavior. In the iPad comparison, changing the built-in trackpad preference alone left both actions active. Using the macOS master switch let a three-finger swipe switch iPad apps and restored Mac dragging on return. The installed build test confirmed the same behavior, including restoration before the keyboard moved back. See [controller tests](Tests/BetterGesturesTests/NativeDragControllerTests.swift) and verification results.
+
+### Build 63 verification and installation
+
+Build 63 pauses **Optimize three-finger dragging** while the Universal Control pointer is on another device. The saved switch, macOS drag preference, keyboard mappings and Karabiner configuration remain unchanged. [Regression tests](Tests/BetterGesturesTests/OptimizedDragPipelineTests.swift) cover pointer and keyboard movement, rapid returns, pending releases and returning during a drag. See the verification record.
+
+During four trips to iPad and back, all eight changes in pointer ownership paused or resumed optimization as expected. The user still saw dragging and iPad app switching together. Build 63 only controlled BetterGestures' drag behavior.
+
+### Build 62 verification and installation
+
+Build 62 introduced the persistent keyboard connection and replaced build 61 on December 13.
+
+The installed lifecycle check verified that the same keyboard stayed attached across 74 seconds of inactivity, went away when the app quit and returned at startup. In the iPad test, the first ⌘T opened a new Safari tab after 164 seconds of idle time. The app reused its running helper and virtual keyboard.
+
+The candidate record identifies the signed app, helper and pinned driver client. The app initializes the approved helper at startup. [Connection tests](Tests/BetterGesturesTests/KeyboardConnectionTests.swift) cover warm-up, a new session after interruption, an unresponsive helper, wake, shutdown during retry and a lost reply. Driver reconnection trials used a temporary socket and three forced disconnects. The client reinitialized without sending input.
+
+### Build 61 verification and installation
+
+
+After approval, device testing confirmed that the mapped TipTaps opened a tab and closed two tabs in Safari on iPad with Focus off. macOS saved the virtual keyboard's ANSI layout on first connection. Keyboard Setup Assistant did not reappear when the helper restarted after an idle exit.
+
+The candidate record links the source archive and the pinned Karabiner client revision. Both signed executables passed their peer checks. [Routing tests](Tests/BetterGesturesTests/UniversalKeyboardTests.swift) exercise all four device states, changed shortcuts, connection failures and gesture replay. [Report tests](Tests/UniversalControl/ReportTests.cpp) check virtual key and Fn release with no input to the desktop. These checks are independent of macOS helper approval and actual iPad reception.
+
+### Build 60 verification and installation
+
+
+The build record identifies the exact source snapshot and signed app. Verification included a real listener startup. The [isolated tests](Tests/BetterGesturesTests/TouchPipelineModeTests.swift) replayed all four TipTaps with foreground changes, no window time budget and an in-memory event sink. [Queue tests](Tests/BetterGesturesTests/WindowRoutingCancellationTests.swift) checked the interaction with a prior focused close. These tests did not send keys to a real application or iPad.
+
 ### Build 59 verification and installation
+
 
 The signed build 59 candidate was installed without rebuilding. Its build record lists the starting revision and local changes. Local commit `e53a4e5` preserves all 151 inputs from the frozen source archive. The [review](docs/architecture-backlog.md#build-59) and offline timing report describe the pre-installation comparison with builds 56 and 58. Build 56 was the daily version during that testing.
 
@@ -63,7 +96,9 @@ With two resting fingers, one can lift in the same frame as the tapping finger i
 
 ### Window routing and focus
 
-An ordinary shortcut uses the foreground app. A keyboard shortcut with the per-gesture focus option enabled uses the window under the pointer. A Command-click uses the captured pointer location directly.
+When the pointer and keyboard are on this Mac, turning **Focus window under pointer first** off sends the shortcut directly to the macOS keyboard event stream. macOS chooses the recipient at posting time. Switching between allowed apps no longer cancels a queued key. Direct keys have no window deadline, foreground PID check or second recipient check between Command and the main key. The serial sender keeps successive chords in order.
+
+With Focus on, the target is the Mac window under the pointer. A Command-click uses the captured pointer location. [Universal Control](#universal-control) can move the keyboard and pointer to another device independently.
 
 For each window-focused shortcut, BetterGestures records the pointer position and the windows covering it when the gesture is recognized. AppKit identifies the window that would receive a click at that point. The result is checked against the original window order during capture. A detached toolbar can route to its document when its control, owning process, parent chain and document identity agree. The relationship is checked again before delivery. Each queued action keeps the captured window number and owner. A later action can target a newly exposed window when its own gesture occurs.
 
@@ -75,19 +110,50 @@ If the system explicitly reports that its focus API is unsupported, BetterGestur
 
 When the focused window has no readable window number, the double-`noValue` path still requires a unique geometry match, a standard nonmodal window and a valid nonminimized state. Invalid attribute values, conflicting focused elements and expired queries cannot authorize the shortcut. The receiving application decides how to handle each key combination.
 
-Window routing finishes before BetterGestures presses Command or another shortcut modifier. The main key gets a paired press and release, and BetterGestures releases only the modifiers it owns. Ordinary foreground shortcuts retain their own recipient checks.
+For focused shortcuts, window routing finishes before BetterGestures presses Command or another shortcut modifier. All keyboard shortcuts pair the main key press and release. BetterGestures releases only the modifiers it owns.
 
 Command-click sends one left mouse-down and mouse-up with the Command flag at the original pointer position. The last hit test uses the remaining delivery budget. The sender then rechecks the window stack, foreground app and action policy before posting the pair. A background window can receive a Command-click. This action leaves keyboard modifiers under the user's control.
 
 For Bilibili in Safari, copy [Bilibili Recommendation Command Click.user.js](Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) into your Userscripts save directory, open the extension popup once, and reload the video page. The script lets Safari open Command-clicked recommendation covers and titles using its tab preference. A plain click still switches the video in the current player. The script works with the same gesture mapping and with a physical Command-click. [Userscripts installation and save directory](https://github.com/quoid/userscripts#scripts-directory)
 
-A mapped TipTap with two or three resting fingers gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. The action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
+A mapped TipTap with two or three resting fingers gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. A focused action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
 
 The default `excludedBundleIDs` list contains the Chrome web app shown in the [configuration example](#config). Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
+
+### Universal Control
+
+Use the existing [Karabiner-Elements](https://karabiner-elements.pqrs.org/) installation with the [VirtualHIDDevice 8.9.0 service](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/tree/v8.9.0) (client protocol 7). No Karabiner rules or browser userscripts are required for this feature. In the installed BetterGestures app choose **General → Universal Control → Enable Helper**. Approve the background item in **System Settings → General → Login Items & Extensions** if requested. **Remove Helper** unregisters the service. Before rolling back to a version that lacks it, remove the helper from General. The Mac shortcut path works independently of this service.
+
+Connect the iPad with [Universal Control](https://support.apple.com/en-us/102459), click inside the desired iPad app and gesture. Check **Live → Gesture history** for the routing result. “Sent to Karabiner” records submission to the virtual keyboard client. Only the receiving device can confirm whether an app handled the shortcut.
+
+With **Optimize three-finger dragging** enabled, moving the pointer to another device temporarily turns off macOS **Three Finger Drag** for all trackpads connected to the Mac. This leaves three-finger swipes available for app switching on iPad. Moving the pointer back restores the previous Mac setting. Switching only the keyboard or changing **Focus window under cursor** has no effect on dragging. If three-finger drag was already off, it stays off.
+
+BetterGestures also pauses early release and rapid re-drag while the pointer is away. A pointer transition discards an outstanding early release and balances a simulated button press already in progress. Disabling the option, disabling gestures, sleeping or quitting releases the temporary override. The saved BetterGestures option and iPadOS settings stay unchanged.
+
+The [drag worker](Support/UniversalControl/NativeDrag.m) runs as the logged-in user independently of the keyboard service. It watches the pointer and a pipe from the app. Losing the parent closes the pipe and triggers restoration. If both processes are interrupted, the next launch checks `~/Library/Application Support/BetterGestures/NativeDragRestore.plist` for unfinished recovery. The switch uses a private macOS settings interface that may change after a system update.
+
+| Pointer | Keyboard | Focus off | Focus on |
+|---|---|---|---|
+| Mac | Mac | System keyboard event | Mac window under pointer |
+| Other device | Mac | Wait for a click and a new gesture | Wait for a click and a new gesture |
+| Other device | Other device | Virtual keyboard | Virtual keyboard |
+| Mac | Other device | Virtual keyboard | Mac window under pointer |
+
+Each keyboard gesture uses its current physical key and modifiers. The virtual keyboard handles named keys and supported raw key positions, including function keys, the numeric keypad, ISO and JIS keys. A remote pointer does not receive a synthesized Command-click. When the keyboard service is unavailable or a key has no supported HID usage, the action stops. There is no second attempt on the Mac.
+
+The app uses the undocumented Universal Control input state described by [MagicSwipe](https://github.com/sai2729/MagicSwipe#how-it-works). It reports whether the pointer and keyboard are remote. It cannot identify a particular remote window, distinguish multiple remote devices or focus an iPad app. macOS updates can change this signal.
+
+Once approved, the signed helper starts with BetterGestures through `SMAppService`. The app opens a persistent XPC connection and initializes a virtual keyboard while the pointer is still on the Mac. The keyboard stays available across idle periods and device changes. Only the current console user's signed BetterGestures client can request a chord. The helper checks remote keyboard ownership at posting time.
+
+Closing Settings leaves the menu bar app running. Quitting the app closes its connection. The helper finishes any key release in progress, exits when its last client disconnects and releases its own virtual keyboard. The original Karabiner service and keyboard continue running. Removing the helper in General stops the connection and unregisters the service.
+
+The app reconnects automatically after XPC interruptions. The Karabiner client reconnects independently if the driver service restarts and initializes its keyboard on each new connection. Setup retries never repeat an old shortcut. Initial startup and recovery can take a moment. A gesture that expires before the keyboard becomes ready must be repeated.
 
 ## Install the personal build
 
 Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+ and Icon Composer asset compilation. The userscript tests use Node.js with the built-in test runner. The acceptance tools also use Ruby. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
+
+The first build needs Git and network access to fetch the pinned Karabiner client headers into `build.noindex/dependencies/`. [The helper builder](Support/UniversalControl/build.zsh) reads the selected source trees from that commit. It does not install a driver or register a system service.
 
 1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
 2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to install that signed bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
@@ -117,7 +183,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. The next distinct update from build 59 will move 59 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 64 moved build 63 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -174,7 +240,7 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 | Check | What it establishes |
 |---|---|
 | [Settings editor](Support/GestureSettingsAcceptance/README.md) | Real row interactions and independent readback of a temporary configuration |
-| [Window focus](Support/FocusAcceptance/README.md) | Exact recipients, dispatch and event receipt. The five-gesture comparison supports the frozen archives for builds 56–59. Use 59 for the daily reference. Build 31 remains the default for the historical matrix |
+| [Window focus](Support/FocusAcceptance/README.md) | Exact recipients, dispatch and event receipt. The five-gesture comparison supports the frozen archives for builds 56–59. Use 59 for the last frozen reference. Build 31 remains the default for the historical matrix |
 | [Close and return](Support/RestoreCloseAcceptance/README.md) | Selected windows, tabs, dialogs, user takeover and return to the original window. Check the actual case list in `PASS` |
 | [Finder Quick Look](Support/QuickLookAcceptance/README.md) | Closure of sample previews and preservation of Finder windows. Uses build 31 and a matching full verification of the candidate |
 
@@ -223,13 +289,13 @@ Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reo
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
-**Settings → General → Optimize three-finger dragging** is off by default. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation.
+**Settings → General → Optimize three-finger dragging** is off by default. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation and stop automatic switching during [Universal Control](#universal-control).
 
-While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. Preview consumes a physical click only when capture is active and an identified trackpad produces a recognized mapped click. Unassigned clicks and clicks from unidentified devices pass through. Capture requires Accessibility access. Ordinary contacts already on the trackpad must lift before starting another gesture. An active optimized drag can continue across the change of foreground, end on the first lift, and leave the other two fingers available for a fresh TipTap. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels queued ordinary shortcuts and Command-clicks. The two global application hotkeys remain active.
+While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. Preview consumes a physical click only when capture is active and an identified trackpad produces a recognized mapped click. Unassigned clicks and clicks from unidentified devices pass through. Capture requires Accessibility access. Ordinary contacts already on the trackpad must lift before starting another gesture. An active optimized drag can continue across the change of foreground, end on the first lift, and leave the other two fingers available for a fresh TipTap. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels queued Command-clicks. The two global application hotkeys remain active.
 
 ## Config
 
-Use `cmd+w` for the foreground application or `focus+cmd+w` for the window under the pointer. The `focus+` prefix is the per-row keyboard option. Only a focused shortcut with exactly ⌘W can start a return. The pointer preset is written as `cmd+click`.
+Use `cmd+w` for a system keyboard event or `focus+cmd+w` for the Mac window under the pointer. The `focus+` prefix is the per-row keyboard option. Only a focused shortcut with exactly ⌘W can start a return. The pointer preset is written as `cmd+click`.
 
 Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement and the app’s **Optimize three-finger dragging** switch. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
 

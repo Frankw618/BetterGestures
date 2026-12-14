@@ -161,7 +161,7 @@ private struct HistoryRow: View {
 
     private var statusIcon: (name: String, color: Color) {
         switch entry.outcome {
-        case .sent, .close(.restored), .close(.alreadyFocused): ("checkmark.circle.fill", .green)
+        case .sent, .remotePosted, .close(.restored), .close(.alreadyFocused): ("checkmark.circle.fill", .green)
         case .close(.targetStillVisible), .close(.prompt), .close(.userChanged): ("info.circle", .secondary)
         case .closeNotSent, .close(.originUnavailable), .close(.originalUnavailable), .close(.unconfirmed), .close(.restoreFailed):
             ("exclamationmark.triangle", .orange)
@@ -169,7 +169,9 @@ private struct HistoryRow: View {
         case .pending: ("clock", .secondary)
         case .disabled, .excludedApplication, .cancelled: ("minus.circle", .secondary)
         case .rejected: ("xmark.circle", .orange)
-        case .timedOut, .permissionDenied, .targetChanged, .targetUnavailable, .focusFailed, .eventCreationFailed:
+        case .remoteNeedsClick: ("cursorarrow.click", .secondary)
+        case .remoteUnavailable, .remoteUnsupported, .deviceUnknown,
+             .timedOut, .permissionDenied, .targetChanged, .targetUnavailable, .focusFailed, .eventCreationFailed:
             ("exclamationmark.triangle", .orange)
         }
     }

@@ -124,6 +124,43 @@ struct WindowRoutingCancellationTests {
         #expect(recorded.first?.timing.focusReturn == 0)
     }
 
+    @Test func directChordRetiresAnEarlierFocusReturnButNotANewerClose() throws {
+        let earlier = OSAllocatedUnfairLock<ActionContext?>(initialState: nil)
+        let results = OSAllocatedUnfairLock(initialState: [UInt64: GestureOutcome]())
+        let done = DispatchGroup()
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(2), captureAction: { action, context, _ in
+            return {
+                if action.isPointerClose {
+                    guard context.isCurrent() else { return .cancelled }
+                    if earlier.withLock({ $0 == nil }) {
+                        earlier.withLock { $0 = context }
+                        return .pending
+                    }
+                    return .close(.alreadyFocused)
+                }
+                guard let close = earlier.withLock({ $0 }) else { return .cancelled }
+                #expect(!close.isCurrent())
+                close.closeCompletion?(.close(.userChanged))
+                return .sent
+            }
+        }, logger: DebugLogger())
+        dispatcher.setEventHandler { event in
+            results.withLock { $0[event.id] = event.outcome }
+            done.leave()
+        }
+        let actions: [GestureAction] = [.focusedShortcut(.commandW), .shortcut(.commandW), .focusedShortcut(.commandW)]
+        let captures = actions.enumerated().map { i, action in
+            done.enter()
+            return dispatcher.reserve(event(UInt64(i + 1), action: action), action: action,
+                                      recognizedAt: .now(), excludedBundleIDs: [], debug: false)
+        }
+        // Even when a later callback finishes first, the chords stay ordered.
+        for capture in captures.reversed() { capture() }
+        try #require(done.wait(timeout: .now() + 3) == .success)
+        #expect(results.withLock { $0 } == [1: .close(.userChanged), 2: .sent, 3: .close(.alreadyFocused)])
+        earlier.withLock { $0 = nil }
+    }
+
     @Test func cancelledUnreadyReservationDoesNotBlockTheNextAction() throws {
         let action = GestureAction.focusedShortcut(try KeyShortcut(parsing: "cmd+w"))
         let delivered = DispatchGroup()

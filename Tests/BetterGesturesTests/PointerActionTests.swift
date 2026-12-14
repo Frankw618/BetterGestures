@@ -53,10 +53,10 @@ struct PointerActionTests {
     }
 
     @Test(arguments: [false, true])
-    func foregroundMetadataIsRequiredForExclusionsOrPlainShortcuts(plain: Bool) {
+    func foregroundMetadataIsRequiredForExclusionsOrCommandClicks(click: Bool) {
         var reads = 0
-        let context = ActionContext(excludedBundleIDs: plain ? [] : ["excluded"], frontmostPID: 7,
-                                    requiresOriginalForeground: plain, isCurrent: { true })
+        let context = ActionContext(excludedBundleIDs: click ? [] : ["excluded"], frontmostPID: 7,
+                                    requiresOriginalForeground: click, isCurrent: { true })
         let denial = context.denial(trusted: { true }, foreground: { reads += 1; return (nil, nil) })
         #expect(denial == .targetUnavailable && reads == 1)
     }
@@ -142,41 +142,31 @@ struct PointerActionTests {
         #expect(!raised)
     }
 
-    @Test(arguments: [GestureOutcome.targetChanged, .permissionDenied, .excludedApplication])
-    func plainKeyRechecksSystemStateAfterClaimingCommand(denial: GestureOutcome) throws {
-        let context = ActionContext(excludedBundleIDs: ["excluded"], frontmostPID: 10,
-                                    requiresOriginalForeground: true, isCurrent: { true })
-        let claimed = OSAllocatedUnfairLock(initialState: false)
-        var edges: [CGEventType] = []
-        let outcome = ShortcutRouter.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), check: DispatchCheck(context, .now() + .seconds(2)), heldFlags: [], trusted: {
-                !(denial == .permissionDenied && claimed.withLock { $0 })
-            }, foreground: {
-                guard claimed.withLock({ $0 }) else { return (10, "original") }
-                return (denial == .targetChanged ? 20 : 10, denial == .excludedApplication ? "excluded" : "original")
-            }, keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
-            postEvent: { event in
-                edges.append(event.type)
-                claimed.withLock { $0 = true } // The workspace notification hasn't arrived.
-            })
-        #expect(outcome == denial)
-        #expect(edges == [.flagsChanged, .flagsChanged])
-    }
-
-    @Test func aStalledFinalRecipientCheckReleasesCommandBeforeTheOverallDeadline() throws {
-        let queue = DispatchQueue(label: "PointerActionTests.blocked-recipient")
-        let unblock = DispatchSemaphore(value: 0)
-        queue.async { _ = unblock.wait(timeout: .now() + .seconds(2)) }
-        defer { unblock.signal() }
-        var edges: [CGEventType] = []
-        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: true, isCurrent: { true })
-        let deadline = DispatchTime.now() + .seconds(4)
-        let result = ShortcutRouter.postPlainShortcut(try KeyShortcut(parsing: "cmd+w"), check: DispatchCheck(context, deadline),
-            heldFlags: [], trusted: { true }, foreground: { (10, "original") },
-            keyboard: { _ in .init(keyIsPhysicallyDown: false, sessionFlags: .maskCommand, hardwareFlags: []) },
-            validationQueue: queue, postEvent: { edges.append($0.type) })
-        #expect(result == .timedOut)
-        #expect(DispatchTime.now() < deadline)
-        #expect(edges == [.flagsChanged, .flagsChanged])
+    @Test(arguments: ["cmd+[", "cmd+]", "cmd+w", "cmd+t", "f6", "shift+cmd+w"])
+    func plainKeyPostsToTheSystemWithoutConsultingAnyRecipient(text: String) throws {
+        let chord = try KeyShortcut(parsing: text)
+        let edges = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let router = ShortcutRouter(coordinator: .init(), point: {
+            Issue.record("Direct keys must not read the pointer")
+            return nil
+        }, postGlobal: { event in
+            let type = event.type
+            edges.withLock { $0.append(type) }
+            if type == .keyDown || type == .keyUp {
+                #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(chord.keyCode))
+            }
+        })
+        // Even a caller supplying a stale window deadline and no known foreground
+        // must get a complete chord. No system events escape the injected sink.
+        let context = ActionContext(excludedBundleIDs: ["excluded"], frontmostPID: nil,
+                                    requiresOriginalForeground: false, isCurrent: {
+            Issue.record("No window checks during direct posting")
+            return false
+        })
+        let result = router.capture(.shortcut(chord), context: context, until: .now() - .seconds(1))()
+        #expect(result == .sent)
+        #expect(context.stage == .send)
+        #expect(edges.withLock { $0.filter { $0 != .flagsChanged } } == [.keyDown, .keyUp])
     }
 
     @Test(arguments: [CGEventType.flagsChanged, .keyDown])

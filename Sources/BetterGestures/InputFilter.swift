@@ -41,6 +41,7 @@ final class InputFilter: @unchecked Sendable {
     typealias ClaimRedrag = @Sendable (TrackpadPress, TrackpadPress) -> Bool
     private let claimRedrag: ClaimRedrag
     private let redragStillActive: @Sendable (TrackpadPress) -> Bool
+    private let dragPointerIsLocal: @Sendable () -> Bool
     private let postSessionRelease: @Sendable (CGEvent) -> Void
     private let confirmDragRelease: @Sendable (TrackpadPress) -> Void
     private let makeDragReleaseEvent: @Sendable () -> CGEvent?
@@ -148,6 +149,7 @@ final class InputFilter: @unchecked Sendable {
          confirmDragRelease: @escaping @Sendable (TrackpadPress) -> Void = { _ in },
          claimRedrag: @escaping ClaimRedrag = { _, _ in false },
          redragStillActive: @escaping @Sendable (TrackpadPress) -> Bool = { _ in false },
+         dragPointerIsLocal: @escaping @Sendable () -> Bool = { true },
          makeDragReleaseEvent: @escaping @Sendable () -> CGEvent? = InputFilter.makeSystemDragRelease,
          releasePointerState: @escaping @Sendable () -> PointerState? = InputFilter.systemPointerState,
          postRelease: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) },
@@ -160,6 +162,7 @@ final class InputFilter: @unchecked Sendable {
         self.confirmDragRelease = confirmDragRelease
         self.claimRedrag = claimRedrag
         self.redragStillActive = redragStillActive
+        self.dragPointerIsLocal = dragPointerIsLocal
         self.postSessionRelease = postSessionRelease
         self.makeDragReleaseEvent = makeDragReleaseEvent
         self.releasePointerState = releasePointerState
@@ -214,7 +217,10 @@ final class InputFilter: @unchecked Sendable {
             policy.alreadyHeld = policy.captureClicks && enabled && hardwareButtonDown(.left)
             return true
         }
-        if changed { checkRedragAfterPolicyChange() }
+        if changed {
+            Self.log.debug("Three-finger drag optimization active: \(enabled, privacy: .public)")
+            checkRedragAfterPolicyChange()
+        }
     }
 
     // Core Foundation does not enforce Sendable on run-loop blocks. Require it
@@ -501,8 +507,10 @@ final class InputFilter: @unchecked Sendable {
     /// Called on the Quartz event thread. The pipeline validates the current fingers and settings
     /// inside commitDragRelease. Nothing resumes until the tagged up is actually observed.
     func releaseDragOnEventThread(_ press: TrackpadPress, requestedAt: TimeInterval) {
-        if redrag?.press == press {
-            endRedrag(mayResume: true)
+        if let owned = redrag, owned.press == press {
+            // Balance a synthetic down even if the pointer left the Mac. Use
+            // the reserved local up and do not offer a new drag in that case.
+            endRedrag(mayResume: policyAllows(owned.tail) && dragPointerIsLocal())
             return
         }
         let now = uptime()
@@ -528,7 +536,8 @@ final class InputFilter: @unchecked Sendable {
                   let up, let pointer = releasePointerState() else { return false }
             up.location = pointer.location
             up.flags = pointer.flags
-            guard hardwareButtonDown(.left), !hardwareButtonDown(.right),
+            // A device notification may still be queued when the fingers lift.
+            guard hardwareButtonDown(.left), !hardwareButtonDown(.right), dragPointerIsLocal(),
                   dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }),
                   clickDevices.withLock({ drag.stillAttributed(in: $0.routes) })
             else { return false }
@@ -652,7 +661,7 @@ final class InputFilter: @unchecked Sendable {
         // Build a fresh mouse event so the earlier drag's original target window/PID is not
         // copied onto a press starting over a different control or application.
         guard policyAllows(tail, sender: sender), postAllowed(), let up = makeCurrentDragRelease(), let down = up.copy(),
-              redragStillActive(next), !hardwareButtonDown(.right), policyAllows(tail, sender: sender) else {
+              redragStillActive(next), !hardwareButtonDown(.right) else {
             ownership.abandonRestart()
             _ = handlePress(next, .up)
             return true
@@ -676,7 +685,11 @@ final class InputFilter: @unchecked Sendable {
         up.setDoubleValueField(.mouseEventPressure, value: 0)
         up.location = event.location
         up.flags = event.flags
-        guard let claimed = ownership.claimTail(tail.press) else { _ = handlePress(next, .up); return true }
+        guard dragPointerIsLocal(), policyAllows(tail, sender: sender), let claimed = ownership.claimTail(tail.press) else {
+            ownership.abandonRestart()
+            _ = handlePress(next, .up)
+            return true
+        }
         if let key = presses.first(where: { $0.value.press == tail.press })?.key { presses[key] = nil }
         redrag = Redrag(tail: claimed, press: next, reservedUp: up, startedAt: event.timestamp)
         startRedragProbe()

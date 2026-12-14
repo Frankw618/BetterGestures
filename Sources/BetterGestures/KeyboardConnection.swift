@@ -1,0 +1,170 @@
+import Foundation
+import ServiceManagement
+import os
+
+/// One authenticated connection owns the virtual keyboard for the lifetime of the app.
+/// Only connection setup is retried. A failed shortcut is never sent a second time.
+final class KeyboardConnection: @unchecked Sendable {
+    static var service: SMAppService { .daemon(plistName: KeyboardBridge.plist) }
+    static let log = Logger(subsystem: DebugLogger.subsystem, category: "universal-keyboard")
+    private static let requirement = KeyboardBridge.requirement(for: KeyboardBridge.service)
+
+    // All connection state is confined to this queue. The gesture sender waits
+    // for its own reply outside the queue so a stalled send cannot block shutdown.
+    private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.keyboard-link", qos: .userInitiated)
+    private let makeConnection: @Sendable () -> NSXPCConnection?
+    private let probeTimeout: DispatchTimeInterval
+    private var enabled = false
+    private var connection: NSXPCConnection?
+    private var generation: UInt64 = 0
+    private var probing = false
+    private var retryDelay = 250
+    private var scheduled: DispatchWorkItem?
+
+    init(probeTimeout: DispatchTimeInterval = .seconds(12),
+         makeConnection: @escaping @Sendable () -> NSXPCConnection? = KeyboardConnection.makeSignedConnection) {
+        self.probeTimeout = probeTimeout
+        self.makeConnection = makeConnection
+    }
+
+    deinit {
+        scheduled?.cancel()
+        connection?.invalidate()
+    }
+
+    private static func makeSignedConnection() -> NSXPCConnection? {
+        guard let requirement, service.status == .enabled else { return nil }
+        let link = NSXPCConnection(machServiceName: KeyboardBridge.service, options: .privileged)
+        link.setCodeSigningRequirement(requirement)
+        return link
+    }
+
+    func start() {
+        queue.async { [self] in
+            guard !enabled else { return }
+            enabled = true
+            connect()
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            enabled = false
+            retire()
+            retryDelay = 250
+        }
+    }
+
+    func refreshAfterWake() {
+        queue.async { [self] in
+            guard enabled else { return }
+            if connection == nil { connect() }
+            else { prepare() }
+        }
+    }
+
+    private func retire() {
+        generation &+= 1
+        probing = false
+        scheduled?.cancel()
+        scheduled = nil
+        connection?.invalidate()
+        connection = nil
+    }
+
+    private func connect() {
+        retire()
+        guard let link = makeConnection() else { retry(); return }
+        let id = generation
+        connection = link
+        link.remoteObjectInterface = NSXPCInterface(with: VirtualKeyboardProtocol.self)
+        let lost: @Sendable () -> Void = { [weak self] in self?.disconnected(id) }
+        link.interruptionHandler = lost
+        link.invalidationHandler = lost
+        link.activate()
+        prepare()
+    }
+
+    private func disconnected(_ id: UInt64) {
+        queue.async { [weak self] in self?.lostConnection(id) }
+    }
+
+    private func lostConnection(_ id: UInt64) {
+        guard enabled, generation == id else { return }
+        retire()
+        Self.log.notice("Keyboard helper disconnected, reconnecting")
+        retry()
+    }
+
+    private func retry() {
+        let delay = retryDelay
+        retryDelay = min(30_000, delay * 2)
+        schedule(after: .milliseconds(delay)) { owner in
+            if owner.connection == nil { owner.connect() }
+            else { owner.prepare() }
+        }
+    }
+
+    private func schedule(after delay: DispatchTimeInterval, _ action: @escaping @Sendable (KeyboardConnection) -> Void) {
+        scheduled?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, enabled else { return }
+            scheduled = nil
+            action(self)
+        }
+        scheduled = item
+        queue.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func prepare() {
+        guard let connection, !probing else { return }
+        probing = true
+        let id = generation
+        let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
+            self?.disconnected(id)
+        }
+        guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return }
+        schedule(after: probeTimeout) { $0.lostConnection(id) }
+        remote.prepare { [weak self] ready in
+            self?.queue.async { [weak self] in
+                guard let self, enabled, generation == id else { return }
+                probing = false
+                scheduled?.cancel()
+                scheduled = nil
+                if ready {
+                    retryDelay = 250
+                    Self.log.notice("Virtual keyboard ready on persistent connection")
+                } else {
+                    // A connected Karabiner client initializes asynchronously.
+                    // Keep it alive while waiting for the driver to report ready.
+                    retry()
+                }
+            }
+        }
+    }
+
+    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64) -> KeyboardBridge.Result {
+        let done = DispatchSemaphore(value: 0)
+        let result = OSAllocatedUnfairLock(initialState: KeyboardBridge.Result.disconnected)
+        let attempt: UInt64? = queue.sync {
+            guard enabled, let connection else { return nil }
+            let id = generation
+            let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
+                self?.disconnected(id)
+                done.signal()
+            }
+            guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return nil }
+            remote.send(key: key, modifiers: modifiers, timestamp: timestamp) { raw in
+                result.withLock { $0 = KeyboardBridge.Result(rawValue: raw) ?? .disconnected }
+                done.signal()
+            }
+            return id
+        }
+        guard let attempt else { return .disconnected }
+        guard done.wait(timeout: .now() + .milliseconds(600)) == .success else {
+            disconnected(attempt)
+            return .expired
+        }
+        return result.withLock { $0 }
+    }
+}

@@ -9,7 +9,8 @@ import os
 struct NativeReleasePreparationTests {
     enum Change: CaseIterable {
         case none, allocationFailed, missingPointer, fingersReturned, newPress, rescan, disabled, permission,
-             deviceMap, policyRevision, expired, expiredWhileReadingPointer, secondLeftCheck, finalLeftCheck, rightButton
+             deviceMap, policyRevision, expired, expiredWhileReadingPointer, secondLeftCheck, finalLeftCheck, rightButton,
+             remoteBeforeNotification, remoteDuringAllocation, remoteThenLocal, keyboardOnly
     }
 
     private struct State: Sendable {
@@ -20,6 +21,7 @@ struct NativeReleasePreparationTests {
         var denyLeftRead: Int?
         var checkReads = false
         var permitted = true
+        var pointerIsLocal = true
         var canAllocate = true
         var pointerReadDelay = 0.0
         var pointer: InputFilter.PointerState? = (.zero, [])
@@ -41,6 +43,7 @@ struct NativeReleasePreparationTests {
                                          uptime: { state.withLock { $0.time } })
             self.pipeline = pipeline
             filter = InputFilter(handlePress: pipeline.handlePress, commitDragRelease: pipeline.commitDragRelease,
+                dragPointerIsLocal: { state.withLock { $0.pointerIsLocal } },
                 makeDragReleaseEvent: {
                     let event = CGEvent(source: nil)
                     event?.type = .leftMouseUp
@@ -69,7 +72,7 @@ struct NativeReleasePreparationTests {
             pipeline.setDragReleaseHandler { press in state.withLock { $0.request = press } }
             filter.setClickDevices([100: 1])
             filter.setCaptureClicks(true)
-            filter.setStrictDragEnabled(true)
+            pipeline.setDragPolicyHandler { [weak filter] enabled in filter?.setStrictDragEnabled(enabled) }
         }
 
         func frame(_ ids: [Int], number: Int, time: Double) {
@@ -127,6 +130,12 @@ struct NativeReleasePreparationTests {
                     case .secondLeftCheck: f.state.withLock { $0.denyLeftRead = 2 }
                     case .finalLeftCheck: f.state.withLock { $0.denyLeftRead = 3 }
                     case .rightButton: f.state.withLock { $0.right = true }
+                    case .remoteBeforeNotification: f.state.withLock { $0.pointerIsLocal = false }
+                    case .remoteDuringAllocation: f.pipeline.deviceFocusChanged(pointerIsRemote: true)
+                    case .remoteThenLocal:
+                        f.pipeline.deviceFocusChanged(pointerIsRemote: true)
+                        f.pipeline.deviceFocusChanged(pointerIsRemote: false)
+                    case .keyboardOnly: f.pipeline.deviceFocusChanged(pointerIsRemote: false)
                     }
                     changed.signal()
                 }
@@ -135,7 +144,7 @@ struct NativeReleasePreparationTests {
         }
         f.filter.releaseDragOnEventThread(press, requestedAt: 10.016)
         let result = f.state.withLock { $0.prepare = nil; return $0 }
-        if change == .none {
+        if change == .none || change == .keyboardOnly {
             try #require(result.posts.count == 1)
             let sent = result.posts[0]
             #expect(sent.0 == CGPoint(x: 242, y: 93))

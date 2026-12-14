@@ -20,7 +20,7 @@ buildInputs() {
     # The icon compiler may embed build-specific metadata even for identical artwork.
     # Record the inputs themselves, alongside the toolchain used to turn them into resources.
     (export LC_ALL=C; shasum -a 256 LICENSE Package.swift Support/{build-app.sh,Info.plist} \
-        Sources/**/*.(swift|c|h)(N.) Support/BetterGestures.icon/**/*(.) && xcodebuild -version) |
+        Sources/**/*.(swift|c|h)(N.) Support/BetterGestures.icon/**/*(.) Support/UniversalControl/*(.) && xcodebuild -version) |
         shasum -a 256 | cut -d' ' -f1
 }
 inputs=$(buildInputs)

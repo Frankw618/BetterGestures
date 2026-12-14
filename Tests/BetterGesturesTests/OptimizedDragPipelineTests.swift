@@ -62,6 +62,102 @@ struct OptimizedDragPipelineTests {
         #expect(f.pipeline.latestEventID() == 1)
     }
 
+    @Test(arguments: [DeviceFocus(), .keyboard, .pointer, [.keyboard, .pointer]], [false, true])
+    func pointerLocationControlsOptimizationWithoutChangingThePreference(focus: DeviceFocus, enabled: Bool) {
+        var f = Fixture(enabled: enabled)
+        let policy = OSAllocatedUnfairLock(initialState: [Bool]())
+        f.pipeline.setDragPolicyHandler { enabled in policy.withLock { $0.append(enabled) } }
+        let update = DeviceFocusMonitor.observer(for: f.pipeline) { focus }
+        update()
+        // A later settings refresh must not override a remote pointer.
+        f.pipeline.apply(f.settings)
+        f.dragToFirstLift()
+        let expected = enabled && !focus.contains(.pointer)
+        #expect(policy.withLock { $0.last } == expected)
+        #expect(f.requests.withLock { $0 } == (expected ? [f.press] : []))
+        #expect(f.settings.optimizeThreeFingerDrag == enabled)
+        #expect(f.pipeline.latestEventID() == 0)
+    }
+
+    @Test func aPointerRoundTripCancelsTheOldReleaseAndRestoresOnlyTheSavedMode() {
+        var f = Fixture()
+        let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: [])
+        let update = DeviceFocusMonitor.observer(for: f.pipeline) { focus.withLock { $0 } }
+        let policy = OSAllocatedUnfairLock(initialState: [Bool]())
+        f.pipeline.setDragPolicyHandler { active in policy.withLock { $0.append(active) } }
+        update()
+        f.dragToFirstLift()
+        #expect(f.requests.withLock { $0 } == [f.press])
+        func move(_ next: DeviceFocus?) {
+            focus.withLock { $0 = next }
+            update()
+        }
+        move(.pointer)
+        move([.keyboard, .pointer])
+        move(nil)
+        move(.pointer)
+        #expect(policy.withLock { $0 } == [true, false])
+        move(.keyboard)
+        move([])
+        #expect(policy.withLock { $0 } == [true, false, true])
+        #expect(!f.pipeline.commitDragRelease(f.press) { Issue.record("Stale up after pointer return"); return true })
+        move(.pointer)
+        f.settings.optimizeThreeFingerDrag = false
+        f.pipeline.apply(f.settings)
+        move([])
+        #expect(policy.withLock { $0 } == [true, false, true, false])
+    }
+
+    @Test func changingKeyboardAloneDoesNotCancelALocalDrag() {
+        var f = Fixture()
+        f.dragToFirstLift()
+        f.pipeline.deviceFocusChanged(pointerIsRemote: false)
+        #expect(f.pipeline.commitDragRelease(f.press) { true })
+    }
+
+    @Test func pointerDepartureEndsOnlyTheSyntheticPressAndCannotRearmIt() {
+        var f = Fixture(preview: true)
+        f.dragToFirstLift()
+        #expect(f.pipeline.commitDragRelease(f.press) { true })
+        f.pipeline.confirmDragRelease(f.press)
+        f.hardwareHeld.withLock { $0 = false }
+        f.touch([1, 2, 4], at: 1.25)
+        f.touch([1, 2, 4], at: 1.258, dx: 0.004)
+        f.touch([1, 2, 4], at: 1.266, dx: 0.012)
+        let child = TrackpadPress(device: 9, button: .left, id: 11, generation: 0,
+                                  downUptime: 1.266, eventUptime: 1.266)
+        #expect(f.pipeline.claimRedrag(f.press, child))
+        f.pipeline.deviceFocusChanged(pointerIsRemote: false)
+        #expect(f.pipeline.redragStillActive(child))
+        f.pipeline.deviceFocusChanged(pointerIsRemote: true)
+        f.pipeline.deviceFocusChanged(pointerIsRemote: true)
+        f.pipeline.deviceFocusChanged(pointerIsRemote: false)
+        #expect(f.requests.withLock { $0 } == [f.press, child])
+        #expect(!f.pipeline.redragStillActive(child))
+        #expect(!f.pipeline.claimRedrag(f.press, child))
+    }
+
+    @Test func returningToMacDuringANativeDragWaitsForTheNextPress() {
+        var f = Fixture()
+        f.pipeline.deviceFocusChanged(pointerIsRemote: true)
+        f.dragToFirstLift()
+        f.pipeline.deviceFocusChanged(pointerIsRemote: false)
+        f.touch([1, 2, 3], at: 1.040, dx: 0.03)
+        _ = f.pipeline.handlePress(f.press, .drag)
+        f.touch([1, 2], at: 1.048, dx: 0.03)
+        #expect(f.requests.withLock { $0.isEmpty })
+        _ = f.pipeline.handlePress(f.press, .up)
+        f.touch([], at: 1.056)
+        let next = TrackpadPress(device: 9, button: .left, id: 4, generation: 0, downUptime: 1.080)
+        f.touch([4, 5, 6], at: 1.064)
+        f.touch([4, 5, 6], at: 1.072, dx: 0.01)
+        f.touch([4, 5, 6], at: 1.080, dx: 0.02)
+        _ = f.pipeline.handlePress(next, .down)
+        _ = f.pipeline.handlePress(next, .drag)
+        f.touch([4, 5], at: 1.088, dx: 0.03)
+        #expect(f.requests.withLock { $0 } == [next])
+    }
+
     enum Interruption: CaseIterable { case switchOff, offThenOn, excluded, permission, newTouch, replacement, rescan, newerPress }
 
     @Test(arguments: Interruption.allCases) func releaseRechecksLatestState(change: Interruption) {

@@ -21,30 +21,29 @@ struct TouchPipelineModeTests {
     }
 
     @Test(arguments: QueuedChange.allCases)
-    func ordinaryShortcutChecksItsOriginalContextOnTheSendingQueue(change: QueuedChange) throws {
-        let chord = try KeyShortcut(parsing: "cmd+w")
+    func commandClickStillChecksItsOriginalContextOnTheSendingQueue(change: QueuedChange) throws {
         let finished = DispatchSemaphore(value: 0)
-        let keys = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let clicks = OSAllocatedUnfairLock(initialState: [CGEventType]())
         let outcomes = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
         let livePID: pid_t = change == .freshForegroundDiffers ? 20 : 10
-        let pipeline = TouchPipeline { _, context, deadline in
-            {
-                ShortcutRouter.postPlainShortcut(chord, check: DispatchCheck(context, deadline),
-                    trusted: { change != .freshPermissionDenied }, foreground: {
-                        (livePID, change == .freshForegroundExcluded ? "excluded" : "allowed")
-                    }, postEvent: { event in
-                        let type = event.type
-                        keys.withLock { $0.append(type) }
-                    })
-            }
-        }
+        let click = CommandClickSender(stack: { _ in [] }, capture: { _, _ in
+            { PointerClickTarget(window: 11, foregroundPID: 10, foregroundBundleID: "allowed") }
+        }, trusted: { change != .freshPermissionDenied }, foreground: {
+            (livePID, change == .freshForegroundExcluded ? "excluded" : "allowed")
+        }, inputStamp: { .init(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 0) },
+        post: { event in
+            let type = event.type
+            clicks.withLock { $0.append(type) }
+        })
+        let router = ShortcutRouter(coordinator: .init(), click: click, point: { .zero })
+        let pipeline = TouchPipeline(sender: .init(router: router), hardwareButtonDown: { _ in false })
         pipeline.setEventHandler { event in
             if event.outcome != .pending {
                 outcomes.withLock { $0.append(event.outcome) }
                 finished.signal()
             }
         }
-        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: .shortcut(chord)],
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: .commandClick],
                                               excludedBundleIDs: ["excluded"], frontmostPID: 10)
         pipeline.apply(settings)
         pipeline.handle(frame(1, device: 1, fingers: 3))
@@ -79,7 +78,86 @@ struct TouchPipelineModeTests {
         default: expected = .cancelled
         }
         #expect(outcomes.withLock { $0 } == [expected])
-        #expect(keys.withLock { $0.contains(.keyDown) } == (change == .none))
+        #expect(clicks.withLock { $0 } == (change == .none ? [.leftMouseDown, .leftMouseUp] : []))
+    }
+
+    @Test(arguments: [GestureCore.Gesture.tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight])
+    func directTipTapSurvivesForegroundChangesAndHasNoWindowDeadline(gesture: GestureCore.Gesture) throws {
+        let two = gesture == .twoAnchorTipTapLeft || gesture == .twoAnchorTipTapRight
+        let left = gesture == .tipTapLeft || gesture == .twoAnchorTipTapLeft
+        let chord = try KeyShortcut(parsing: two ? (left ? "cmd+w" : "cmd+t") : (left ? "cmd+[" : "cmd+]"))
+        let done = DispatchSemaphore(value: 0)
+        let events = OSAllocatedUnfairLock(initialState: [GestureEvent]())
+        let posted = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let router = ShortcutRouter(coordinator: .init(), point: {
+            Issue.record("Direct TipTap read the pointer")
+            return nil
+        }, postGlobal: { event in
+            let type = event.type
+            if type == .keyDown || type == .keyUp {
+                #expect(event.getIntegerValueField(.keyboardEventKeycode) == Int64(chord.keyCode))
+                #expect(event.flags == .maskCommand)
+                posted.withLock { $0.append(type) }
+            }
+        })
+        let pipeline = TouchPipeline(actionLifetime: .milliseconds(0), captureAction: { action, context, deadline in
+            #expect(action == .shortcut(chord))
+            #expect(!context.requiresOriginalForeground)
+            #expect(context.frontmostPID == nil)
+            #expect(context.closeCompletion == nil)
+            #expect(deadline == .distantFuture)
+            return router.capture(action, context: context, until: deadline)
+        }, hardwareButtonDown: { _ in false })
+        pipeline.setEventHandler { event in
+            events.withLock { $0.append(event) }
+            if event.outcome != .pending { done.signal() }
+        }
+        pipeline.apply(.init(enabled: true, bindings: [gesture: .shortcut(chord)],
+                             excludedBundleIDs: ["excluded"], frontmostPID: 10))
+        let anchors = frame(1, device: 1, fingers: two ? 2 : 1)
+        let tap = TouchPoint(id: 2, phase: .touching, x: left ? 0.1 : 0.6, y: 0.5)
+        pipeline.handle(anchors)
+        pipeline.handle(.init(timestamp: 1.3, deviceID: 1, touches: anchors.touches + [tap]))
+        let work = try #require(pipeline.prepare(frame(1.35, device: 1, fingers: two ? 2 : 1)))
+        pipeline.updateFrontmostPID(20)
+        pipeline.updateFrontmostPID(left ? 10 : nil)
+        work()
+        try #require(done.wait(timeout: .now() + 2) == .success)
+        let results = events.withLock { $0 }
+        #expect(results.map(\.outcome) == [.pending, .sent])
+        #expect(results.allSatisfy { $0.gesture == gesture && $0.action == .shortcut(chord) })
+        #expect(posted.withLock { $0 } == [.keyDown, .keyUp])
+    }
+
+    @Test(arguments: [QueuedChange.disableAndEnable, .enterAndLeavePreview, .enterAndLeaveExcludedApp,
+                      .removeAndRestoreBinding, .revokeAndRestorePermission, .resetDevices])
+    func modeChangesStillDiscardOldDirectShortcuts(change: QueuedChange) throws {
+        let done = DispatchSemaphore(value: 0)
+        let router = ShortcutRouter(coordinator: .init(), postGlobal: { _ in Issue.record("Stale key") })
+        let pipeline = TouchPipeline(sender: .init(router: router), hardwareButtonDown: { _ in false })
+        pipeline.setEventHandler { event in
+            if event.outcome == .pending { return }
+            #expect(event.outcome == .cancelled)
+            done.signal()
+        }
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: .shortcut(.commandW)])
+        let original = settings
+        pipeline.apply(original)
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        let work = try #require(pipeline.prepare(frame(1.05, device: 1, fingers: 0)))
+        switch change {
+        case .disableAndEnable: settings.enabled = false
+        case .enterAndLeavePreview: settings.previewing = true
+        case .enterAndLeaveExcludedApp: settings.frontmostExcluded = true
+        case .removeAndRestoreBinding: settings.bindings.removeAll()
+        case .revokeAndRestorePermission: settings.accessibilityTrusted = false
+        case .resetDevices: pipeline.reset()
+        default: Issue.record("Unexpected change")
+        }
+        pipeline.apply(settings)
+        pipeline.apply(original)
+        work()
+        try #require(done.wait(timeout: .now() + 2) == .success)
     }
 
     @Test func focusMayActivateOriginalBackgroundWindowButCannotOutlivePreviewOrExclusion() throws {

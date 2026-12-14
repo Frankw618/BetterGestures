@@ -30,7 +30,7 @@ if [[ $RELEASE == 1 ]]; then
     SIGN_FLAGS=(--options runtime --timestamp)
 else
     ARCH_FLAGS=(--arch arm64)
-    SIGN_FLAGS=(--timestamp=none)
+    SIGN_FLAGS=(--options runtime --timestamp=none)
 fi
 
 cd "$ROOT"
@@ -50,6 +50,22 @@ cp "$BIN_DIR/BetterGestures" "$APP/Contents/MacOS/BetterGestures"
 RESOURCES="$APP/Contents/Resources"
 mkdir -p "$RESOURCES"
 cp LICENSE "$RESOURCES/LICENSE"
+# Sign the on-demand keyboard service before the containing app. It uses the
+# existing Karabiner daemon. Building the app never registers either service.
+helperID=dev.ozberk.BetterGestures.UniversalKeyboard
+helper="$APP/Contents/MacOS/BetterGesturesKeyboard"
+mkdir -p "$APP/Contents/Library/LaunchDaemons"
+cp "Support/UniversalControl/$helperID.plist" "$APP/Contents/Library/LaunchDaemons/"
+zsh Support/UniversalControl/build.zsh "$work" ${ARCH_FLAGS:#--arch}
+cp "$work/BetterGesturesKeyboard" "$helper"
+cp Support/UniversalControl/Notices.txt "$RESOURCES/KeyboardNotices.txt"
+codesign --force $SIGN_FLAGS --identifier "$helperID" --sign "$SIGN_IDENTITY" "$helper"
+codesign --verify --strict "$helper"
+# This scoped worker runs as the desktop user. It has no launchd registration.
+drag="$APP/Contents/MacOS/BetterGesturesDrag"
+cp "$work/BetterGesturesDrag" "$drag"
+codesign --force $SIGN_FLAGS --identifier dev.ozberk.BetterGestures.NativeDrag --sign "$SIGN_IDENTITY" "$drag"
+codesign --verify --strict "$drag"
 # Compile the layered icon and its backwards-compatible ICNS from the same artwork.
 minimumSystem=$(plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist")
 xcrun actool "$ROOT/Support/BetterGestures.icon" --compile "$RESOURCES" \

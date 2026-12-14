@@ -19,6 +19,7 @@ struct StrictDragInputFilterTests {
         var fixedUptime: TimeInterval?
         var acceptBoundary = true
         var mayPost = true
+        var pointerIsLocal = true
         var captureClick = false
         var downs: [TrackpadPress] = []
         var dragCallbacks = 0
@@ -55,6 +56,7 @@ struct StrictDragInputFilterTests {
                        return true
                    }
                }, redragStillActive: { _ in state.withLock { $0.lease } },
+               dragPointerIsLocal: { state.withLock { $0.pointerIsLocal } },
                makeDragReleaseEvent: {
                    let event = CGEvent(source: nil)
                    event?.type = .leftMouseUp
@@ -118,6 +120,35 @@ struct StrictDragInputFilterTests {
         return withoutActuallyEscaping(insert) { ordered in
             f.filter.shouldDrop(.leftMouseDragged, event, insertBefore: ordered)
         }
+    }
+
+    @Test func pointerDepartureBeforeNotificationCannotStartARedrag() throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true; $0.pointerIsLocal = false }
+        #expect(try motion(f) { _ in Issue.record("Synthesized a down after leaving Mac") })
+        let child = try #require(f.signals.withLock { $0.children.only })
+        #expect(f.signals.withLock { $0.retired.contains(child) && $0.pairedUps.isEmpty })
+        f.signals.withLock { $0.pointerIsLocal = true }
+        #expect(try motion(f) { _ in Issue.record("Reused a stale three-finger drag") })
+    }
+
+    @Test func pointerDepartureBalancesAnExistingRedragAtItsLastMacLocation() throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        var inserted: [CGEventType] = []
+        #expect(try !motion(f) { inserted.append($0.type) })
+        #expect(inserted == [.leftMouseDown])
+        let child = try #require(f.signals.withLock { $0.children.only })
+        f.signals.withLock { $0.pointerIsLocal = false }
+        f.filter.releaseDragOnEventThread(child, requestedAt: ProcessInfo.processInfo.systemUptime)
+        f.filter.setStrictDragEnabled(false)
+        f.filter.reconcileRedragOnEventThread()
+        let up = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+        #expect(up.type == .leftMouseUp)
+        #expect(up.location == CGPoint(x: 600, y: 140))
+        #expect(!f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(f.filter.shouldDrop(.leftMouseUp, up))
+        #expect(f.signals.withLock { !$0.confirmed.contains(child) && $0.retired.contains(child) })
     }
 
     @Test func eachNewIntentCanRestartTheSameNumberAndRetainsItsFirstMovement() throws {

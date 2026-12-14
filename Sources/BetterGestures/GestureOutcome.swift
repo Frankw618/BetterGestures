@@ -14,10 +14,11 @@ enum GestureOutcome: Sendable, Equatable {
     case rejected(RejectionReason)
     case timedOut, cancelled, permissionDenied, targetChanged, targetUnavailable
     case focusFailed, eventCreationFailed, excludedApplication
+    case remotePosted, remoteUnavailable, remoteUnsupported, remoteNeedsClick, deviceUnknown
 
     var sentShortcut: Bool {
         switch self {
-        case .sent, .close: true
+        case .sent, .close, .remotePosted: true
         default: false
         }
     }

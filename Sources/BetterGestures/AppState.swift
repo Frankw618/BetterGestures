@@ -16,7 +16,7 @@ final class AppState {
         didSet {
             guard optimizeThreeFingerDrag != oldValue else { return }
             UserDefaults.standard.set(optimizeThreeFingerDrag, forKey: Self.dragPreference)
-            nativeThreeFingerDragEnabled = Self.readNativeThreeFingerDrag()
+            if !nativeDrag.managing { nativeThreeFingerDragEnabled = Self.readNativeThreeFingerDrag() }
             sync()
         }
     }
@@ -60,16 +60,22 @@ final class AppState {
     private(set) var inputFilterError: String?
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
+    private(set) var keyboardStatus: SMAppService.Status = .notRegistered
     var devices: [TrackpadDevice] { monitoring.devices }
     private var gestureHistory = GestureHistory()
     var history: [GestureEvent] { gestureHistory.entries }
     var lastRecognized: GestureHistory.Recognition? { gestureHistory.lastRecognized }
 
-    @ObservationIgnored private let pipeline = TouchPipeline()
+    @ObservationIgnored private let deviceFocus: DeviceFocusMonitor
+    @ObservationIgnored private let nativeDrag = NativeDragController()
+    @ObservationIgnored private var sleeping = false
+    @ObservationIgnored private let keyboardConnection: KeyboardConnection
+    @ObservationIgnored private let pipeline: TouchPipeline
     @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress,
         observeButtons: pipeline.observeButtons,
         commitDragRelease: pipeline.commitDragRelease, confirmDragRelease: pipeline.confirmDragRelease,
-        claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive)
+        claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive,
+        dragPointerIsLocal: { [deviceFocus] in deviceFocus.current()?.contains(.pointer) != true })
     @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
         source: TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset),
         pipeline: pipeline, publishSenders: inputFilter.setClickDevices)
@@ -83,15 +89,24 @@ final class AppState {
     }
 
     init() {
+        let monitor = DeviceFocusMonitor()
+        deviceFocus = monitor
+        let connection = KeyboardConnection()
+        keyboardConnection = connection
+        let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send)
+        pipeline = TouchPipeline(sender: keyboard.route(.production))
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
         isEnabled = initial.enabled
         optimizeThreeFingerDrag = initial.optimizeThreeFingerDrag
         isDebug = initial.debug
         setvbuf(stdout, nil, _IOLBF, 0)
+        pipeline.setDragPolicyHandler { [weak filter = inputFilter] enabled in filter?.setStrictDragEnabled(enabled) }
         pipeline.setDragReleaseHandler { [weak filter = inputFilter] press in filter?.requestDragRelease(press) }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                                object: nil, queue: .main) { [weak filter = inputFilter] _ in
+                                                object: nil, queue: .main) { [weak filter = inputFilter, weak connection, weak nativeDrag] _ in
+            MainActor.assumeIsolated { nativeDrag?.shutdown() }
             filter?.finishRedragBeforeTermination()
+            connection?.stop()
         }
 
         pipeline.setEventHandler { [weak self] event in
@@ -123,7 +138,12 @@ final class AppState {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.monitoring.willSleep() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.sleeping = true
+                self.syncNativeDrag()
+                self.monitoring.willSleep()
+            }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -131,6 +151,9 @@ final class AppState {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.monitoring.didWake {
+                    self.sleeping = false
+                    self.deviceFocus.refresh()
+                    self.syncNativeDrag()
                     self.frontmostApp = NSWorkspace.shared.frontmostApplication
                     self.inputFilter.resetInstallationBackoff()
                     self.refreshStatus(afterWake: true)
@@ -138,6 +161,15 @@ final class AppState {
             }
         }
 
+        if ProcessInfo.processInfo.arguments.contains("--register-universal-keyboard") {
+            setKeyboardService(enabled: true)
+        } else {
+            refreshKeyboardService()
+        }
+        deviceFocus.observe(pipeline: pipeline) { [weak self] focus in
+            // Deliver both edges of a quick return in the monitor's order.
+            DispatchQueue.main.async { self?.syncNativeDrag(focus: focus) }
+        }
         reloadConfig()
         if !isAccessibilityTrusted { Accessibility.request() }
 
@@ -230,27 +262,67 @@ final class AppState {
         SMAppService.openSystemSettingsLoginItems()
     }
 
+    func setKeyboardService(enabled: Bool) {
+        let service = KeyboardConnection.service
+        do {
+            if enabled {
+                if service.status != .enabled && service.status != .requiresApproval { try service.register() }
+            } else {
+                keyboardConnection.stop()
+                try service.unregister()
+            }
+            lastError = nil
+        } catch {
+            if enabled && service.status == .requiresApproval {
+                lastError = nil
+            } else {
+                lastError = "Universal Control: \(error.localizedDescription)"
+                KeyboardConnection.log.error("Registration failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        refreshKeyboardService(force: true)
+        KeyboardConnection.log.notice("Keyboard service status \(self.keyboardStatus.rawValue)")
+    }
+
+    private func refreshKeyboardService(force: Bool = false) {
+        let status = KeyboardConnection.service.status
+        guard force || keyboardStatus != status else { return }
+        keyboardStatus = status
+        if status == .enabled { keyboardConnection.start() }
+        else { keyboardConnection.stop() }
+    }
+
     private func refreshStatus(afterWake: Bool = false) {
         let trusted = Accessibility.isTrusted
         let needsNativeDragState = optimizeThreeFingerDrag || !Gesture.threeAnchorTipTaps.isDisjoint(with: activeBindings.keys)
-        let nativeDrag = needsNativeDragState ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
-        if afterWake || trusted != isAccessibilityTrusted || nativeDrag != nativeThreeFingerDragEnabled {
+        let nativeEnabled = needsNativeDragState && !nativeDrag.managing
+            ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
+        if afterWake || trusted != isAccessibilityTrusted || nativeEnabled != nativeThreeFingerDragEnabled {
             isAccessibilityTrusted = trusted
-            nativeThreeFingerDragEnabled = nativeDrag
+            nativeThreeFingerDragEnabled = nativeEnabled
             sync()  // install the event filter if the permission was just granted
         } else if inputFilter.needsInstallation {
             syncInputFilter(enabled: true)
         }
         monitoring.poll()
-        if isGeneralVisible { refreshLoginItemStatus() }
+        if isGeneralVisible || keyboardStatus == .requiresApproval || afterWake { refreshLoginItemStatus() }
+        if afterWake { keyboardConnection.refreshAfterWake() }
     }
 
     private func refreshLoginItemStatus() {
         let status = SMAppService.mainApp.status
         if status != loginItemStatus { loginItemStatus = status }
+        refreshKeyboardService()
     }
 
     // MARK: - touch source
+
+    private func syncNativeDrag() { syncNativeDrag(focus: deviceFocus.current()) }
+
+    private func syncNativeDrag(focus: DeviceFocus?) {
+        nativeDrag.update(enabled: !sleeping && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
+                          optimizeThreeFingerDrag && nativeThreeFingerDragEnabled, focus: focus)
+    }
 
     func observeLive(_ receive: @escaping LiveFrameDelivery.Receiver) -> (UUID, LiveSnapshot) {
         pipeline.observeLive(receive)
@@ -276,7 +348,7 @@ final class AppState {
             frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: optimizeThreeFingerDrag && nativeThreeFingerDragEnabled,
             nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled)
         pipeline.apply(settings)
-        inputFilter.setStrictDragEnabled(settings.canOptimizeDrag)
+        syncNativeDrag()
         syncInputFilter(enabled: settings.capturesClicks)
         monitoring.setListening(settings.needsTouchFrames || isSettingsOpen)
     }

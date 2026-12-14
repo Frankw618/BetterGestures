@@ -3,9 +3,68 @@
 
 build 49 提出的[四项解耦任务](#已实施的四项任务)已完成。build 55 修复了 build 54 的事件线程启动崩溃。build 56 补齐了[签名启动和键盘事件失败测试](#构建与启动验收)。
 
+## Build 64
+
+上游核对 · 构建记录 · 源码快照 · 相对 63 的变更 · 验收
+
+- 沿用 **Optimize three-finger dragging**。当手势、优化选项和原生三指拖移都开启时，[NativeDragController](../Sources/BetterGestures/NativeDragController.swift) 根据 Universal Control 指针归属启停系统覆盖。只切换键盘不会改变拖移。所有连到本机的触控板共用这个开关，系统信号只区分指针在本机或其他设备。
+- [BetterGesturesDrag](../Support/UniversalControl/NativeDrag.m) 以普通用户身份使用 macOS 私有的 PreferencePanesSupport 接口。它记录内置、蓝牙和当前主机的原值，关闭本次操作的云同步，调用原生总开关并回读。指针回到 Mac、主程序关闭管道或退出时恢复。两个进程同时中断后，下次启动会尝试按恢复文件还原。若用户选择其他拖移模式，保留该选择。升级 macOS 后需复测该私有接口。
+- [控制器测试](../Tests/BetterGesturesTests/NativeDragControllerTests.swift)覆盖指针与键盘分开移动、快速往返、开关变化、失去状态、退出及恢复。另以隔离的设置替身验证通知、管道、并发和异常恢复。键盘服务、Karabiner 规则和快捷键映射保持原样。
+
+## Build 63
+
+**上一日常版** · 安装记录
+
+上游核对 · 构建记录 · 源码快照 · 相对 62 的变更 · 验收
+
+- 沿用 **Optimize three-finger dragging**。指针离开 Mac 时暂停提前松开与快速续拖，返回后按用户当前偏好恢复。键盘焦点独立移动不会切换拖移策略。启动、唤醒和指针通知共用同一套处理，未确认新状态时保留上次明确的指针归属。没有改写系统的 Three Finger Drag 设置，也没有改变快捷键的接收设备规则。
+- [TouchPipeline](../Sources/BetterGestures/TouchPipeline.swift) 将选项与指针状态合并，在同一把锁内同步给 [InputFilter](../Sources/BetterGestures/InputFilter.swift)。只有准备提前松开或发起续拖时才额外读取实时设备状态。切换时撤销过期的松开请求，已模拟按下的续拖仍使用原 Mac 位置配对松开。回到 Mac 后不会接管跨设备期间已经开始的原生拖动。
+- 首轮出现一次快速往返重复请求结束同一续拖的回归。事件层原先已过滤重复松开。现在 [NativeDragResumeTracker](../Sources/BetterGestures/NativeDragReleaseTracker.swift) 在确认松开前只请求一次取消。[测试](../Tests/BetterGesturesTests/OptimizedDragPipelineTests.swift)覆盖四种设备状态与两种开关值、设置更新、同时切换、旧事件、按键配对和 TipTap。另用模拟状态在 530 和 680 点宽度下离屏检查 General 的说明。
+- 系统的后台服务注册元数据沿用首次授权的版本号。实际运行代码以进程签名为准。辅助进程与 build 62 使用相同的代码签名哈希，主 App 已更新。
+
+
+## Build 62
+
+**历史日常版** · 安装记录
+
+上游核对 · 构建记录 · 源码快照 · 相对 build 61 的变更 · 安装 · 实机验证
+
+- [主 App](../Sources/BetterGestures/KeyboardConnection.swift) 启动时为已批准的服务建立持久 XPC 连接，后续发键复用它。连接中断、失效或握手超时后逐步延长重试间隔，最多 30 秒。连接就绪后停止探测。只有启动和连接操作会重试，已发过的组合键不会重放。
+- [辅助进程](../Support/UniversalControl/KeyboardService.swift) 在键盘仍归属 Mac 时即可初始化。启用后不再按 60 秒空闲时长退出。最后一个客户端断开后，在提交按键释放的同一串行队列上退出。10 秒检查只用于启动后没有客户接入的孤立进程。禁止在本机替代发送失败的远端动作，保留按键发出时的用户、设备和时效检查。
+- [XPC 回归](../Tests/BetterGesturesTests/KeyboardConnectionTests.swift)使用匿名连接，覆盖服务缺失、慢初始化、中断、丢失回复、卡住的握手、唤醒和退出取消重试。临时套接字测试断开三次，固定版本的 Karabiner 客户端都在约 1 秒后自动重连并初始化，未提交输入报告。测试没有中断用户的 Karabiner 服务。
+- 安装后通过 35 次采样观察 74.76 秒，期间系统仍在 Mac，主进程、辅助进程与虚拟键盘的标识均保持不变。47 个辅助进程样本的物理占用为 3,456 KiB，CPU 显示 0.0%，空闲唤醒增量为零。退出主 App 后辅助进程退出码为 0，自建键盘移除，原 Karabiner 键盘保留。重新启动时没有操作 iPad，两次驱动初始化分别用时 1,010 和 1,002 ms。
+- 复用原有授权，`launchctl` 的注册元数据仍显示父版本 61。通过系统代码签名接口核对安装启动和再次启动的主程序与辅助进程，实际路径都在日常安装目录，CDHash 均与签名候选 62 一致，与回滚 61 不同。
+
+## Build 61
+
+**历史日常版** · 安装记录
+
+构建记录 · 构建输入 · 上游与依赖 · 验证 · 安装
+
+本轮从已安装的 build 60 继续开发，基于 `4c66d3d` 加工作区改动，按 161 项输入及固定客户端提交核对。保持原来的 Karabiner-Elements 17.0.0 规则和 VirtualHIDDevice 8.9.0 服务。客户端协议为 7。未安装第二套驱动。
+
+- [设备选择](../Sources/BetterGestures/UniversalKeyboard.swift)使用 Universal Control 的用户级输入状态。键盘和指针都在 Mac 时沿用 build 60。两者都在另一台设备时，普通和定向键盘手势都按当前绑定发给虚拟键盘。只有指针过去时，等待用户点击后重新做手势。只有键盘过去时，普通键跟随键盘，定向键仍跟随 Mac 指针。跨设备不执行 ⌘ + Click。
+- [签名辅助进程](../Support/UniversalControl/KeyboardService.swift)按需启动，只接受同一签名团队的主 App 和当前登录用户。主 App 保持用户身份。辅助进程重查远端键盘状态并限制请求时效，拒绝不支持的键。不回退到 Mac。取消注册使用 General 中的 Remove Helper。
+- [设备分流及映射](../Tests/BetterGesturesTests/UniversalKeyboardTests.swift)覆盖四种归属、改绑、失败和识别重放。报告检查覆盖 4,544 组内存内报告。独立签名测试修正了测试程序回调的 MainActor 隔离问题，最终复测验证正常交换以及双方签名不匹配时拒绝连接。实际 iPad 窗口由 iPadOS 选择，开发机没有跨设备收件回执。运行时检查与安装回读分开记录。
+- 辅助进程隔离回放在临时测试副本中只替换输入状态与驱动，覆盖等待时切回 Mac、过期请求、服务断开及后续新动作。依赖检查逐项匹配了 987 个上游源码与许可文件。
+- 初次连接虚拟键盘时，macOS 打开 Keyboard Setup Assistant，保存了该设备的 ANSI 布局。辅助进程空闲退出后，再次跨设备时重新创建了同一标识的键盘，没有再次弹窗。两次虚拟键盘初始化到就绪分别耗时 1,007 和 1,003 ms。手势都发生在就绪后，未测试冷启动后立即发键。
+
+## Build 60
+
+**历史日常版** · 安装回读
+
+构建记录 · 完整构建输入 · 变更 · 验证 · 安装
+
+本次基于 `4c66d3d` 加本地改动，按 151 项构建输入及其 SHA-256 核对。复核上游后保留系统 Spaces 行为。
+
+- 关闭单项 Focus 后，普通键盘快捷键直接通过 `CGEvent.post(tap: .cghidEventTap)` 发送。保留识别顺序、设置预览、已知的应用排除、停用和设备重置处理。跳过窗口选择、前台 PID 校验、35 ms 复核与 500 ms 窗口时限。主键按下和松开成对发送，程序只释放自己按下且用户没有接管的修饰键。
+- 较早的定向 ⌘W 在后续普通键开始发送时失去焦点归还资格。新的定向关窗仍可独立执行。开启 Focus 和 ⌘ + Click 各自保留原选窗或点击规则。
+- [隔离回归](../Tests/BetterGesturesTests/TouchPipelineModeTests.swift)对四个 TipTap 分别模拟前台切换和零窗口预算，检查完整主键事件及 ⌘ 标志。另测了队列中停用、预览、排除、换绑定、撤权和重置设备。排队压力测试包含三组各 256 个旧动作和一个新动作，以及历史记录阻塞。签名启动使用本机触控板，合成快捷键仅在测试内存中检查。
+- Universal Control 下，Mac 的窗口列表不包含 iPadOS 的窗口。实际跨设备投递未测。该版本没有引入设备分流或虚拟键盘辅助进程，不能根据发送成功推断 iPad 收到。
+
 ## Build 59
 
-**已安装** · 安装回读 · 候选目录 · 构建记录 · 源码快照 · 本机验收索引 · 交互式耗时报告
+**历史日常版** · 源码提交 `e53a4e5` · 安装回读 · 候选目录 · 构建记录 · 源码快照 · 本机验收索引 · 交互式耗时报告
 
 2026-12-12 验收时以冻结的 build 58 为上一候选对照，以当时安装的 build 56 为日常对照。复核了上游提交和发行记录，继续使用系统 Spaces 行为。版本号为 1.1.16，构建号为 59，仍采用单进程、英文界面、原来的五个个人绑定、手势阈值、触觉反馈时机和逐行选窗规则。
 
@@ -387,7 +446,7 @@ build 49 提出的[四项解耦任务](#已实施的四项任务)已完成。bui
 
 ## 后续开发计划
 
-以下决策依据为 build 57 至 59 的实际检查。安全性、稳定性和准确性优先，随后是响应速度与操作体验，再考虑资源消耗和代码精简。当前日常对照为 build 59，下次正常升级时应将 59 放入回滚槽。计划外的问题也要按影响和实测结果处理。
+以下决策依据为 build 57 至 59 的实际检查。安全性、稳定性和准确性优先，随后是响应速度与操作体验，再考虑资源消耗和代码精简。当前日常版为 build 64，build 63 已进入回滚槽。计划外的问题也要按影响和实测结果处理。
 
 ### P1 响应速度与稳定性
 
@@ -422,7 +481,7 @@ build 49 提出的[四项解耦任务](#已实施的四项任务)已完成。bui
 
 独立候选的有效基准是对应的冻结清单、源码和配套工具。安装前核对确认过的测试结果、日常应用和原回滚副本。后续如需替换日常版，单独获得授权。出现误发、重复、错误关闭、抢焦点、按键残留或确认的性能退化时，先解决问题再交付。
 
-[窗口对照工具](../Support/FocusAcceptance/README.md)支持冻结基线 `53`、`56`、`57`、`58` 和 `59`。与当前日常版对照时，显式选择 `59`，核对候选摘要及实际输入。用 `report.rb --pair` 校验两种顺序的源码和工具清单、实际收件及结束标记。沿用 ABBA 与 BAAB，对派发耗时和两项收键指标分别检查，中位数或 P95 增幅超过 `max(2 ms, 基线值的 20%)` 时用相同输入独立复测。纯提速改动需在两种顺序下都显示稳定收益。
+[窗口对照工具](../Support/FocusAcceptance/README.md)支持冻结基线 `53`、`56`、`57`、`58` 和 `59`。与 build 59 对照时，显式选择 `59`，核对候选摘要及实际输入。build 60 至 63 的源码快照已保留，目前仅作为候选输入，尚未列入工具的冻结基线。用 `report.rb --pair` 校验两种顺序的源码和工具清单、实际收件及结束标记。沿用 ABBA 与 BAAB，对派发耗时和两项收键指标分别检查，中位数或 P95 增幅超过 `max(2 ms, 基线值的 20%)` 时用相同输入独立复测。纯提速改动需在两种顺序下都显示稳定收益。
 
 ## 文档与验收记录同步
 
@@ -435,11 +494,11 @@ build 49 提出的[四项解耦任务](#已实施的四项任务)已完成。bui
 
 ### 1. 分离键盘事件发送
 
-[KeyboardEventSender](../Sources/BetterGestures/KeyboardEventSender.swift) 由普通派发与关窗流程共用。创建完整的键盘事件后再检查收件条件，主键按下必须配对释放。只释放程序拥有且用户没有接管的修饰键。[CommandClickSender](../Sources/BetterGestures/CommandClickSender.swift) 单独生成带标记的鼠标事件对。
+[KeyboardEventSender](../Sources/BetterGestures/KeyboardEventSender.swift) 由普通派发与关窗流程共用。普通快捷键生成事件后直接发送。定向快捷键在发送前检查收件条件。主键按下必须配对释放。只释放程序拥有且用户没有接管的修饰键。[CommandClickSender](../Sources/BetterGestures/CommandClickSender.swift) 单独生成带标记的鼠标事件对。
 
 ### 2. 让发送和取消共用协调器
 
-[ShortcutSender](../Sources/BetterGestures/ShortcutSender.swift) 将捕获和取消成组交给 [GestureActionDispatcher](../Sources/BetterGestures/GestureActionDispatcher.swift)。[ShortcutRouter](../Sources/BetterGestures/ShortcutRouter.swift) 通过同一个协调器执行普通动作、查询刚归还的窗口、连续关窗和处理失效。保留识别顺序和每个动作独立的截止时间。异步恢复可以早于发送函数返回，每个手势只能发布一次最终结果。
+[ShortcutSender](../Sources/BetterGestures/ShortcutSender.swift) 将捕获和取消成组交给 [GestureActionDispatcher](../Sources/BetterGestures/GestureActionDispatcher.swift)。[ShortcutRouter](../Sources/BetterGestures/ShortcutRouter.swift) 将普通快捷键直接交给键盘发送器。指针动作共用协调器，处理选窗、连续关窗、失效和焦点归还。保留识别顺序，只有指针动作使用窗口截止时间。异步恢复可以早于发送函数返回，每个手势只能发布一次最终结果。
 
 [派发回归](../Tests/BetterGesturesTests/RouteReplayTests.swift) 覆盖点击前目标变化、撤权、取消、两个独立实例和识别到归还的事件顺序。[排队取消测试](../Tests/BetterGesturesTests/WindowRoutingCancellationTests.swift) 覆盖阻塞及早到回调。
 
