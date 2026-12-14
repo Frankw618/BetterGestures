@@ -99,7 +99,7 @@ struct GeneralPane: View {
                         Button("Enable Helper") { state.setKeyboardService(enabled: true) }
                     }
                 }
-                Text("Click on the other device to give it keyboard focus. Gestures then send your shortcuts through Karabiner. If the helper is unavailable, the shortcut is skipped.")
+                Text("Shortcuts follow the keyboard. With Focus on, a gesture can move keyboard focus to the other device using virtual mouse button 8. If the transfer fails, the shortcut is skipped.")
                     .font(.callout).foregroundStyle(.secondary)
             }
 

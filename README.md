@@ -6,11 +6,15 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 67** replaced build 66 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 66.
+**BetterGestures 1.1.16 build 68** replaced build 67 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 67.
 
 Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
+
+### Build 68 verification and installation
+
+Build 68 adds [Universal Control keyboard handoff](#universal-control) for focused shortcuts. The device trials established the choice of virtual mouse button 8 and the settling delay. In the installed Safari test, the first focused ⌘W gesture closed the test tab on iPad without a preceding click. The Mac tab stayed open. Actual iPad window selection and custom button bindings depend on the receiving environment.
 
 ### Build 67 verification and installation
 
@@ -142,7 +146,7 @@ The default `excludedBundleIDs` list contains the Chrome web app shown in the [c
 
 Use the existing [Karabiner-Elements](https://karabiner-elements.pqrs.org/) installation with the [VirtualHIDDevice 8.9.0 service](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/tree/v8.9.0) (client protocol 7). No Karabiner rules or browser userscripts are required for this feature. In the installed BetterGestures app choose **General → Universal Control → Enable Helper**. Approve the background item in **System Settings → General → Login Items & Extensions** if requested. **Remove Helper** unregisters the service. Before rolling back to a version that lacks it, remove the helper from General. The Mac shortcut path works independently of this service.
 
-Connect the iPad with [Universal Control](https://support.apple.com/en-us/102459), click inside the desired iPad app and gesture. Check **Live → Gesture history** for the routing result. “Sent to Karabiner” records submission to the virtual keyboard client. Only the receiving device can confirm whether an app handled the shortcut.
+Connect the iPad with [Universal Control](https://support.apple.com/en-us/102459). For a shortcut with **Focus** enabled, move the pointer to the other device and perform the gesture. BetterGestures can request keyboard focus there without a manual click. For a shortcut with Focus off, the keyboard's current location determines the destination. Check **Live → Gesture history** for the routing result. “Sent to Karabiner” records submission to the virtual keyboard client. Only the receiving device can confirm whether an app handled the shortcut.
 
 **General → Three-Finger Drag → Pause during Universal Control** temporarily turns off native three-finger drag on every Mac trackpad while the pointer is on another device. Returning the pointer to the Mac restores the prior setting. With this switch off, moving the pointer leaves the system setting alone. Changing keyboard focus alone has no effect. This option works independently of **Optimize dragging on Mac** and the Karabiner keyboard service.
 
@@ -155,15 +159,19 @@ If the worker exits unexpectedly, the [controller](Sources/BetterGestures/Native
 | Pointer | Keyboard | Focus off | Focus on |
 |---|---|---|---|
 | Mac | Mac | System keyboard event | Mac window under pointer |
-| Other device | Mac | System keyboard event on Mac | Wait for a click and a new gesture |
+| Other device | Mac | System keyboard event on Mac | Request keyboard focus on the other device, then send once if confirmed |
 | Other device | Other device | Virtual keyboard | Virtual keyboard |
 | Mac | Other device | Virtual keyboard | Mac window under pointer |
+
+**Focus handoff.** The approved helper prepares a virtual pointing device while gestures are enabled and a Focus keyboard shortcut is configured. Preparation and hovering alone send no input. Only a focused keyboard gesture with a remote pointer and local keyboard can request one press and release of virtual mouse button 8. The helper sends no left click, cursor movement or scrolling. It never selects an alternative button. A device or app that assigns an action to button 8 might respond to it. Turn off Focus on the affected shortcut to avoid this behavior.
+
+The [delivery check](Support/UniversalControl/KeyboardDelivery.swift) waits for the pointer and keyboard to stay remote for at least 180 ms on this transition. The existing 500 ms gesture lifetime includes the wait. If focus cannot be confirmed the shortcut is skipped. A successful handoff leaves typing on the remote device. Further gestures that already have focus skip both the side button and the wait.
 
 Moving the pointer alone preserves an ordinary shortcut waiting for delivery. If keyboard ownership changes or becomes unknown, the old gesture is cancelled. Window-focused actions and Command-clicks still depend on pointer ownership.
 
 Each keyboard gesture uses its current physical key and modifiers. The virtual keyboard handles named keys and supported raw key positions, including function keys, the numeric keypad, ISO and JIS keys. A remote pointer does not receive a synthesized Command-click. When the keyboard service is unavailable or a key has no supported HID usage, the action stops. There is no second attempt on the Mac.
 
-The app uses the undocumented Universal Control input state described by [MagicSwipe](https://github.com/sai2729/MagicSwipe#how-it-works). It reports whether the pointer and keyboard are remote. It cannot identify a particular remote window, distinguish multiple remote devices or focus an iPad app. macOS updates can change this signal.
+The app uses the undocumented Universal Control input state and the [virtual button technique described by MagicSwipe](https://github.com/sai2729/MagicSwipe/blob/f8379a0e6f2aa3af9d22f0846f482321b3417876/README.md#how-it-works). The state reports whether the pointer and keyboard are remote. It cannot identify a particular remote window, distinguish multiple remote devices or select a specific iPad app in a split view. macOS updates can change this behavior.
 
 Once approved, the signed helper starts with BetterGestures through `SMAppService`. The app opens a persistent XPC connection and initializes a virtual keyboard while the pointer is still on the Mac. The keyboard stays available across idle periods and device changes. Only the current console user's signed BetterGestures client can request a chord. The helper checks remote keyboard ownership at posting time.
 
@@ -205,7 +213,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 67 moved build 66 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 68 moved build 67 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -260,7 +268,7 @@ A successful release puts the signed app, matching ZIP, archive checksum and bui
 
 ### Acceptance runs
 
-`make verify` and `make verify-build` both include `make test-universal-control` through `make test`. The [report test](Tests/UniversalControl/ReportTests.cpp) checks 4,544 in-memory press and release sequences without starting the driver. The [worker tests](Tests/UniversalControl/NativeDragTests.swift) run the production controller and worker with a [file-backed substitute](Tests/UniversalControl/NativeDragFixture.m) linked in place of the macOS settings code. They use a private notification name, a temporary recovery file and disposable processes. No test input reaches the desktop.
+`make verify` and `make verify-build` both include `make test-universal-control` through `make test`. The [report test](Tests/UniversalControl/ReportTests.cpp) checks 4,544 in-memory keyboard sequences and an isolated button 8 press and release with no movement. The [delivery tests](Tests/UniversalControl/KeyboardDeliveryTests.swift) exercise focus changes, timeouts and disconnects using a simulated clock. Neither test starts the driver. The [worker tests](Tests/UniversalControl/NativeDragTests.swift) run the production controller and worker with a [file-backed substitute](Tests/UniversalControl/NativeDragFixture.m) linked in place of the macOS settings code. They use a private notification name, a temporary recovery file and disposable processes. No test input reaches the desktop.
 
 The following real-window trials run separately with desktop authorization. A successful startup check alone does not verify window routing.
 

@@ -169,7 +169,7 @@ private struct HistoryRow: View {
         case .pending: ("clock", .secondary)
         case .disabled, .excludedApplication, .cancelled: ("minus.circle", .secondary)
         case .rejected: ("xmark.circle", .orange)
-        case .remoteNeedsClick: ("cursorarrow.click", .secondary)
+        case .remoteHandoffFailed: ("arrow.left.arrow.right", .orange)
         case .remoteUnavailable, .remoteUnsupported, .deviceUnknown,
              .timedOut, .permissionDenied, .targetChanged, .targetUnavailable, .focusFailed, .eventCreationFailed:
             ("exclamationmark.triangle", .orange)

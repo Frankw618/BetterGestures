@@ -349,6 +349,11 @@ final class AppState {
             optimizeThreeFingerDrag: dragPreferences.optimizeOnMac && nativeThreeFingerDragEnabled,
             nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled)
         pipeline.apply(settings)
+        let hasFocusedShortcut = settings.bindings.values.contains { action in
+            if case .focusedShortcut = action { return true }
+            return false
+        }
+        keyboardConnection.setHandoffEnabled(settings.enabled && isAccessibilityTrusted && hasFocusedShortcut)
         syncNativeDrag()
         syncInputFilter(enabled: settings.capturesClicks)
         monitoring.setListening(settings.needsTouchFrames || isSettingsOpen)

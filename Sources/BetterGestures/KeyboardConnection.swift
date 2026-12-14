@@ -15,6 +15,7 @@ final class KeyboardConnection: @unchecked Sendable {
     private let makeConnection: @Sendable () -> NSXPCConnection?
     private let probeTimeout: DispatchTimeInterval
     private var enabled = false
+    private var allowHandoff = false
     private var connection: NSXPCConnection?
     private var generation: UInt64 = 0
     private var probing = false
@@ -52,6 +53,16 @@ final class KeyboardConnection: @unchecked Sendable {
             enabled = false
             retire()
             retryDelay = 250
+        }
+    }
+
+    /// Prewarm the virtual pointer only for a configured Focus shortcut.
+    /// Configuration changes never submit a report or repeat an old chord.
+    func setHandoffEnabled(_ value: Bool) {
+        queue.async { [self] in
+            guard allowHandoff != value else { return }
+            allowHandoff = value
+            if enabled { prepare() }
         }
     }
 
@@ -125,12 +136,17 @@ final class KeyboardConnection: @unchecked Sendable {
         }
         guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return }
         schedule(after: probeTimeout) { $0.lostConnection(id) }
-        remote.prepare { [weak self] ready in
+        let requestedHandoff = allowHandoff
+        remote.prepare(allowHandoff: requestedHandoff) { [weak self] ready in
             self?.queue.async { [weak self] in
                 guard let self, enabled, generation == id else { return }
                 probing = false
                 scheduled?.cancel()
                 scheduled = nil
+                if requestedHandoff != allowHandoff {
+                    prepare()
+                    return
+                }
                 if ready {
                     retryDelay = 250
                     Self.log.notice("Virtual keyboard ready on persistent connection")
@@ -143,18 +159,18 @@ final class KeyboardConnection: @unchecked Sendable {
         }
     }
 
-    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64) -> KeyboardBridge.Result {
+    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: KeyboardBridge.Target = .keyboard) -> KeyboardBridge.Result {
         let done = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock(initialState: KeyboardBridge.Result.disconnected)
         let attempt: UInt64? = queue.sync {
-            guard enabled, let connection else { return nil }
+            guard enabled, let connection, target != .handoff || allowHandoff else { return nil }
             let id = generation
             let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
                 self?.disconnected(id)
                 done.signal()
             }
             guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return nil }
-            remote.send(key: key, modifiers: modifiers, timestamp: timestamp) { raw in
+            remote.send(key: key, modifiers: modifiers, timestamp: timestamp, target: target.rawValue) { raw in
                 result.withLock { $0 = KeyboardBridge.Result(rawValue: raw) ?? .disconnected }
                 done.signal()
             }

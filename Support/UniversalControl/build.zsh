@@ -39,15 +39,15 @@ for arch in "$@"; do
     if (( reports )); then
         # Same pinned headers and chord() implementation as the signed helper.
         xcrun clang++ "${flags[@]}" -std=c++23 -UNDEBUG Tests/UniversalControl/ReportTests.cpp \
-            "$work/pool-$arch.o" -framework Foundation -framework IOKit -o "$work/report-tests"
+            "$work/pool-$arch.o" -framework Foundation -framework IOKit -framework CoreGraphics -o "$work/report-tests"
         "$work/report-tests"
         exit 0
     fi
     xcrun clang++ "${flags[@]}" -std=c++23 -c "$root/KeyboardClient.cpp" -o "$work/client-$arch.o"
     xcrun swiftc -O -swift-version 6 -warnings-as-errors -parse-as-library -target "$arch-apple-macosx15.0" \
-        -import-objc-header "$root/KeyboardClient.h" "$root/KeyboardService.swift" \
+        -import-objc-header "$root/KeyboardClient.h" "$root/KeyboardService.swift" "$root/KeyboardDelivery.swift" \
         Sources/BetterGestures/KeyboardBridge.swift "$work/client-$arch.o" "$work/pool-$arch.o" \
-        -lc++ -o "$work/keyboard-$arch"
+        -lc++ -framework CoreGraphics -o "$work/keyboard-$arch"
     binaries+=("$work/keyboard-$arch")
     xcrun clang -arch "$arch" -mmacosx-version-min=15.0 -fobjc-arc -Os -Wall -Wextra -Werror \
         -framework Foundation "$root/NativeDrag.m" "$root/NativeDragPlatform.m" -o "$work/drag-$arch"

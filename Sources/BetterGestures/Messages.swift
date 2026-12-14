@@ -28,7 +28,7 @@ extension GestureOutcome {
         case .remotePosted: "Sent to Karabiner for Universal Control"
         case .remoteUnavailable: "Virtual keyboard unavailable · Check General and Karabiner"
         case .remoteUnsupported: "This action has no virtual keyboard equivalent"
-        case .remoteNeedsClick: "Click the other device to move keyboard focus"
+        case .remoteHandoffFailed: "Keyboard focus did not transfer · Shortcut skipped"
         case .deviceUnknown: "Universal Control state unavailable"
         case .close(let result): ["Sent", result.label].joined(separator: " · ")
         case .closeNotSent(let failure, let result):

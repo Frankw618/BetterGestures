@@ -8,6 +8,7 @@ import notify
 final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Sendable {
     static let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.virtual-keyboard")
     private let closed = Atomic(false)
+    private let handoffEnabled = Atomic(false)
 
     private let uid: uid_t
     private let token: Int32
@@ -29,39 +30,34 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
         return SCDynamicStoreCopyConsoleUser(nil, &current, nil) != nil && uid == current
     }
 
-    func prepare(reply: @escaping @Sendable (Bool) -> Void) {
+    func prepare(allowHandoff: Bool, reply: @escaping @Sendable (Bool) -> Void) {
+        handoffEnabled.store(allowHandoff, ordering: .releasing)
         Self.queue.async { [self] in
-            // Creating this keyboard posts no input. Only post() requires a remote target.
-            reply(current && keyboardStart() && keyboardReady())
+            // Initialization does not post input. The keyboard remains usable
+            // independently of virtual pointing device readiness.
+            guard current else { reply(false); return }
+            enableFocusPointer(handoffEnabled.load(ordering: .acquiring))
+            reply(keyboardStart() && keyboardReady())
         }
     }
 
-    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, reply: @escaping @Sendable (Int32) -> Void) {
+    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
+              reply: @escaping @Sendable (Int32) -> Void) {
+        guard let destination = KeyboardBridge.Target(rawValue: target) else {
+            reply(KeyboardBridge.Result.unsupported.rawValue)
+            return
+        }
         Self.queue.async { [self] in
-            let result = post(key: key, modifiers: modifiers, timestamp: timestamp)
-            reply(result.rawValue)
+            let delivery = KeyboardDelivery(
+                currentUser: { Self.isCurrentUser(self.uid) },
+                sessionOpen: { !self.closed.load(ordering: .acquiring) },
+                permitsHandoff: { self.handoffEnabled.load(ordering: .acquiring) },
+                focus: { DeviceFocus.read(token: self.token) },
+                start: keyboardStart, keyboardReady: keyboardReady, pointerReady: focusPointerReady,
+                requestFocus: requestRemoteFocus,
+                postChord: { keyboardPost($0.usage, $0.usbModifiers, $0.function) })
+            reply(delivery.post(key: key, modifiers: modifiers, timestamp: timestamp, target: destination).rawValue)
         }
-    }
-
-    private func post(key: UInt16, modifiers: UInt8, timestamp: UInt64) -> KeyboardBridge.Result {
-        guard let chord = VirtualChord(key: key, modifiers: modifiers) else { return .unsupported }
-        guard current, DeviceFocus.read(token: token)?.contains(.keyboard) == true else {
-            return .targetChanged
-        }
-        guard KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime else { return .expired }
-        guard keyboardStart() else { return .disconnected }
-        // A cold driver may take a moment to announce the new keyboard. Never
-        // buffer a chord across a disconnect or beyond its originating gesture.
-        while !keyboardReady() {
-            if KeyboardBridge.now &- timestamp >= KeyboardBridge.lifetime { return .disconnected }
-            if closed.load(ordering: .acquiring) || DeviceFocus.read(token: token)?.contains(.keyboard) != true { return .targetChanged }
-            Thread.sleep(forTimeInterval: 0.005)
-        }
-        guard current, DeviceFocus.read(token: token)?.contains(.keyboard) == true else {
-            return .targetChanged
-        }
-        guard KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime else { return .expired }
-        return keyboardPost(chord.usage, chord.usbModifiers, chord.function) ? .posted : .disconnected
     }
 }
 

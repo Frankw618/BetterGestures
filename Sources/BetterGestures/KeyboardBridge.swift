@@ -6,8 +6,9 @@ import notify
 /// one physical key and modifiers. Clients cannot supply raw reports or key-up events.
 @objc(BGVirtualKeyboardProtocol)
 protocol VirtualKeyboardProtocol {
-    func prepare(reply: @escaping @Sendable (Bool) -> Void)
-    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, reply: @escaping @Sendable (Int32) -> Void)
+    func prepare(allowHandoff: Bool, reply: @escaping @Sendable (Bool) -> Void)
+    func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
+              reply: @escaping @Sendable (Int32) -> Void)
 }
 
 enum KeyboardBridge {
@@ -17,7 +18,20 @@ enum KeyboardBridge {
     static let lifetime: UInt64 = 500_000_000
     static var now: UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
 
-    enum Result: Int32 { case posted, disconnected, targetChanged, expired, unsupported }
+    enum Result: Int32 { case posted, disconnected, targetChanged, expired, unsupported, handoffFailed }
+
+    // The caller can request a destination, never a particular mouse button.
+    enum Target: Int32, Sendable {
+        case keyboard, focused, handoff
+
+        func accepts(_ focus: DeviceFocus?) -> Bool {
+            switch self {
+            case .keyboard: focus?.contains(.keyboard) == true
+            case .focused: focus == [.keyboard, .pointer]
+            case .handoff: focus == .pointer
+            }
+        }
+    }
 
     // Check both peers against our own signing team. Ad hoc/unidentified
     // executables cannot use the privileged path.

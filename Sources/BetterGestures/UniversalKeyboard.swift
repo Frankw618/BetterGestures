@@ -7,42 +7,46 @@ import os
 /// Never substitute a local key after attempting a remote one.
 struct UniversalKeyboard: Sendable {
     let focus: @Sendable () -> DeviceFocus?
-    let send: @Sendable (UInt16, UInt8, UInt64) -> KeyboardBridge.Result
+    let send: @Sendable (UInt16, UInt8, UInt64, KeyboardBridge.Target) -> KeyboardBridge.Result
 
     func route(_ local: ShortcutSender) -> ShortcutSender {
         ShortcutSender(prepare: { action, context, deadline in
             guard let state = focus() else { return { .deviceUnknown } }
             let key: KeyShortcut
-            let required: DeviceFocus
+            let target: KeyboardBridge.Target
             switch action {
             case .commandClick:
                 guard !state.contains(.pointer) else { return { .remoteUnsupported } }
                 return local.prepare(action, context, deadline)
             case .focusedShortcut(let shortcut):
                 guard state.contains(.pointer) else { return local.prepare(action, context, deadline) }
-                guard state.contains(.keyboard) else { return { .remoteNeedsClick } }
-                required = [.pointer, .keyboard]
+                target = state.contains(.keyboard) ? .focused : .handoff
                 key = shortcut
             case .shortcut(let shortcut):
                 // With Focus off, hovering on the other device leaves typing on the Mac.
                 guard state.contains(.keyboard) else { return local.prepare(action, context, deadline) }
-                required = .keyboard
+                target = .keyboard
                 key = shortcut
             }
 
             let flags = Self.modifiers(key.modifiers)
             guard VirtualChord(key: key.keyCode, modifiers: flags) != nil else { return { .remoteUnsupported } }
-            let timestamp = KeyboardBridge.now
+            // Carry time already spent before capture into the helper's clock.
+            // An ordinary remote shortcut keeps its existing transport budget.
+            let elapsed = target == .keyboard ? 0 : DispatchTime.now().uptimeNanoseconds &- context.recognizedAt.uptimeNanoseconds
+            let timestamp = KeyboardBridge.now &- min(elapsed, KeyboardBridge.lifetime)
             return {
-                guard context.isCurrent(), focus()?.isSuperset(of: required) == true else { return .cancelled }
+                guard context.isCurrent(), target.accepts(focus()) else { return .cancelled }
+                guard DispatchTime.now() < deadline else { return .timedOut }
                 guard KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime else { return .timedOut }
                 context.enter(.send)
-                switch send(key.keyCode, flags, timestamp) {
+                switch send(key.keyCode, flags, timestamp, target) {
                 case .posted: return .remotePosted
                 case .expired: return .timedOut
                 case .targetChanged: return .targetChanged
                 case .disconnected: return .remoteUnavailable
                 case .unsupported: return .remoteUnsupported
+                case .handoffFailed: return .remoteHandoffFailed
                 }
             }
         }, invalidate: local.invalidate)
