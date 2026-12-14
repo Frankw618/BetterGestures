@@ -13,25 +13,28 @@ struct UniversalKeyboard: Sendable {
         ShortcutSender(prepare: { action, context, deadline in
             guard let state = focus() else { return { .deviceUnknown } }
             let key: KeyShortcut
+            let required: DeviceFocus
             switch action {
             case .commandClick:
                 guard !state.contains(.pointer) else { return { .remoteUnsupported } }
                 return local.prepare(action, context, deadline)
             case .focusedShortcut(let shortcut):
                 guard state.contains(.pointer) else { return local.prepare(action, context, deadline) }
+                guard state.contains(.keyboard) else { return { .remoteNeedsClick } }
+                required = [.pointer, .keyboard]
                 key = shortcut
             case .shortcut(let shortcut):
-                guard !state.isEmpty else { return local.prepare(action, context, deadline) }
+                // With Focus off, hovering on the other device leaves typing on the Mac.
+                guard state.contains(.keyboard) else { return local.prepare(action, context, deadline) }
+                required = .keyboard
                 key = shortcut
             }
 
-            // Moving the pointer alone does not give the remote device typing focus.
-            guard state.contains(.keyboard) else { return { .remoteNeedsClick } }
             let flags = Self.modifiers(key.modifiers)
             guard VirtualChord(key: key.keyCode, modifiers: flags) != nil else { return { .remoteUnsupported } }
             let timestamp = KeyboardBridge.now
             return {
-                guard context.isCurrent(), focus() == state else { return .cancelled }
+                guard context.isCurrent(), focus()?.isSuperset(of: required) == true else { return .cancelled }
                 guard KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime else { return .timedOut }
                 context.enter(.send)
                 switch send(key.keyCode, flags, timestamp) {
@@ -92,8 +95,10 @@ final class DeviceFocusMonitor: Sendable {
             previous.withLock { old in
                 let state = read()
                 guard state != old else { return }
+                // Unknown ownership on either side cancels every pending action.
+                let pointerOnly = old?.contains(.keyboard) == state?.contains(.keyboard)
                 old = state
-                pipeline.deviceFocusChanged(pointerIsRemote: state?.contains(.pointer))
+                pipeline.deviceFocusChanged(pointerIsRemote: state?.contains(.pointer), pointerOnly: pointerOnly)
                 didChange(state)
             }
         }

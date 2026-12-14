@@ -29,6 +29,7 @@ final class GestureActionDispatcher: Sendable {
     // Workers can check a queued action without acquiring the recognizer lock.
     private struct ActionState {
         var modeGeneration: UInt64 = 0
+        var directGeneration: UInt64 = 0
         var foregroundGeneration: UInt64 = 0
         var frontmostPID: pid_t?
         var lastDirectEventID: UInt64?
@@ -46,8 +47,13 @@ final class GestureActionDispatcher: Sendable {
         self.logger = logger
     }
 
-    func invalidateActions() {
-        actionState.withLock { $0.modeGeneration &+= 1 }
+    func invalidateActions(preservingDirectShortcuts: Bool = false) {
+        actionState.withLock {
+            $0.modeGeneration &+= 1
+            // A pointer-only crossing invalidates window targets and pending
+            // focus returns, but a plain chord still has the same keyboard.
+            if !preservingDirectShortcuts { $0.directGeneration &+= 1 }
+        }
         sender.invalidate()
     }
 
@@ -103,6 +109,7 @@ final class GestureActionDispatcher: Sendable {
                                     requiresOriginalForeground: requiresOriginalForeground, recognizedAt: recognizedAt,
                                     trace: trace, closeCompletion: completion) { [actionState] in
             actionState.withLock { live in
+                if direct { return live.directGeneration == original.directGeneration }
                 if let closeID, let directID = live.lastDirectEventID, closeID < directID { return false }
                 return live.modeGeneration == original.modeGeneration &&
                     (!requiresOriginalForeground || live.foregroundGeneration == original.foregroundGeneration)

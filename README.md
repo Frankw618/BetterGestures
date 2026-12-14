@@ -6,11 +6,15 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 65** replaced build 64 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 64.
+**BetterGestures 1.1.16 build 66** replaced build 65 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 65.
 
 Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
+
+### Build 66 verification and installation
+
+Build 66 routes ordinary keyboard shortcuts by keyboard ownership. Previously a remote pointer alone could block a Mac shortcut. With Focus off, the installed trial opened and closed a tab in Mac Safari while the pointer was on iPad. See the [routing table](#universal-control), [tests](Tests/BetterGesturesTests/UniversalKeyboardTests.swift) and acceptance record.
 
 ### Build 65 verification and installation
 
@@ -106,7 +110,7 @@ With two resting fingers, one can lift in the same frame as the tapping finger i
 
 ### Window routing and focus
 
-When the pointer and keyboard are on this Mac, turning **Focus window under pointer first** off sends the shortcut directly to the macOS keyboard event stream. macOS chooses the recipient at posting time. Switching between allowed apps no longer cancels a queued key. Direct keys have no window deadline, foreground PID check or second recipient check between Command and the main key. The serial sender keeps successive chords in order.
+With **Focus window under pointer first** off, ordinary shortcuts follow the keyboard. If the keyboard is on this Mac, BetterGestures sends the shortcut directly to the macOS keyboard event stream even when the pointer is hovering over iPad. macOS chooses the recipient at posting time. Switching between allowed apps or moving just the pointer does not cancel a queued key. Direct keys have no window deadline, foreground PID check or second recipient check between Command and the main key. The serial sender keeps successive chords in order.
 
 With Focus on, the target is the Mac window under the pointer. A Command-click uses the captured pointer location. [Universal Control](#universal-control) can move the keyboard and pointer to another device independently.
 
@@ -147,9 +151,11 @@ If the worker exits unexpectedly, the [controller](Sources/BetterGestures/Native
 | Pointer | Keyboard | Focus off | Focus on |
 |---|---|---|---|
 | Mac | Mac | System keyboard event | Mac window under pointer |
-| Other device | Mac | Wait for a click and a new gesture | Wait for a click and a new gesture |
+| Other device | Mac | System keyboard event on Mac | Wait for a click and a new gesture |
 | Other device | Other device | Virtual keyboard | Virtual keyboard |
 | Mac | Other device | Virtual keyboard | Mac window under pointer |
+
+Moving the pointer alone preserves an ordinary shortcut waiting for delivery. If keyboard ownership changes or becomes unknown, the old gesture is cancelled. Window-focused actions and Command-clicks still depend on pointer ownership.
 
 Each keyboard gesture uses its current physical key and modifiers. The virtual keyboard handles named keys and supported raw key positions, including function keys, the numeric keypad, ISO and JIS keys. A remote pointer does not receive a synthesized Command-click. When the keyboard service is unavailable or a key has no supported HID usage, the action stops. There is no second attempt on the Mac.
 
@@ -195,7 +201,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 65 moved build 64 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 66 moved build 65 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
