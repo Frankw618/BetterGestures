@@ -13,7 +13,7 @@ struct KeyboardDelivery {
     let keyboardReady: () -> Bool
     let pointerReady: () -> Bool
     let requestFocus: () -> Bool
-    let postChord: (VirtualChord) -> Bool
+    let postChord: (VirtualChord, _ afterFn: () -> Bool) -> Bool
     var now: () -> UInt64 = { KeyboardBridge.now }
     var pause: () -> Void = { Thread.sleep(forTimeInterval: 0.004) }
 
@@ -42,11 +42,20 @@ struct KeyboardDelivery {
 
         // A focused chord requires both devices to remain remote until delivery.
         let destination: KeyboardBridge.Target = handoff ? .focused : target
-        guard currentUser(), sessionOpen(), destination.accepts(focus()) else { return .targetChanged }
-        guard !handoff || permitsHandoff() else { return .handoffFailed }
-        guard now() &- timestamp < KeyboardBridge.lifetime else { return .expired }
-        guard keyboardReady() else { return .disconnected }
-        return postChord(chord) ? .posted : .disconnected
+        func rejection() -> Result? {
+            guard currentUser(), sessionOpen(), destination.accepts(focus()) else { return .targetChanged }
+            guard !handoff || permitsHandoff() else { return .handoffFailed }
+            guard now() &- timestamp < KeyboardBridge.lifetime else { return .expired }
+            guard keyboardReady() else { return .disconnected }
+            return nil
+        }
+        if let failure = rejection() { return failure }
+        var cancelled: Result?
+        let posted = postChord(chord) {
+            cancelled = rejection()
+            return cancelled == nil
+        }
+        return cancelled ?? (posted ? .posted : .disconnected)
     }
 
     private func transfer(timestamp: UInt64) -> Result? {

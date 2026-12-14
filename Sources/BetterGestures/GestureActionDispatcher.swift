@@ -47,13 +47,14 @@ final class GestureActionDispatcher: Sendable {
         self.logger = logger
     }
 
-    func invalidateActions(preservingDirectShortcuts: Bool = false) {
+    func invalidateActions(_ reason: ShortcutSender.Invalidation = .all) {
         actionState.withLock {
             $0.modeGeneration &+= 1
             // A pointer-only crossing invalidates window targets and pending
             // focus returns, but a plain chord still has the same keyboard.
-            if !preservingDirectShortcuts { $0.directGeneration &+= 1 }
+            if reason != .pointerOnly { $0.directGeneration &+= 1 }
         }
+        sender.cancelRemote?(reason)
         sender.invalidate()
     }
 

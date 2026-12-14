@@ -159,6 +159,19 @@ final class KeyboardConnection: @unchecked Sendable {
         }
     }
 
+    // Called from the recognizer. Never wait for the helper or disconnect the
+    // persistent keyboard just to revoke one request.
+    func cancel(timestamp: UInt64) {
+        queue.async { [weak self] in
+            guard let self, enabled, let connection else { return }
+            let id = generation
+            let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
+                self?.disconnected(id)
+            }
+            (proxy as? VirtualKeyboardProtocol)?.cancel(timestamp: timestamp)
+        }
+    }
+
     func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: KeyboardBridge.Target = .keyboard) -> KeyboardBridge.Result {
         let done = DispatchSemaphore(value: 0)
         let result = OSAllocatedUnfairLock(initialState: KeyboardBridge.Result.disconnected)

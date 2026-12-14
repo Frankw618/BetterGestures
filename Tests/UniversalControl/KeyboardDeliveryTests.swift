@@ -19,7 +19,7 @@ struct KeyboardDeliveryTests {
         var advance: (Trial) -> Void = { _ in }
 
         func run(_ expected: KeyboardBridge.Result, target: KeyboardBridge.Target = .handoff,
-                 key: UInt16 = 17, pulses expectedPulses: Int = 0, posts expectedPosts: Int = 0,
+                 key: UInt16 = 17, modifiers: UInt8 = 8, pulses expectedPulses: Int = 0, posts expectedPosts: Int = 0,
                  line: UInt = #line) {
             let delivery = KeyboardDelivery(
                 currentUser: { self.console }, sessionOpen: { self.connected },
@@ -31,7 +31,12 @@ struct KeyboardDeliveryTests {
                     self.time += 12_000_000
                     return self.pulseSucceeds
                 },
-                postChord: { chord in
+                postChord: { chord, afterFn in
+                    if chord.function {
+                        self.time += 8_000_000
+                        self.advance(self)
+                        guard afterFn() else { return false }
+                    }
                     precondition(self.connected && self.console && self.state?.contains(.keyboard) == true)
                     precondition(target == .keyboard || self.state == [.keyboard, .pointer])
                     precondition(self.time < KeyboardBridge.lifetime)
@@ -42,10 +47,10 @@ struct KeyboardDeliveryTests {
                     self.time += 4_000_000
                     self.advance(self)
                 })
-            let result = delivery.post(key: key, modifiers: 8, timestamp: 0, target: target)
+            let result = delivery.post(key: key, modifiers: modifiers, timestamp: 0, target: target)
             precondition(result == expected && pulses == expectedPulses && posts.count == expectedPosts,
                          "Unexpected delivery at line \(line): \(result), \(pulses) pulses, \(posts.count) chords")
-            precondition(posts.allSatisfy { $0 == VirtualChord(key: key, modifiers: 8) })
+            precondition(posts.allSatisfy { $0 == VirtualChord(key: key, modifiers: modifiers) })
         }
     }
 
@@ -71,6 +76,18 @@ struct KeyboardDeliveryTests {
         Trial().run(.targetChanged, target: .keyboard)
         Trial().run(.targetChanged, target: .focused)
         Trial().run(.unsupported, key: 65535)
+        let expiredFn = Trial()
+        expiredFn.state = .keyboard
+        expiredFn.time = 498_000_000
+        expiredFn.run(.expired, target: .keyboard, key: 13, modifiers: 24)
+        let lostFn = Trial()
+        lostFn.state = [.pointer, .keyboard]
+        lostFn.advance = { $0.state = .pointer }
+        lostFn.run(.targetChanged, target: .focused, key: 13, modifiers: 24)
+
+        let interruptedFn = Trial()
+        interruptedFn.advance = { t in t.state = t.time < 200_000_000 ? [.pointer, .keyboard] : .pointer }
+        interruptedFn.run(.targetChanged, key: 13, modifiers: 24, pulses: 1)
 
         let denied = Trial()
         denied.allowed = false

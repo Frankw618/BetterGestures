@@ -3,15 +3,22 @@ import GestureCore
 
 /// Capture and invalidation always belong to one routing session.
 struct ShortcutSender: Sendable {
+    enum Invalidation: Sendable {
+        case all, pointerOnly, keyboardFollowedPointer
+    }
+
     typealias Prepared = @Sendable () -> GestureOutcome
     typealias Capture = @Sendable (GestureAction, ActionContext, DispatchTime) -> Prepared
 
     let prepare: Capture
     let invalidate: @Sendable () -> Void
+    let cancelRemote: (@Sendable (Invalidation) -> Void)?
 
-    init(prepare: @escaping Capture, invalidate: @escaping @Sendable () -> Void) {
+    init(prepare: @escaping Capture, invalidate: @escaping @Sendable () -> Void,
+         cancelRemote: (@Sendable (Invalidation) -> Void)? = nil) {
         self.prepare = prepare
         self.invalidate = invalidate
+        self.cancelRemote = cancelRemote
     }
 
     init(router: ShortcutRouter) {

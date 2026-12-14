@@ -8,23 +8,35 @@ import os
 struct UniversalKeyboard: Sendable {
     let focus: @Sendable () -> DeviceFocus?
     let send: @Sendable (UInt16, UInt8, UInt64, KeyboardBridge.Target) -> KeyboardBridge.Result
+    var cancel: @Sendable (UInt64) -> Void = { _ in }
 
     func route(_ local: ShortcutSender) -> ShortcutSender {
-        ShortcutSender(prepare: { action, context, deadline in
+        // The dispatcher executes one prepared action at a time. Publish its
+        // identity before entering XPC, without holding this lock across IPC.
+        let pending = OSAllocatedUnfairLock<(timestamp: UInt64, target: KeyboardBridge.Target)?>(initialState: nil)
+        return ShortcutSender(prepare: { action, context, deadline in
             guard let state = focus() else { return { .deviceUnknown } }
+            func prepareLocal(requiring input: DeviceFocus) -> ShortcutSender.Prepared {
+                let post = local.prepare(action, context, deadline)
+                return {
+                    // The device state can change before its notification runs.
+                    guard focus()?.contains(input) == false else { return .cancelled }
+                    return post()
+                }
+            }
             let key: KeyShortcut
             let target: KeyboardBridge.Target
             switch action {
             case .commandClick:
                 guard !state.contains(.pointer) else { return { .remoteUnsupported } }
-                return local.prepare(action, context, deadline)
+                return prepareLocal(requiring: .pointer)
             case .focusedShortcut(let shortcut):
-                guard state.contains(.pointer) else { return local.prepare(action, context, deadline) }
+                guard state.contains(.pointer) else { return prepareLocal(requiring: .pointer) }
                 target = state.contains(.keyboard) ? .focused : .handoff
                 key = shortcut
             case .shortcut(let shortcut):
                 // With Focus off, hovering on the other device leaves typing on the Mac.
-                guard state.contains(.keyboard) else { return local.prepare(action, context, deadline) }
+                guard state.contains(.keyboard) else { return prepareLocal(requiring: .keyboard) }
                 target = .keyboard
                 key = shortcut
             }
@@ -36,9 +48,15 @@ struct UniversalKeyboard: Sendable {
             let elapsed = target == .keyboard ? 0 : DispatchTime.now().uptimeNanoseconds &- context.recognizedAt.uptimeNanoseconds
             let timestamp = KeyboardBridge.now &- min(elapsed, KeyboardBridge.lifetime)
             return {
-                guard context.isCurrent(), target.accepts(focus()) else { return .cancelled }
+                guard target.accepts(focus()) else { return .cancelled }
                 guard DispatchTime.now() < deadline else { return .timedOut }
                 guard KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime else { return .timedOut }
+                guard pending.withLock({ active in
+                    guard active == nil, context.isCurrent() else { return false }
+                    active = (timestamp, target)
+                    return true
+                }) else { return .cancelled }
+                defer { pending.withLock { $0 = nil } }
                 context.enter(.send)
                 switch send(key.keyCode, flags, timestamp, target) {
                 case .posted: return .remotePosted
@@ -49,7 +67,14 @@ struct UniversalKeyboard: Sendable {
                 case .handoffFailed: return .remoteHandoffFailed
                 }
             }
-        }, invalidate: local.invalidate)
+        }, invalidate: local.invalidate, cancelRemote: { reason in
+            guard let active = pending.withLock({ $0 }) else { return }
+            // Only the in-flight handoff may survive its own 0x2 -> 0x3
+            // transition. Actions still in the queue are invalidated as usual.
+            if reason == .keyboardFollowedPointer && active.target == .handoff { return }
+            if reason == .pointerOnly && active.target == .keyboard { return }
+            cancel(active.timestamp)
+        })
     }
 
     static func modifiers(_ flags: KeyShortcut.Modifiers) -> UInt8 {
@@ -100,9 +125,16 @@ final class DeviceFocusMonitor: Sendable {
                 let state = read()
                 guard state != old else { return }
                 // Unknown ownership on either side cancels every pending action.
-                let pointerOnly = old?.contains(.keyboard) == state?.contains(.keyboard)
+                let change: ShortcutSender.Invalidation
+                if old == .pointer && state == [.pointer, .keyboard] {
+                    change = .keyboardFollowedPointer
+                } else if old?.contains(.keyboard) == state?.contains(.keyboard) {
+                    change = .pointerOnly
+                } else {
+                    change = .all
+                }
                 old = state
-                pipeline.deviceFocusChanged(pointerIsRemote: state?.contains(.pointer), pointerOnly: pointerOnly)
+                pipeline.deviceFocusChanged(pointerIsRemote: state?.contains(.pointer), invalidation: change)
                 didChange(state)
             }
         }

@@ -9,6 +9,7 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
     static let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.virtual-keyboard")
     private let closed = Atomic(false)
     private let handoffEnabled = Atomic(false)
+    private let cancelledTimestamp = Atomic<UInt64>(0)
 
     private let uid: uid_t
     private let token: Int32
@@ -41,6 +42,11 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
         }
     }
 
+    // This must run on receipt. Enqueuing it behind the report would be too late.
+    func cancel(timestamp: UInt64) {
+        cancelledTimestamp.store(timestamp, ordering: .releasing)
+    }
+
     func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
               reply: @escaping @Sendable (Int32) -> Void) {
         guard let destination = KeyboardBridge.Target(rawValue: target) else {
@@ -50,12 +56,21 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
         Self.queue.async { [self] in
             let delivery = KeyboardDelivery(
                 currentUser: { Self.isCurrentUser(self.uid) },
-                sessionOpen: { !self.closed.load(ordering: .acquiring) },
+                sessionOpen: { !self.closed.load(ordering: .acquiring) &&
+                    self.cancelledTimestamp.load(ordering: .acquiring) != timestamp },
                 permitsHandoff: { self.handoffEnabled.load(ordering: .acquiring) },
                 focus: { DeviceFocus.read(token: self.token) },
-                start: keyboardStart, keyboardReady: keyboardReady, pointerReady: focusPointerReady,
+                start: {
+                    if destination == .handoff && self.handoffEnabled.load(ordering: .acquiring) && !focusPointerReady() {
+                        enableFocusPointer(true)
+                    }
+                    return keyboardStart()
+                },
+                keyboardReady: keyboardReady, pointerReady: focusPointerReady,
                 requestFocus: requestRemoteFocus,
-                postChord: { keyboardPost($0.usage, $0.usbModifiers, $0.function) })
+                postChord: { chord, afterFn in
+                    keyboardPost(chord.usage, chord.usbModifiers, chord.function, afterFn)
+                })
             reply(delivery.post(key: key, modifiers: modifiers, timestamp: timestamp, target: destination).rawValue)
         }
     }

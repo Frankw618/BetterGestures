@@ -16,9 +16,25 @@ namespace {
 // All commands run on the helper's serial queue. The driver signals readiness
 // on its own thread. A reconnect must never replay a previous gesture.
 std::atomic<bool> ready(false);
-std::atomic<bool> wants_pointer(false);
-std::atomic<bool> pointer_ready(false);
 std::unique_ptr<service::client> device;
+
+struct FocusPointer {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<bool> enabled{false};
+    std::atomic<bool> ready{false};
+    // Only the serial report queue updates this deadline. A lost readiness
+    // report can be retried on demand without creating a timer or replaying input.
+    Clock::time_point retryAfter{};
+
+    bool needsUpdate(bool requested, Clock::time_point now) {
+        const bool changed = enabled.exchange(requested) != requested;
+        if (!changed && (!requested || ready || now < retryAfter)) return false;
+        ready = false;
+        retryAfter = now + 2s;
+        return true;
+    }
+};
+FocusPointer pointer;
 
 // Button 8 is the highest of 32, 16 and 8 that transferred keyboard focus
 // in our Universal Control trials. Never substitute a different button.
@@ -31,13 +47,18 @@ void focusPulse(Submit submit, Delay delay) {
     submit(report::pointing_input{});
 }
 
-template <class Submit, class Delay>
-void chord(uint16_t usage, uint8_t modifiers, bool function, Submit submit, Delay delay) {
+template <class Submit, class Delay, class Validate>
+bool chord(uint16_t usage, uint8_t modifiers, bool function, Submit submit, Delay delay, Validate afterFn) {
     if (function) {
         report::apple_vendor_top_case_input fn;
         fn.keys.insert(type_safe::get(pqrs::hid::usage::apple_vendor_top_case::keyboard_fn));
         submit(fn);
         delay(8ms);
+        // A cancellation during the Fn lead-in still needs a balanced Fn up.
+        if (!afterFn()) {
+            submit(report::apple_vendor_top_case_input{});
+            return false;
+        }
     }
     report::keyboard_input down;
     for (auto bit : { report::modifier::left_command, report::modifier::left_shift,
@@ -52,6 +73,7 @@ void chord(uint16_t usage, uint8_t modifiers, bool function, Submit submit, Dela
         delay(8ms);
         submit(report::apple_vendor_top_case_input{});
     }
+    return true;
 }
 }
 
@@ -65,15 +87,15 @@ bool keyboardStart() {
         // keyboard on every new connection, including after a daemon restart.
         client->connected.connect([sender = client.get()] {
             ready = false;
-            pointer_ready = false;
+            pointer.ready = false;
             service::virtual_hid_keyboard_parameters params;
             params.set_country_code(pqrs::hid::country_code::us);
             sender->async_virtual_hid_keyboard_initialize(params);
-            if (wants_pointer) sender->async_virtual_hid_pointing_initialize();
+            if (pointer.enabled) sender->async_virtual_hid_pointing_initialize();
         });
-        client->closed.connect([] { ready = false; pointer_ready = false; });
+        client->closed.connect([] { ready = false; pointer.ready = false; });
         client->virtual_hid_keyboard_ready.connect([](bool value) { ready = value; });
-        client->virtual_hid_pointing_ready.connect([](bool value) { pointer_ready = value && wants_pointer; });
+        client->virtual_hid_pointing_ready.connect([](bool value) { pointer.ready = value && pointer.enabled; });
         client->async_start();
         device = std::move(client);
         return true;
@@ -86,18 +108,16 @@ bool keyboardStart() {
 bool keyboardReady() { return ready.load(); }
 
 void enableFocusPointer(bool enabled) {
-    if (wants_pointer.exchange(enabled) == enabled) return;
-    pointer_ready = false;
-    if (!device) return;
+    if (!pointer.needsUpdate(enabled, FocusPointer::Clock::now()) || !device) return;
     try {
         if (enabled) device->async_virtual_hid_pointing_initialize(true);
         else device->async_virtual_hid_pointing_terminate();
     } catch (...) {
-        wants_pointer = false;
+        pointer.ready = false;
     }
 }
 
-bool focusPointerReady() { return wants_pointer && pointer_ready; }
+bool focusPointerReady() { return pointer.enabled && pointer.ready; }
 
 bool requestRemoteFocus() {
     if (!device || !ready || !focusPointerReady()) return false;
@@ -115,13 +135,14 @@ bool requestRemoteFocus() {
     }
 }
 
-bool keyboardPost(uint16_t usage, uint8_t modifiers, bool function) {
+bool keyboardPost(uint16_t usage, uint8_t modifiers, bool function,
+                  bool (^afterFn)(void) __attribute__((noescape))) {
     if (!device || !ready || !usage || modifiers > 15) return false;
     try {
-        chord(usage, modifiers, function,
-              [](const auto& r) { device->async_post_report(r); },
-              [](auto t) { std::this_thread::sleep_for(t); });
-        return ready.load();
+        return chord(usage, modifiers, function,
+                     [](const auto& r) { device->async_post_report(r); },
+                     [](auto t) { std::this_thread::sleep_for(t); },
+                     [afterFn] { return ready.load() && afterFn(); }) && ready.load();
     } catch (...) {
         try { device->async_virtual_hid_keyboard_reset(); } catch (...) {}
         return false;

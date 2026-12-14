@@ -92,7 +92,7 @@ final class AppState {
         nativeDrag = NativeDragController(currentFocus: monitor.current)
         let connection = KeyboardConnection()
         keyboardConnection = connection
-        let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send)
+        let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel)
         pipeline = TouchPipeline(sender: keyboard.route(.production))
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
         isEnabled = initial.enabled

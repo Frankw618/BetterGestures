@@ -29,19 +29,16 @@ struct UniversalKeyboardTests {
         }, invalidate: {}))
         let outcome = sender.prepare(action, context(), .now() + .seconds(1))()
         // Columns: both local, keyboard away, pointer away, both away.
-        let outcomes: [GestureOutcome]
+        let routes: [(GestureOutcome, [KeyboardBridge.Target])]
         switch action {
-        case .shortcut: outcomes = [.sent, .remotePosted, .sent, .remotePosted]
-        case .focusedShortcut: outcomes = [.sent, .sent, .remotePosted, .remotePosted]
-        case .commandClick: outcomes = [.sent, .sent, .remoteUnsupported, .remoteUnsupported]
+        case .shortcut:
+            routes = [(.sent, []), (.remotePosted, [.keyboard]), (.sent, []), (.remotePosted, [.keyboard])]
+        case .focusedShortcut:
+            routes = [(.sent, []), (.sent, []), (.remotePosted, [.handoff]), (.remotePosted, [.focused])]
+        case .commandClick:
+            routes = [(.sent, []), (.sent, []), (.remoteUnsupported, []), (.remoteUnsupported, [])]
         }
-        let expected = outcomes[Int(bits)]
-        let expectedTargets: [KeyboardBridge.Target]
-        switch action {
-        case .shortcut: expectedTargets = [1, 3].contains(bits) ? [.keyboard] : []
-        case .focusedShortcut: expectedTargets = bits == 2 ? [.handoff] : bits == 3 ? [.focused] : []
-        case .commandClick: expectedTargets = []
-        }
+        let (expected, expectedTargets) = routes[Int(bits)]
         #expect(targets.withLock { $0 } == expectedTargets)
         #expect(outcome == expected)
         #expect(local.withLock { $0 } == (expected == .sent ? [action] : []))
@@ -169,6 +166,41 @@ struct UniversalKeyboardTests {
         #expect(sender.prepare(.focusedShortcut(.commandW), context(), .distantFuture)() == .deviceUnknown)
     }
 
+    @Test func localShortcutChecksKeyboardOwnershipBeforeDelayedDelivery() {
+        for next: DeviceFocus? in [[], .pointer, .keyboard, [.pointer, .keyboard], nil] {
+            let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: .pointer)
+            let posted = OSAllocatedUnfairLock(initialState: 0)
+            let sender = UniversalKeyboard(focus: { focus.withLock { $0 } }, send: { _, _, _, _ in
+                Issue.record("A prepared local key moved to iPad")
+                return .posted
+            }).route(.init(prepare: { _, _, _ in
+                return { posted.withLock { $0 += 1 }; return .sent }
+            }, invalidate: {}))
+            let execute = sender.prepare(.shortcut(.commandW), context(), .distantFuture)
+            // The new value is readable before the async notification reaches the app.
+            focus.withLock { $0 = next }
+            let local = next?.contains(.keyboard) == false
+            #expect(execute() == (local ? .sent : .cancelled))
+            #expect(posted.withLock { $0 } == (local ? 1 : 0))
+        }
+    }
+
+    @Test(arguments: [GestureAction.focusedShortcut(.commandW), .commandClick])
+    func localPointerActionsRejectAStalePointerBeforeTheNotification(action: GestureAction) {
+        let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: [])
+        let posted = OSAllocatedUnfairLock(initialState: 0)
+        let sender = UniversalKeyboard(focus: { focus.withLock { $0 } }, send: { _, _, _, _ in
+            Issue.record("A prepared Mac pointer action switched devices")
+            return .posted
+        }).route(.init(prepare: { _, _, _ in
+            return { posted.withLock { $0 += 1 }; return .sent }
+        }, invalidate: {}))
+        let execute = sender.prepare(action, context(), .now() + 1)
+        focus.withLock { $0 = .pointer }
+        #expect(execute() == .cancelled)
+        #expect(posted.withLock { $0 } == 0)
+    }
+
     @Test func onlyFocusedRemoteKeysRequireThePointerToStayRemote() {
         let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: [.keyboard, .pointer])
         let posts = OSAllocatedUnfairLock(initialState: 0)
@@ -198,19 +230,22 @@ struct UniversalKeyboardTests {
         return try #require(pipeline.prepare(.init(timestamp: 1.35, touches: anchors)))
     }
 
+    private static let both: DeviceFocus = [.pointer, .keyboard]
+
     @Test(arguments: [
-        ("cmd+w", 2, [2], GestureOutcome.sent),
-        ("cmd+w", 0, [2], .sent), ("cmd+t", 2, [0], .sent),
-        ("cmd+w", 0, [2, 0], .sent),
-        ("cmd+w", 3, [1], .remotePosted), ("cmd+w", 1, [3], .remotePosted),
-        ("cmd+w", 2, [3], .cancelled), ("cmd+w", 3, [2], .cancelled),
-        ("cmd+w", 2, [3, 2], .cancelled), ("cmd+w", 2, [nil, 2], .cancelled),
-        ("focus+cmd+w", 0, [2], .cancelled), ("focus+cmd+w", 2, [2], .remotePosted),
-        ("focus+cmd+w", 2, [3], .cancelled), ("focus+cmd+w", 3, [1, 3], .cancelled), ("cmd+click", 0, [2], .cancelled)
-    ] as [(String, UInt64, [UInt64?], GestureOutcome)])
-    func deliveryBetweenRecognitionAndCapture(binding: String, before: UInt64, changes: [UInt64?],
+        ("cmd+w", .pointer, [.pointer], .sent),
+        ("cmd+w", [], [.pointer], .sent), ("cmd+t", .pointer, [[]], .sent),
+        ("cmd+w", [], [.pointer, []], .sent),
+        ("cmd+w", both, [.keyboard], .remotePosted), ("cmd+w", .keyboard, [both], .remotePosted),
+        ("cmd+w", .pointer, [both], .cancelled), ("cmd+w", both, [.pointer], .cancelled),
+        ("cmd+w", .pointer, [both, .pointer], .cancelled), ("cmd+w", .pointer, [nil, .pointer], .cancelled),
+        ("focus+cmd+w", [], [.pointer], .cancelled), ("focus+cmd+w", .pointer, [.pointer], .remotePosted),
+        ("focus+cmd+w", .pointer, [both], .cancelled), ("focus+cmd+w", both, [.keyboard, both], .cancelled),
+        ("cmd+click", [], [.pointer], .cancelled)
+    ] as [(String, DeviceFocus, [DeviceFocus?], GestureOutcome)])
+    func deliveryBetweenRecognitionAndCapture(binding: String, before: DeviceFocus, changes: [DeviceFocus?],
                                              expected: GestureOutcome) throws {
-        let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: DeviceFocus(rawValue: before))
+        let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: before)
         let read: @Sendable () -> DeviceFocus? = { focus.withLock { $0 } }
         let local = OSAllocatedUnfairLock(initialState: [GestureAction]())
         let remote = OSAllocatedUnfairLock(initialState: 0)
@@ -232,7 +267,7 @@ struct UniversalKeyboardTests {
         let action = try GestureAction(parsing: binding)
         let capture = try prepareTipTap(pipeline, action: action)
         for changed in changes {
-            focus.withLock { $0 = changed.map(DeviceFocus.init(rawValue:)) }
+            focus.withLock { $0 = changed }
             observe()
         }
         capture()

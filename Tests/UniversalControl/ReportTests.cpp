@@ -5,6 +5,18 @@
 #include <type_traits>
 
 int main() {
+    FocusPointer pointerState;
+    const auto now = FocusPointer::Clock::now();
+    assert(!pointerState.needsUpdate(false, now));
+    assert(pointerState.needsUpdate(true, now));
+    assert(!pointerState.needsUpdate(true, now + 1900ms));
+    assert(pointerState.needsUpdate(true, now + 2s));
+    pointerState.ready = true;
+    assert(!pointerState.needsUpdate(true, now + 60s));
+    assert(pointerState.needsUpdate(false, now + 61s));
+    assert(!pointerState.ready && !pointerState.enabled);
+    assert(pointerState.needsUpdate(true, now + 61s));
+    std::cout << "Verified bounded pointer initialization retry without input\n";
     unsigned edges = 0;
     focusPulse([&](const report::pointing_input& input) {
         assert(input.x == 0 && input.y == 0);
@@ -19,7 +31,8 @@ int main() {
         for (uint8_t flags = 0; flags < 32; ++flags) {
             bool fn = flags & 16;
             int keys = 0, functions = 0;
-            chord(usage, flags & 15, fn, [&](const auto& r) {
+            int checks = 0;
+            const bool sent = chord(usage, flags & 15, fn, [&](const auto& r) {
                 if constexpr (std::is_same_v<std::decay_t<decltype(r)>, report::keyboard_input>) {
                     assert(functions == int(fn));
                     if (keys++ == 0) {
@@ -36,11 +49,24 @@ int main() {
                         assert(keys == 2 && r.keys.empty());
                     }
                 }
-            }, [](auto) {});
+            }, [](auto) {}, [&] { ++checks; return true; });
+            assert(sent && checks == int(fn));
             assert(keys == 2 && functions == (fn ? 2 : 0));
             ++tested;
         }
     }
     assert(tested == 4544 && !keyboardReady());
     std::cout << tested << " in-memory press/release sequences verified; driver not started\n";
+    unsigned functionEdges = 0;
+    auto age = 498ms;
+    const bool sent = chord(0x1a, 8, true, [&](const auto& r) {
+        if constexpr (std::is_same_v<std::decay_t<decltype(r)>, report::apple_vendor_top_case_input>) {
+            assert(r.keys.empty() == (functionEdges == 1));
+            ++functionEdges;
+        } else {
+            assert(false && "Main key posted after Fn cancellation");
+        }
+    }, [&](auto delay) { age += delay; }, [&] { return age < 500ms; });
+    assert(!sent && functionEdges == 2 && age == 506ms);
+    std::cout << "Expired Fn prefix released without a main key\n";
 }

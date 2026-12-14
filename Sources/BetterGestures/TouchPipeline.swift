@@ -150,9 +150,9 @@ final class TouchPipeline: @unchecked Sendable {
         lock.withLock { dispatcher.updateForeground(pid) }
     }
 
-    func deviceFocusChanged(pointerIsRemote remote: Bool?, pointerOnly: Bool = false) {
+    func deviceFocusChanged(pointerIsRemote remote: Bool?, invalidation: ShortcutSender.Invalidation = .all) {
         let finish: Work? = lock.withLock {
-            dispatcher.invalidateActions(preservingDirectShortcuts: pointerOnly)
+            dispatcher.invalidateActions(invalidation)
             // A keyboard-only transition or an inconclusive read does not end a drag.
             guard let remote, pointerIsRemote != remote else { return nil }
             pointerIsRemote = remote
