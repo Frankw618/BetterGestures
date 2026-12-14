@@ -1,7 +1,6 @@
 // Runs as the logged-in user, never as the privileged keyboard service.
 // Own the native switch only for the lifetime of a pipe from BetterGestures.
-#import <Foundation/Foundation.h>
-#import <dlfcn.h>
+#import "NativeDragPlatform.h"
 #import <notify.h>
 #import <os/log.h>
 #import <poll.h>
@@ -10,71 +9,18 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
-@protocol DragSettings
-+ (instancetype)sharedInstance;
-- (BOOL)threeFingerDrag;
-- (void)setThreeFingerDrag:(BOOL)on;
-- (void)setShouldSyncChangesToCloud:(BOOL)on;
-- (BOOL)shouldSyncChangesToCloud;
-- (void)setAllowToCoalesce:(BOOL)enabled;
-@end
-
-// The same backend used by the macOS Accessibility pane. Changing only the
-// built-in trackpad domain leaves the host's native dragging action enabled.
-static id<DragSettings> settingsBackend(void) {
-    if (!dlopen("/System/Library/PrivateFrameworks/PreferencePanesSupport.framework/PreferencePanesSupport",
-                RTLD_LOCAL | RTLD_LAZY)) return nil;
-    Class cls = NSClassFromString(@"MTTGestureBackEnd");
-    if (![cls respondsToSelector:@selector(sharedInstance)]) return nil;
-    NSObject<DragSettings> *settings = [(Class<DragSettings>)cls sharedInstance];
-    if (![settings respondsToSelector:@selector(threeFingerDrag)] ||
-        ![settings respondsToSelector:@selector(setThreeFingerDrag:)] ||
-        ![settings respondsToSelector:@selector(setShouldSyncChangesToCloud:)] ||
-        ![settings respondsToSelector:@selector(shouldSyncChangesToCloud)] ||
-        ![settings respondsToSelector:@selector(setAllowToCoalesce:)]) return nil;
-    [settings setShouldSyncChangesToCloud:NO];
-    [settings setAllowToCoalesce:NO];
-    return settings.shouldSyncChangesToCloud ? nil : settings;
-}
-
-static CFStringRef builtin(void) { return CFSTR("com.apple.AppleMultitouchTrackpad"); }
-static CFStringRef bluetooth(void) { return CFSTR("com.apple.driver.AppleBluetoothMultitouch.trackpad"); }
-static CFStringRef dragKey(void) { return CFSTR("TrackpadThreeFingerDrag"); }
-static CFStringRef hostKey(void) { return CFSTR("com.apple.trackpad.threeFingerDragGesture"); }
-
-// Keep missing values distinct from an explicit off setting. A Bluetooth
-// trackpad may have a different initial setting from the built-in trackpad.
-static NSInteger value(CFStringRef domain, CFStringRef key, CFStringRef host) {
-    id flag = CFBridgingRelease(CFPreferencesCopyValue(key, domain, kCFPreferencesCurrentUser, host));
-    if (!flag) return -1;
-    return [flag isKindOfClass:NSNumber.class] ? [flag boolValue] : -2;
-}
-
+// Missing flags must stay missing after a temporary Mac-wide change.
 static NSArray<NSNumber *> *snapshot(void) {
-    return @[@(value(builtin(), dragKey(), kCFPreferencesAnyHost)),
-             @(value(bluetooth(), dragKey(), kCFPreferencesAnyHost)),
-             @(value(kCFPreferencesAnyApplication, hostKey(), kCFPreferencesCurrentHost))];
+    return @[@(readDragPreference(BuiltInDrag)), @(readDragPreference(BluetoothDrag)),
+             @(readDragPreference(HostDrag))];
 }
 
 static BOOL validSnapshot(NSArray *values) {
     if (![values isKindOfClass:NSArray.class] || values.count != 3) return NO;
     for (id flag in values) {
-        if (![@[@(-1), @0, @1] containsObject:flag]) return NO;
+        if (![@[@(DragMissing), @0, @1] containsObject:flag]) return NO;
     }
-    return [values[0] integerValue] == 1;
-}
-
-static void restoreValue(CFStringRef domain, CFStringRef key, CFStringRef host, NSInteger original) {
-    if (value(domain, key, host) == original) return;
-    CFPropertyListRef flag = original < 0 ? NULL : (original ? kCFBooleanTrue : kCFBooleanFalse);
-    CFPreferencesSetValue(key, flag, domain, kCFPreferencesCurrentUser, host);
-    CFPreferencesSynchronize(domain, kCFPreferencesCurrentUser, host);
-    if (CFEqual(domain, bluetooth())) {
-        void *h = dlopen("/System/Library/PrivateFrameworks/BezelServices.framework/BezelServices",
-                         RTLD_LOCAL | RTLD_LAZY);
-        void (*changed)(CFStringRef) = h ? dlsym(h, "BSKernelPreferenceChanged") : NULL;
-        if (changed) changed(domain);
-    }
+    return [values[BuiltInDrag] integerValue] == 1;
 }
 
 static void pump(void) {
@@ -84,11 +30,11 @@ static void pump(void) {
 static BOOL restore(id<DragSettings> settings, NSURL *file, NSArray<NSNumber *> *saved) {
     if (!validSnapshot(saved)) return NO;
     // If another dragging style has been selected while away, leave it alone.
-    if (value(builtin(), CFSTR("Dragging"), kCFPreferencesAnyHost) != 1) {
+    if (readDragPreference(OtherDraggingStyle) != 1) {
         for (unsigned i = 0; i < 3; ++i) {
             if (!settings.threeFingerDrag) [settings setThreeFingerDrag:YES];
-            restoreValue(bluetooth(), dragKey(), kCFPreferencesAnyHost, saved[1].integerValue);
-            restoreValue(kCFPreferencesAnyApplication, hostKey(), kCFPreferencesCurrentHost, saved[2].integerValue);
+            restoreDragPreference(BluetoothDrag, saved[BluetoothDrag].integerValue);
+            restoreDragPreference(HostDrag, saved[HostDrag].integerValue);
             pump();
             if (settings.threeFingerDrag && [snapshot() isEqual:saved]) break;
         }
@@ -123,8 +69,7 @@ static int run(BOOL recoverOnly) {
     struct stat input;
     if (!recoverOnly && (fstat(STDIN_FILENO, &input) || !S_ISFIFO(input.st_mode))) return 1;
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSURL *directory = [[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject
-                        URLByAppendingPathComponent:@"BetterGestures" isDirectory:YES];
+    NSURL *directory = dragSupportDirectory();
     NSURL *file = [directory URLByAppendingPathComponent:@"NativeDragRestore.plist"];
     if (recoverOnly && ![fm fileExistsAtPath:file.path]) return 0;
     if (![fm createDirectoryAtURL:directory withIntermediateDirectories:YES
@@ -138,9 +83,9 @@ static int run(BOOL recoverOnly) {
         if (!restore(settings, file, previous)) return 4;
     }
     if (recoverOnly || !settings.threeFingerDrag ||
-        value(builtin(), CFSTR("Dragging"), kCFPreferencesAnyHost) == 1) return 0;
+        readDragPreference(OtherDraggingStyle) == 1) return 0;
     int token = -1, changes = -1;
-    NSString *name = [NSString stringWithFormat:@"user.uid.%u.com.apple.universalcontrol.inputstate", getuid()];
+    NSString *name = dragFocusName();
     if (notify_register_file_descriptor(name.UTF8String, &changes, 0, &token) != NOTIFY_STATUS_OK) return 5;
     NSArray *saved = snapshot();
     if (!validSnapshot(saved) || !stillAway(token, changes, 0)) return 0;

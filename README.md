@@ -6,13 +6,23 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 64** replaced build 63 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 63.
+**BetterGestures 1.1.16 build 65** replaced build 64 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 64.
 
 Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
 
+### Build 65 verification and installation
+
+Build 65 rechecks the Universal Control pointer immediately after recovering an interrupted drag override. If it is still remote, the app can suspend Mac three-finger dragging again without waiting for another crossing. It tries once per trip. The keyboard service and gesture mappings are unchanged.
+
+The automated checks include an interrupted worker running with isolated preferences. The desktop trials separately exercise window routing, consecutive gestures, clicks, closing and focus return. See the acceptance record for coverage and limitations.
+
+In the installed iPad trial, the pointer stayed on iPad throughout one forced worker exit. The replacement confirmed suspension about 111 ms after the interruption, without another pointer notification. A three-finger swipe switched apps on iPad. Dragging worked again on the Mac after returning, and all 70 trackpad preferences matched their original values and types.
+
 ### Build 64 verification and installation
+
+Local commit `2b4a6d7` preserves all 166 inputs for build 64. The Git and build comparison also checks the 171 inputs for build 65, including executable modes.
 
 Build 64 temporarily switches off native Mac three-finger dragging while the [Universal Control](#universal-control) pointer is on another device. The existing **Optimize three-finger dragging** option controls this behavior. In the iPad comparison, changing the built-in trackpad preference alone left both actions active. Using the macOS master switch let a three-finger swipe switch iPad apps and restored Mac dragging on return. The installed build test confirmed the same behavior, including restoration before the keyboard moved back. See [controller tests](Tests/BetterGesturesTests/NativeDragControllerTests.swift) and verification results.
 
@@ -130,7 +140,9 @@ With **Optimize three-finger dragging** enabled, moving the pointer to another d
 
 BetterGestures also pauses early release and rapid re-drag while the pointer is away. A pointer transition discards an outstanding early release and balances a simulated button press already in progress. Disabling the option, disabling gestures, sleeping or quitting releases the temporary override. The saved BetterGestures option and iPadOS settings stay unchanged.
 
-The [drag worker](Support/UniversalControl/NativeDrag.m) runs as the logged-in user independently of the keyboard service. It watches the pointer and a pipe from the app. Losing the parent closes the pipe and triggers restoration. If both processes are interrupted, the next launch checks `~/Library/Application Support/BetterGestures/NativeDragRestore.plist` for unfinished recovery. The switch uses a private macOS settings interface that may change after a system update.
+The [drag worker](Support/UniversalControl/NativeDrag.m) runs as the logged-in user independently of the keyboard service. It watches the pointer and a pipe from the app. Losing the parent closes the pipe and triggers restoration. If both processes are interrupted, the next launch checks `~/Library/Application Support/BetterGestures/NativeDragRestore.plist` for unfinished recovery. The [macOS settings interface](Support/UniversalControl/NativeDragPlatform.m) is private and may change after a system update.
+
+If the worker exits unexpectedly, the [controller](Sources/BetterGestures/NativeDragController.swift) restores any saved settings before checking pointer ownership again. If the pointer is still remote and the option is still enabled, BetterGestures tries once to suspend dragging again without waiting for a new pointer event. A local or unknown pointer, a disabled option or an unsuccessful restore stops that retry. A later trip can start a new attempt. This check runs on recovery, with no periodic polling for a lost Universal Control notification.
 
 | Pointer | Keyboard | Focus off | Focus on |
 |---|---|---|---|
@@ -153,7 +165,7 @@ The app reconnects automatically after XPC interruptions. The Karabiner client r
 
 Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with Xcode 26 or later for Swift 6.2+ and Icon Composer asset compilation. The userscript tests use Node.js with the built-in test runner. The acceptance tools also use Ruby. The default build signs with an Apple Development certificate. See [signing](#signing-and-accessibility-permission) for the other signing options.
 
-The first build needs Git and network access to fetch the pinned Karabiner client headers into `build.noindex/dependencies/`. [The helper builder](Support/UniversalControl/build.zsh) reads the selected source trees from that commit. It does not install a driver or register a system service.
+The first build or Universal Control test needs Git and network access to fetch the pinned Karabiner client headers into `build.noindex/dependencies/`. [The helper builder](Support/UniversalControl/build.zsh) reads the selected source trees from that commit. It does not install a driver or register a system service.
 
 1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
 2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to install that signed bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
@@ -183,7 +195,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 64 moved build 63 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 65 moved build 64 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -218,7 +230,8 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 
 | Command | Effect |
 |---|---|
-| `make test` | Run the regression tests |
+| `make test` | Run the Universal Control, Swift, userscript and multitouch bridge tests |
+| `make test-universal-control` | Run the isolated virtual keyboard reports and native drag worker tests only |
 | `make test-tools` | Exercise startup readiness, settings launch and cleanup offline, plus the Focus, Quick Look and close/return tools using isolated fixtures |
 | `make test-packaging` | Run the tool checks and exercise failed builds, installation and rollback in a temporary directory |
 | `make verify` | Verify the signed candidate including [a desktop startup check](#signed-startup-check) |
@@ -236,6 +249,10 @@ Local ZIPs for builds 2, 3, 10, 17, 18 and 27 are kept under `rollbacks.noindex/
 A successful release puts the signed app, matching ZIP, archive checksum and build-input digest together in `build.noindex/releases/<version>-build-<build>/`. The ZIP link for each marketing version points to its highest published build. An identical retry verifies the saved app, archive, source digest and executable before restoring the link. It skips a second notarization. Concurrent attempts to publish the same build share that result. A later build is verified before an older one can be added to the release directory. An unrelated file at the link path is preserved. Changed inputs, including the bundled upstream `LICENSE`, require a new build number. Local builds can continue to use `build.noindex/BetterGestures.app` independently. The installer and rollback command check a destination's bundle identity before replacing it.
 
 ### Acceptance runs
+
+`make verify` and `make verify-build` both include `make test-universal-control` through `make test`. The [report test](Tests/UniversalControl/ReportTests.cpp) checks 4,544 in-memory press and release sequences without starting the driver. The [worker tests](Tests/UniversalControl/NativeDragTests.swift) run the production controller and worker with a [file-backed substitute](Tests/UniversalControl/NativeDragFixture.m) linked in place of the macOS settings code. They use a private notification name, a temporary recovery file and disposable processes. No test input reaches the desktop.
+
+The following real-window trials run separately with desktop authorization. A successful startup check alone does not verify window routing.
 
 | Check | What it establishes |
 |---|---|

@@ -27,10 +27,22 @@ done
 git -C "$cache" --no-replace-objects show "$revision:LICENSE.md" > "$sources/LICENSE.md"
 print "Karabiner-DriverKit-VirtualHIDDevice $revision"
 typeset -a binaries dragBinaries
+reports=0
+if [[ $# == 1 && $1 == --test-reports ]]; then
+    reports=1
+    set -- "$(uname -m)"
+fi
 for arch in "$@"; do
     flags=(-arch "$arch" -mmacosx-version-min=15.0 -Os -Wall -Werror
         -isystem "$sources/include" -isystem "$sources/vendor/vendor/include")
     xcrun clang "${flags[@]}" -fno-objc-arc -c "$sources/$pool" -o "$work/pool-$arch.o"
+    if (( reports )); then
+        # Same pinned headers and chord() implementation as the signed helper.
+        xcrun clang++ "${flags[@]}" -std=c++23 -UNDEBUG Tests/UniversalControl/ReportTests.cpp \
+            "$work/pool-$arch.o" -framework Foundation -framework IOKit -o "$work/report-tests"
+        "$work/report-tests"
+        exit 0
+    fi
     xcrun clang++ "${flags[@]}" -std=c++23 -c "$root/KeyboardClient.cpp" -o "$work/client-$arch.o"
     xcrun swiftc -O -swift-version 6 -warnings-as-errors -parse-as-library -target "$arch-apple-macosx15.0" \
         -import-objc-header "$root/KeyboardClient.h" "$root/KeyboardService.swift" \
@@ -38,7 +50,7 @@ for arch in "$@"; do
         -lc++ -o "$work/keyboard-$arch"
     binaries+=("$work/keyboard-$arch")
     xcrun clang -arch "$arch" -mmacosx-version-min=15.0 -fobjc-arc -Os -Wall -Wextra -Werror \
-        -framework Foundation "$root/NativeDrag.m" -o "$work/drag-$arch"
+        -framework Foundation "$root/NativeDrag.m" "$root/NativeDragPlatform.m" -o "$work/drag-$arch"
     dragBinaries+=("$work/drag-$arch")
 done
 xcrun lipo -create "${binaries[@]}" -output "$work/BetterGesturesKeyboard"

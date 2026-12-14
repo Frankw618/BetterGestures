@@ -67,7 +67,7 @@ final class AppState {
     var lastRecognized: GestureHistory.Recognition? { gestureHistory.lastRecognized }
 
     @ObservationIgnored private let deviceFocus: DeviceFocusMonitor
-    @ObservationIgnored private let nativeDrag = NativeDragController()
+    @ObservationIgnored private let nativeDrag: NativeDragController
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private let keyboardConnection: KeyboardConnection
     @ObservationIgnored private let pipeline: TouchPipeline
@@ -91,6 +91,7 @@ final class AppState {
     init() {
         let monitor = DeviceFocusMonitor()
         deviceFocus = monitor
+        nativeDrag = NativeDragController(currentFocus: monitor.current)
         let connection = KeyboardConnection()
         keyboardConnection = connection
         let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send)
@@ -166,6 +167,7 @@ final class AppState {
         } else {
             refreshKeyboardService()
         }
+        nativeDrag.didRestoreWhileInactive = { [weak self] in self?.refreshStatus() }
         deviceFocus.observe(pipeline: pipeline) { [weak self] focus in
             // Deliver both edges of a quick return in the monitor's order.
             DispatchQueue.main.async { self?.syncNativeDrag(focus: focus) }

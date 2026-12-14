@@ -32,6 +32,6 @@ int main() {
             ++tested;
         }
     }
-    assert(!keyboardReady());
+    assert(tested == 4544 && !keyboardReady());
     std::cout << tested << " in-memory press/release sequences verified; driver not started\n";
 }

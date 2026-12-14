@@ -5,7 +5,7 @@ INSTALL_DIR ?= $(HOME)/Applications
 INSTALLED_APP := $(INSTALL_DIR)/$(APP_NAME).app
 SUBSYSTEM := dev.ozberk.BetterGestures
 
-.PHONY: app verify verify-build install install-built rollback run settings debug logs test test-tools test-packaging clean stop release
+.PHONY: app verify verify-build install install-built rollback run settings debug logs test test-universal-control test-tools test-packaging clean stop release
 
 # build and sign the .app (build.noindex/BetterGestures.app; .noindex keeps spotlight from listing it)
 app:
@@ -47,12 +47,15 @@ debug: install
 logs:
 	log stream --level info --style compact --predicate 'subsystem == "$(SUBSYSTEM)"'
 
-test:
+test: test-universal-control
 	swift test
 	node --test Tests/Userscripts/bilibili-recommendation-command-click.test.mjs
 	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
 	    xcrun clang -fblocks -I Sources/MultitouchBridge/include Tests/MultitouchBridge/bridge-tests.c \
 	        -framework CoreFoundation -framework IOKit -o "$$fixture/bridge-tests"; "$$fixture/bridge-tests"
+
+test-universal-control:
+	zsh Tests/UniversalControl/run.zsh
 
 test-tools:
 	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
