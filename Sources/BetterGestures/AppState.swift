@@ -12,15 +12,14 @@ final class AppState {
         didSet { UserDefaults.standard.set(isEnabled, forKey: "enabled"); sync() }
     }
     private let isDebug: Bool
-    var optimizeThreeFingerDrag: Bool {
+    var dragPreferences = ThreeFingerDragPreferences(defaults: .standard) {
         didSet {
-            guard optimizeThreeFingerDrag != oldValue else { return }
-            UserDefaults.standard.set(optimizeThreeFingerDrag, forKey: Self.dragPreference)
+            guard dragPreferences != oldValue else { return }
+            dragPreferences.saveChanges(from: oldValue, to: .standard)
             if !nativeDrag.managing { nativeThreeFingerDragEnabled = Self.readNativeThreeFingerDrag() }
             sync()
         }
     }
-    private static let dragPreference = "optimizeThreeFingerDrag"
     private(set) var nativeThreeFingerDragEnabled = AppState.readNativeThreeFingerDrag()
 
     private static func readNativeThreeFingerDrag() -> Bool {
@@ -84,8 +83,7 @@ final class AppState {
     static func launchSettings(defaults: UserDefaults, arguments: [String]) -> TouchPipeline.Settings {
         defaults.register(defaults: ["enabled": true])
         // Raw logging belongs only to this process, even if an earlier build saved a preference.
-        return .init(enabled: defaults.bool(forKey: "enabled"), debug: arguments.dropFirst().contains("--debug"),
-                     optimizeThreeFingerDrag: defaults.bool(forKey: dragPreference))
+        return .init(enabled: defaults.bool(forKey: "enabled"), debug: arguments.dropFirst().contains("--debug"))
     }
 
     init() {
@@ -98,7 +96,6 @@ final class AppState {
         pipeline = TouchPipeline(sender: keyboard.route(.production))
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
         isEnabled = initial.enabled
-        optimizeThreeFingerDrag = initial.optimizeThreeFingerDrag
         isDebug = initial.debug
         setvbuf(stdout, nil, _IOLBF, 0)
         pipeline.setDragPolicyHandler { [weak filter = inputFilter] enabled in filter?.setStrictDragEnabled(enabled) }
@@ -296,7 +293,8 @@ final class AppState {
 
     private func refreshStatus(afterWake: Bool = false) {
         let trusted = Accessibility.isTrusted
-        let needsNativeDragState = optimizeThreeFingerDrag || !Gesture.threeAnchorTipTaps.isDisjoint(with: activeBindings.keys)
+        let needsNativeDragState = dragPreferences.needsNativeDragState ||
+            !Gesture.threeAnchorTipTaps.isDisjoint(with: activeBindings.keys)
         let nativeEnabled = needsNativeDragState && !nativeDrag.managing
             ? Self.readNativeThreeFingerDrag() : nativeThreeFingerDragEnabled
         if afterWake || trusted != isAccessibilityTrusted || nativeEnabled != nativeThreeFingerDragEnabled {
@@ -323,7 +321,7 @@ final class AppState {
 
     private func syncNativeDrag(focus: DeviceFocus?) {
         nativeDrag.update(enabled: !sleeping && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
-                          optimizeThreeFingerDrag && nativeThreeFingerDragEnabled, focus: focus)
+                          dragPreferences.pauseForUniversalControl && nativeThreeFingerDragEnabled, focus: focus)
     }
 
     func observeLive(_ receive: @escaping LiveFrameDelivery.Receiver) -> (UUID, LiveSnapshot) {
@@ -347,7 +345,8 @@ final class AppState {
             enabled: isEnabled && hasUsableConfig, debug: isDebug, previewing: isSettingsKey,
             bindings: activeBindings, excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
-            frontmostExcluded: isFrontmostExcluded, optimizeThreeFingerDrag: optimizeThreeFingerDrag && nativeThreeFingerDragEnabled,
+            frontmostExcluded: isFrontmostExcluded,
+            optimizeThreeFingerDrag: dragPreferences.optimizeOnMac && nativeThreeFingerDragEnabled,
             nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled)
         pipeline.apply(settings)
         syncNativeDrag()

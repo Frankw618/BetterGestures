@@ -6,11 +6,15 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 66** replaced build 65 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 65.
+**BetterGestures 1.1.16 build 67** replaced build 66 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app and running executable to the signed candidate. The [rollback slot](#roll-back) holds the previous daily version, build 66.
 
 Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
+
+### Build 67 verification and installation
+
+Build 67 separates the two options in **General → Three-Finger Drag**. The old Optimize setting now controls **Optimize dragging on Mac** only. **Pause during Universal Control** starts off and saves its own value. Both are off on this installation. See the [preference tests](Tests/BetterGesturesTests/ThreeFingerDragPreferencesTests.swift).
 
 ### Build 66 verification and installation
 
@@ -140,9 +144,9 @@ Use the existing [Karabiner-Elements](https://karabiner-elements.pqrs.org/) inst
 
 Connect the iPad with [Universal Control](https://support.apple.com/en-us/102459), click inside the desired iPad app and gesture. Check **Live → Gesture history** for the routing result. “Sent to Karabiner” records submission to the virtual keyboard client. Only the receiving device can confirm whether an app handled the shortcut.
 
-With **Optimize three-finger dragging** enabled, moving the pointer to another device temporarily turns off macOS **Three Finger Drag** for all trackpads connected to the Mac. This leaves three-finger swipes available for app switching on iPad. Moving the pointer back restores the previous Mac setting. Switching only the keyboard or changing **Focus window under cursor** has no effect on dragging. If three-finger drag was already off, it stays off.
+**General → Three-Finger Drag → Pause during Universal Control** temporarily turns off native three-finger drag on every Mac trackpad while the pointer is on another device. Returning the pointer to the Mac restores the prior setting. With this switch off, moving the pointer leaves the system setting alone. Changing keyboard focus alone has no effect. This option works independently of **Optimize dragging on Mac** and the Karabiner keyboard service.
 
-BetterGestures also pauses early release and rapid re-drag while the pointer is away. A pointer transition discards an outstanding early release and balances a simulated button press already in progress. Disabling the option, disabling gestures, sleeping or quitting releases the temporary override. The saved BetterGestures option and iPadOS settings stay unchanged.
+Early release and rapid re-drag are local to the Mac. They stop when the pointer leaves, regardless of the pause switch. Disabling **Pause during Universal Control**, disabling gestures, sleeping or quitting releases an active override. If macOS three-finger drag was already off, it stays off.
 
 The [drag worker](Support/UniversalControl/NativeDrag.m) runs as the logged-in user independently of the keyboard service. It watches the pointer and a pipe from the app. Losing the parent closes the pipe and triggers restoration. If both processes are interrupted, the next launch checks `~/Library/Application Support/BetterGestures/NativeDragRestore.plist` for unfinished recovery. The [macOS settings interface](Support/UniversalControl/NativeDragPlatform.m) is private and may change after a system update.
 
@@ -201,7 +205,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 66 moved build 65 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 67 moved build 66 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -299,7 +303,7 @@ A two-resting-finger TipTap can temporarily exclude a distant edge contact befor
 
 A hold requires the fingers to remain inside the movement tolerance throughout the hold. For a TipTap, every resting finger must settle before the tapping finger lands. Tap outside the resting fingers on either side and lift. You can repeat or alternate sides while the resting fingers stay down. An ambiguous four-contact attempt is skipped.
 
-A three-resting-finger TipTap during a stationary left press requires the built-in trackpad, macOS three-finger dragging and a binding for that direction. It works independently of the app’s **Optimize three-finger dragging** switch. The three original fingers must already have settled when the press starts. They must stay within 1.5 mm individually and within 1 mm of average translation. After movement exceeds these bounds, that press cannot qualify again after the movement stops. Other buttons, a mapped physical click, an uncertain palm or a break in the input sequence also block it. The fourth finger still has to make contact and lift inside the configured TipTap duration. Three-finger Hold and the three-resting-finger TipTaps cannot be assigned together. Both TipTap directions can be assigned independently. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
+A three-resting-finger TipTap during a stationary left press requires the built-in trackpad, macOS three-finger dragging and a binding for that direction. It works independently of the app’s **Optimize dragging on Mac** switch. The three original fingers must already have settled when the press starts. They must stay within 1.5 mm individually and within 1 mm of average translation. After movement exceeds these bounds, that press cannot qualify again after the movement stops. Other buttons, a mapped physical click, an uncertain palm or a break in the input sequence also block it. The fourth finger still has to make contact and lift inside the configured TipTap duration. Three-finger Hold and the three-resting-finger TipTaps cannot be assigned together. Both TipTap directions can be assigned independently. Physical clicks are attributed to their trackpad using the event’s sending HID service. A mouse or an unidentified press passes through. After a trackpad button is released, fingers that are still resting can support a fresh TipTap.
 
 ## Settings window
 
@@ -312,7 +316,11 @@ Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reo
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
-**Settings → General → Optimize three-finger dragging** is off by default. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation and stop automatic switching during [Universal Control](#universal-control).
+**Settings → General → Three-Finger Drag** has two independent switches. Both are off by default.
+
+**Optimize dragging on Mac** controls early release and rapid re-drag. With macOS three-finger dragging enabled on the built-in trackpad, turn it on to drop at the pointer when any one of the three fingers lifts. macOS handles the initial drag. If it continues sending movement from a drag that already ended, moving three fingers together again starts a new drag. Keeping two fingers resting and tapping at the side triggers your assigned TipTap. The lift that ends the drag does not trigger a shortcut. This option also applies when you physically press and drag with all three fingers. Switch it off to restore the usual two-finger continuation.
+
+**Pause during Universal Control** controls [automatic suspension on other devices](#universal-control). Leave it off to use the built-in trackpad optimization on Mac without changing the system setting when you move to iPad.
 
 While Settings is in front, recognized trackpad gestures highlight their rows and their shortcuts stay in preview. Preview consumes a physical click only when capture is active and an identified trackpad produces a recognized mapped click. Unassigned clicks and clicks from unidentified devices pass through. Capture requires Accessibility access. Ordinary contacts already on the trackpad must lift before starting another gesture. An active optimized drag can continue across the change of foreground, end on the first lift, and leave the other two fingers available for a fresh TipTap. Disabling gestures, entering preview, changing the bindings, switching to an excluded app or rescanning devices cancels queued gesture actions. A foreground app change also cancels queued Command-clicks. The two global application hotkeys remain active.
 
@@ -320,7 +328,7 @@ While Settings is in front, recognized trackpad gestures highlight their rows an
 
 Use `cmd+w` for a system keyboard event or `focus+cmd+w` for the Mac window under the pointer. The `focus+` prefix is the per-row keyboard option. Only a focused shortcut with exactly ⌘W can start a return. The pointer preset is written as `cmd+click`.
 
-Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement and the app’s **Optimize three-finger dragging** switch. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
+Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement and both **Three-Finger Drag** switches. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
 
 A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 

@@ -11,16 +11,6 @@ struct GeneralPane: View {
             Section("Status") {
                 Toggle("Gestures enabled", isOn: $state.isEnabled)
                     .toggleStyle(.switch)
-                Toggle(isOn: $state.optimizeThreeFingerDrag) {
-                    Text("Optimize three-finger dragging")
-                    if state.optimizeThreeFingerDrag && !state.nativeThreeFingerDragEnabled {
-                        Text("First enable three-finger dragging in macOS Accessibility settings.")
-                    } else {
-                        Text("Lift one finger to end a drag on the built-in trackpad. When the pointer moves to another device via Universal Control, BetterGestures turns off three-finger drag for all Mac trackpads and restores it on return.")
-                    }
-                }
-                .toggleStyle(.switch)
-                .accessibilityLabel("Optimize three-finger dragging")
                 Toggle(isOn: Binding(get: { !showsMenuBarIcon }, set: { showsMenuBarIcon = !$0 })) {
                     Text("Hide menu bar icon")
                     Text("To reopen settings, open BetterGestures from the Applications folder.")
@@ -50,6 +40,26 @@ struct GeneralPane: View {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
+
+            Section {
+                Toggle(isOn: $state.dragPreferences.optimizeOnMac) {
+                    Text("Optimize dragging on Mac")
+                    Text("Lift one finger to end a drag on the built-in trackpad. Move all three fingers again to start a new drag.")
+                }
+                .accessibilityLabel("Optimize three-finger dragging on Mac")
+                Toggle(isOn: $state.dragPreferences.pauseForUniversalControl) {
+                    Text("Pause during Universal Control")
+                    Text("Pause three-finger drag on all Mac trackpads while the pointer is on another device. Restore it when the pointer returns.")
+                }
+                .accessibilityLabel("Pause three-finger drag during Universal Control")
+            } header: {
+                Text("Three-Finger Drag")
+            } footer: {
+                if state.dragPreferences.needsNativeDragState && !state.nativeThreeFingerDragEnabled {
+                    Text("Enable three-finger drag in macOS Accessibility settings to use these options.")
+                }
+            }
+            .toggleStyle(.switch)
 
             Section("Application Shortcuts") {
                 ForEach(hotKeys.bindings) { binding in
