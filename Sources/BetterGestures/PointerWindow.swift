@@ -570,7 +570,7 @@ final class PointerWindow {
         return lookup.surface(in: app, matching: target)
     }
 
-    func focus(while isCurrent: () -> Bool, overviewForeground: pid_t? = nil,
+    func focus(while isCurrent: () -> Bool, forceAppActivation: Bool = false,
                preparedWindow: AXUIElement? = nil, permitsActivation: () -> Bool,
                permitsWrite: @escaping @Sendable () -> Bool = { true },
                beforeRetry: (WindowFocusResult) -> Bool = { _ in true },
@@ -587,9 +587,7 @@ final class PointerWindow {
                 return local.activate(since: input, permitsWrite: permitsWrite)
             }, beforeRetry: { !Thread.isMainThread && beforeRetry($0) }, wait: lookup.waitForFocusPoll)
         }
-        // A native overview needs the target app itself in front. The keyboard
-        // responder of another foreground app cannot establish that condition.
-        return WindowFocus.ensure(isCurrent: isCurrent, initiallyDifferent: overviewForeground.map { $0 != target.pid } ?? false,
+        return WindowFocus.ensure(isCurrent: isCurrent, initiallyDifferent: forceAppActivation,
                            readFocus: focusResult, activate: {
             guard let surface = activationSurface(preparedWindow) else { missingSurface(); return false }
             guard let window = containingWindow(for: surface) else { return false }

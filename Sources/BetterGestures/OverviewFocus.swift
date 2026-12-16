@@ -7,7 +7,7 @@ struct OverviewFocus: Sendable {
     let coordinator: CloseWindowCoordinator
     let pointerIsLocal: @Sendable () -> Bool
 
-    private enum Trigger: Sendable {
+    enum Trigger: Sendable {
         case swipe(OverviewSwipe)
         case hover(CGPoint)
 
@@ -15,6 +15,15 @@ struct OverviewFocus: Sendable {
             switch self {
             case .swipe(let swipe): OverviewFocusPreferences(defaults: .standard).bindings().permits(swipe)
             case .hover(let stopped): point == stopped
+            }
+        }
+
+        // A nonactivating panel can already own the keyboard while another
+        // app owns the menu bar. Only a native overview needs the app in front.
+        func forcesAppActivation(foreground: pid_t, target: pid_t) -> Bool {
+            switch self {
+            case .swipe: foreground != target
+            case .hover: false
             }
         }
     }
@@ -135,7 +144,8 @@ struct OverviewFocus: Sendable {
                     let warm = hint.flatMap {
                         prepared?.matchesHint($0.target, hit: recipient, at: point) == true ? $0.element : nil
                     }
-                    return window.focus(while: check.current, overviewForeground: original, preparedWindow: warm, permitsActivation: {
+                    let force = trigger.forcesAppActivation(foreground: original, target: recipient.pid)
+                    return window.focus(while: check.current, forceAppActivation: force, preparedWindow: warm, permitsActivation: {
                         if !started, let toolbar,
                            !toolbar.isCurrent(until: check.deadline, while: check.current) { return false }
                         return permitsActivation()

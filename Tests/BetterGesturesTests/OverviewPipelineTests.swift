@@ -321,9 +321,12 @@ struct OverviewPipelineTests {
     }
 
     @Test func crossApplicationEntrySkipsOnlyTheInitialResponderRead() {
+        let swipe = OverviewFocus.Trigger.swipe(.init(destination: .appExpose, fingers: 4, builtIn: true))
+        #expect(!swipe.forcesAppActivation(foreground: 11, target: 11))
         for exact in [true, false] {
             var steps: [String] = []
-            let result = WindowFocus.ensure(isCurrent: { true }, initiallyDifferent: true, readFocus: {
+            let result = WindowFocus.ensure(isCurrent: { true },
+                initiallyDifferent: swipe.forcesAppActivation(foreground: 11, target: 22), readFocus: {
                 steps.append("verify")
                 return exact ? .matched : .different
             }, activate: { steps.append("activate"); return true }, beforeRetry: { _ in false },

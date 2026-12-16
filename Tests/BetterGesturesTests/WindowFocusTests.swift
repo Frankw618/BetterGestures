@@ -265,6 +265,24 @@ struct WindowFocusTests {
         #expect(!raised)
     }
 
+    @Test func hoverPreservesTheExactKeyPanelOfAnotherAppButStillFocusesItsSibling() {
+        let tree = Tree()
+        tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(1)]
+        let hover = OverviewFocus.Trigger.hover(.zero)
+        for target in [1, 4] {
+            var activations = 0
+            let matched = WindowFocus.ensure(isCurrent: { true },
+                initiallyDifferent: hover.forcesAppActivation(foreground: 11, target: 22),
+                readFocus: { tree.focusMatches(target) }, activate: {
+                    activations += 1
+                    tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(target)]
+                    return true
+                }, beforeRetry: { _ in false }, wait: { Issue.record("Unexpected retry") })
+            #expect(matched)
+            #expect(activations == (target == 1 ? 0 : 1))
+        }
+    }
+
     @Test func focusedSheetCannotAuthorizeItsMotherEvenWithAStaleAppFocusedWindow() {
         let tree = Tree()
         tree.elements[3] = [kAXTopLevelUIElementAttribute: .value(2), kAXWindowAttribute: .value(1)]
