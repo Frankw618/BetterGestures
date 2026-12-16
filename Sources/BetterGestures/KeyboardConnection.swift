@@ -198,7 +198,7 @@ final class KeyboardConnection: @unchecked Sendable {
     }
 
     /// Never block the main thread or replay a crossing on a new connection.
-    func focusPointer(timestamp: UInt64, current: @escaping @Sendable () -> Bool,
+    func focusPointer(remote: Bool, timestamp: UInt64, current: @escaping @Sendable () -> Bool,
                       reply: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
             finishPendingHover()
@@ -211,8 +211,8 @@ final class KeyboardConnection: @unchecked Sendable {
                     self?.disconnected(id)
                     reply(false)
                 }
-                guard let remote = proxy as? VirtualKeyboardProtocol else { reply(false); return }
-                remote.focusPointer(timestamp: timestamp, reply: reply)
+                guard let service = proxy as? VirtualKeyboardProtocol else { reply(false); return }
+                service.focusPointer(remote: remote, timestamp: timestamp, reply: reply)
             }
             // A prior prepare(false) may still be in flight when Hover turns on.
             if enabled && allowHandoff && probing && !preparedHandoff {

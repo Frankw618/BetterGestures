@@ -133,6 +133,7 @@ final class AppState {
         let coordinator = CloseWindowCoordinator()
         let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: { monitor.current()?.contains(.pointer) == false })
         hoverController = HoverFocusController(focus: overview)
+        hoverController.returningKeyboard = { handoff.returningToMac }
         pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
                                  focusOverview: overview.capture, preflightOverview: overview.preflight)
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
@@ -196,7 +197,7 @@ final class AppState {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.sleeping = true
-                self.deviceHover.configure(enabled: false, hundredths: 0)
+                self.deviceHover.configure(enabled: false, delay: .never)
                 self.lastPointerRemote = nil
                 self.hoverController.stop()
                 self.syncNativeDrag()
@@ -434,9 +435,10 @@ final class AppState {
     private func syncHover() {
         let enabled = hoverFocus.enabled && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
             !sleeping && !isFrontmostExcluded
-        deviceHover.configure(enabled: enabled, hundredths: hoverFocus.hundredths)
+        let delay = hoverFocus.interval
+        deviceHover.configure(enabled: enabled, delay: delay)
         let local = enabled && deviceFocus.current()?.contains(.pointer) == false
-        let failed = !hoverController.configure(enabled: local, hundredths: hoverFocus.hundredths,
+        let failed = !hoverController.configure(enabled: local, delay: delay,
                                                  excluded: editor.excludedBundleIDs)
         if hoverMonitorUnavailable != failed { hoverMonitorUnavailable = failed }
     }

@@ -11,7 +11,7 @@ bool keyboardPost(uint16_t usage, uint8_t modifiers, bool function,
                   bool (^afterFn)(void) __attribute__((noescape)));
 void enableFocusPointer(bool enabled);
 bool focusPointerReady(void);
-bool requestRemoteFocus(void);
+bool requestKeyboardFocus(void);
 #ifdef __cplusplus
 }
 #endif

@@ -54,12 +54,12 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
         hover.cancel(through: timestamp)
     }
 
-    func focusPointer(timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void) {
+    func focusPointer(remote: Bool, timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void) {
         guard handoffEnabled.load(ordering: .acquiring), hover.begin(timestamp, now: KeyboardBridge.now)
         else { reply(false); return }
         Self.queue.async { [self] in
             let action = delivery(for: .handoff) { !self.hover.current(timestamp) }
-            reply(action.focusPointer(timestamp: timestamp))
+            reply(action.focusPointer(remote: remote, timestamp: timestamp))
         }
     }
 
@@ -88,7 +88,7 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
                 return keyboardStart()
             },
             keyboardReady: keyboardReady, pointerReady: focusPointerReady,
-            requestFocus: requestRemoteFocus,
+            requestFocus: requestKeyboardFocus,
             postChord: { chord, afterFn in
                 keyboardPost(chord.usage, chord.usbModifiers, chord.function, afterFn)
             })

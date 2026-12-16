@@ -23,7 +23,7 @@ final class HoverTransfers: Sendable {
 }
 
 /// Hover and shortcuts share the serial report queue. A later key cannot
-/// overtake a handoff while the remote keyboard is settling.
+/// overtake a handoff while the keyboard is settling on either device.
 struct KeyboardDelivery {
     typealias Result = KeyboardBridge.Result
 
@@ -46,14 +46,21 @@ struct KeyboardDelivery {
     private static let minRemaining = settle + 20_000_000
 
     /// Transfer focus without generating a key or modifier report.
-    func focusPointer(timestamp: UInt64) -> Bool {
-        prepare(timestamp: timestamp, target: .handoff) == nil &&
-            rejection(timestamp: timestamp, target: .handoff) == nil
+    func focusPointer(remote: Bool, timestamp: UInt64) -> Bool {
+        guard transfer(remote: remote, timestamp: timestamp) == nil else { return false }
+        let expected: DeviceFocus = remote ? [.pointer, .keyboard] : []
+        return currentUser() && focus() == expected && sessionOpen() && permitsHandoff() &&
+            now() &- timestamp < KeyboardBridge.lifetime && keyboardReady()
     }
 
     func post(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: KeyboardBridge.Target) -> Result {
         guard let chord = VirtualChord(key: key, modifiers: modifiers) else { return .unsupported }
-        if let failure = prepare(timestamp: timestamp, target: target) { return failure }
+        if target == .handoff {
+            // A focused shortcut can only transfer to the remote device.
+            if let failure = transfer(remote: true, timestamp: timestamp) { return failure }
+        } else if let failure = prepare(timestamp: timestamp, handoff: false, accepts: target.accepts) {
+            return failure
+        }
         if let failure = rejection(timestamp: timestamp, target: target) { return failure }
         var cancelled: Result?
         let posted = postChord(chord) {
@@ -63,21 +70,20 @@ struct KeyboardDelivery {
         return cancelled ?? (posted ? .posted : .disconnected)
     }
 
-    private func prepare(timestamp: UInt64, target: KeyboardBridge.Target) -> Result? {
-        let handoff = target == .handoff
-        guard currentUser(), sessionOpen(), target.accepts(focus()) else { return .targetChanged }
+    private func prepare(timestamp: UInt64, handoff: Bool, accepts: (DeviceFocus?) -> Bool) -> Result? {
+        guard currentUser(), sessionOpen(), accepts(focus()) else { return .targetChanged }
         guard !handoff || permitsHandoff() else { return .handoffFailed }
         guard now() &- timestamp < KeyboardBridge.lifetime else { return .expired }
         guard start() else { return .disconnected }
         while !keyboardReady() || (handoff && !pointerReady()) {
-            guard sessionOpen(), target.accepts(focus()) else { return .targetChanged }
+            guard sessionOpen(), accepts(focus()) else { return .targetChanged }
             guard !handoff || permitsHandoff() else { return .handoffFailed }
             let budget = KeyboardBridge.lifetime - (handoff ? Self.minRemaining : 0)
             guard now() &- timestamp < budget else { return .disconnected }
             pause()
         }
 
-        return handoff ? transfer(timestamp: timestamp) : nil
+        return nil
     }
 
     private func rejection(timestamp: UInt64, target: KeyboardBridge.Target) -> Result? {
@@ -90,8 +96,12 @@ struct KeyboardDelivery {
         return nil
     }
 
-    private func transfer(timestamp: UInt64) -> Result? {
-        guard currentUser(), focus() == .pointer, sessionOpen(), permitsHandoff() else { return .targetChanged }
+    private func transfer(remote: Bool, timestamp: UInt64) -> Result? {
+        // Only the keyboard may cross. The pointer must already be on the
+        // requested device and stay there through the complete transfer.
+        let initial: DeviceFocus = remote ? .pointer : .keyboard
+        if let failure = prepare(timestamp: timestamp, handoff: true, accepts: { $0 == initial }) { return failure }
+        guard currentUser(), focus() == initial, sessionOpen(), permitsHandoff() else { return .targetChanged }
         let began = now()
         guard began &- timestamp < KeyboardBridge.lifetime - Self.minRemaining else { return .expired }
         guard requestFocus() else { return .handoffFailed }
@@ -99,15 +109,15 @@ struct KeyboardDelivery {
         while true {
             guard sessionOpen(), permitsHandoff() else { return .targetChanged }
             guard keyboardReady(), pointerReady() else { return .disconnected }
-            guard let state = focus(), state.contains(.pointer) else { return .targetChanged }
+            guard let state = focus(), state.contains(.pointer) == remote else { return .targetChanged }
             let time = now()
             guard time &- timestamp < KeyboardBridge.lifetime else { return .expired }
             if let since {
-                guard state.contains(.keyboard) else { return .targetChanged }
+                guard state.contains(.keyboard) == remote else { return .targetChanged }
                 if time &- since >= Self.settle { return nil }
             } else {
                 guard time &- began < Self.focusWait else { return .handoffFailed }
-                if state.contains(.keyboard) { since = time }
+                if state.contains(.keyboard) == remote { since = time }
             }
             pause()
         }

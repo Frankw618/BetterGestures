@@ -13,6 +13,7 @@ struct DeviceHoverTests {
         let live = OSAllocatedUnfairLock<DeviceFocus?>(initialState: [])
         let timers = OSAllocatedUnfairLock(initialState: [(DispatchTime, Work)]())
         let requests = OSAllocatedUnfairLock(initialState: [UInt64]())
+        let targets = OSAllocatedUnfairLock(initialState: [Bool]())
         let replies = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
         let cancelled = OSAllocatedUnfairLock(initialState: [UInt64]())
         let destinations = OSAllocatedUnfairLock(initialState: [String]())
@@ -27,13 +28,14 @@ struct DeviceHoverTests {
         init(delay: Int = 9, initially: DeviceFocus? = []) {
             live.withLock { $0 = initially }
             let read: @Sendable () -> DeviceFocus? = { [live] in live.withLock { $0 } }
-            hover = DeviceHover(read: read, request: { [requests, replies] stamp, current, reply in
+            hover = DeviceHover(read: read, request: { [requests, replies, targets] remote, stamp, current, reply in
                 guard current() else { reply(false); return }
+                targets.withLock { $0.append(remote) }
                 requests.withLock { $0.append(stamp) }
                 replies.withLock { $0.append(reply) }
             }, cancel: { [cancelled] stamp in cancelled.withLock { $0.append(stamp) } },
-            schedule: { [timers] when, action in timers.withLock { $0.append((when,action)) } })
-            hover.configure(enabled: true, hundredths: delay)
+            schedule: { [timers] when, action in timers.withLock { $0.append((when, { action(when) })) } })
+            hover.configure(enabled: true, delay: .milliseconds(delay * 10))
             let keyboard = UniversalKeyboard(focus: read, send: { [destinations] key, flags, _, target in
                 #expect(key == 17 && flags == 8)
                 destinations.withLock { $0.append("remote.\(target)") }
@@ -139,11 +141,11 @@ struct DeviceHoverTests {
         try f.fire()
         f.observe()
         f.move(.pointer)
-        f.hover.configure(enabled: true, hundredths: 5)
+        f.hover.configure(enabled: true, delay: .milliseconds(50))
         try f.fire(1)
         f.move([])
         f.move(.pointer)
-        f.hover.configure(enabled: false, hundredths: 5)
+        f.hover.configure(enabled: false, delay: .milliseconds(50))
         try f.fire(2)
         #expect(f.requests.withLock { $0.isEmpty })
         #expect(try f.prepared()() == .sent)
@@ -216,6 +218,80 @@ struct DeviceHoverTests {
         try #require(f.done.wait(timeout: .now()+1) == .success)
         #expect(f.destinations.withLock { $0 } == ["local"])
         #expect(f.requests.withLock { $0.isEmpty })
+    }
+
+    @Test func deviceAndWindowShareTheReturnDwell() throws {
+        let f = Fixture()
+        f.move(Self.both)
+        f.live.withLock { $0 = .keyboard }
+        f.hover.observe(.keyboard, at: f.start)
+        f.observe()
+        #expect(f.timers.withLock { $0.map(\.0) } == [f.start + .milliseconds(90)])
+        f.tap()
+        try f.fire()
+        #expect(f.hover.returningToMac)
+        #expect(f.targets.withLock { $0 } == [false])
+        f.move([])
+        #expect(f.hover.returningToMac)
+        #expect(f.destinations.withLock { $0.isEmpty })
+        try f.respond(true)
+        try #require(f.done.wait(timeout: .now()+1) == .success)
+        #expect(!f.hover.returningToMac)
+        #expect(f.destinations.withLock { $0 } == ["local"])
+        #expect(f.cancelled.withLock { $0.isEmpty })
+    }
+
+    @Test func returnFlickerAndOldRepliesCannotRouteAcrossDevices() throws {
+        let f = Fixture()
+        f.move(Self.both)
+        f.move(.keyboard)
+        f.move(Self.both)
+        try f.fire()
+        #expect(f.targets.withLock { $0.isEmpty })
+        f.move(.keyboard)
+        try f.fire(1)
+        let early = try f.prepared()
+        f.move(Self.both)
+        try f.respond(true)
+        #expect(early() == .cancelled)
+        #expect(f.destinations.withLock { $0.isEmpty })
+        #expect(f.cancelled.withLock { $0.count } == 1)
+        #expect(!f.hover.returningToMac)
+    }
+
+    @Test func eachFullRoundTripRequestsOnlyOnePulsePerDirection() throws {
+        let f = Fixture()
+        for n in 0..<12 {
+            f.move(.pointer)
+            try f.fire(4*n)
+            f.move(Self.both)
+            try f.respond(true, at: n*2)
+            f.move(.keyboard)
+            try f.fire(4*n+2)
+            f.move([])
+            try f.respond(true, at: n*2+1)
+        }
+        #expect(f.targets.withLock { $0 } == Array(repeating: [true, false], count: 12).flatMap { $0 })
+        #expect(f.destinations.withLock { $0.isEmpty })
+    }
+
+    @Test func sideButtonReleaseDoesNotRestartTheWindowDelay() {
+        var dwell = PointerDwell<CGPoint>()
+        let start = DispatchTime.now()
+        let point = CGPoint(x: 2, y: 5)
+        _ = dwell.move(to: point, at: start, delay: .milliseconds(90))
+        #expect(dwell.resume(at: .zero, now: start) == nil)
+        #expect(dwell.resume(at: point, now: start + .milliseconds(75)) == start + .milliseconds(90))
+        #expect(dwell.wake(at: start + .milliseconds(90)) == .focus(point))
+        let after = start + .milliseconds(110)
+        #expect(dwell.resume(at: point, now: after) == after)
+        #expect(dwell.wake(at: after) == .focus(point))
+        #expect(dwell.wake(at: after) == .idle)
+        dwell.finish()
+        #expect(dwell.resume(at: point, now: after) == nil)
+        #expect(dwell.move(to: point, at: after, delay: .milliseconds(90)) == nil)
+        #expect(dwell.move(to: .zero, at: after, delay: .milliseconds(90)) != nil)
+        #expect(dwell.resume(at: .zero, now: after) == after + .milliseconds(90))
     }
 
     @Test func unrelatedGestureNeverSurvivesAPointerRoundTrip() throws {

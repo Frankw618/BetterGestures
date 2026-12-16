@@ -147,7 +147,7 @@ void enableFocusPointer(bool enabled) {
 
 bool focusPointerReady() { return pointer.enabled && pointer.ready; }
 
-bool requestRemoteFocus() {
+bool requestKeyboardFocus() {
     if (!device || !keyboardReady() || !focusPointerReady()) return false;
     // Don't issue a side button while a physical mouse press is in progress.
     for (unsigned i = 0; i < 8; ++i) {

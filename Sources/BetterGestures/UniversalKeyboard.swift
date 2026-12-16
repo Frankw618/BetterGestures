@@ -48,10 +48,13 @@ struct UniversalKeyboard: Sendable {
                 target = state.contains(.keyboard) ? .focused : .handoff
                 key = shortcut
             case .shortcut(let shortcut):
-                if hover?.enabled == true && state == .keyboard {
+                if hover?.enabled == true && !state.contains(.pointer) {
                     // The pointer just returned. Keep this direct key off the
                     // previous device while the Mac resumes keyboard focus.
-                    guard let visit = hover?.pending else { return { .cancelled } }
+                    guard let visit = hover?.pending, !visit.remote else {
+                        guard !state.contains(.keyboard) else { return { .cancelled } }
+                        return prepareLocal(requiring: .keyboard)
+                    }
                     let localPost = prepareLocal(requiring: .keyboard)
                     return {
                         if let stopped = visit.wait(for: context, until: deadline) { return stopped }
@@ -60,7 +63,7 @@ struct UniversalKeyboard: Sendable {
                 } else if hover?.enabled == true && state.contains(.pointer) {
                     // Never deliver a shortcut intended for the remote device
                     // to the Mac during dwell, even before the notification.
-                    waiting = hover?.pending
+                    if let visit = hover?.pending, visit.remote { waiting = visit }
                     guard state.contains(.keyboard) || waiting != nil else { return { .remoteHandoffFailed } }
                     target = .focused
                 } else {

@@ -12,6 +12,7 @@ struct HoverFocusPreferences: Equatable, Sendable {
 
     var enabled: Bool
     private(set) var hundredths = 5
+    var interval: DispatchTimeInterval { .milliseconds(hundredths * 10) }
     var delay: Double {
         get { Double(hundredths) / 100 }
         set {

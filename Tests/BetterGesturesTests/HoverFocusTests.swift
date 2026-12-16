@@ -7,6 +7,29 @@ import os
 @testable import BetterGestures
 
 struct HoverFocusTests {
+    @Test func deviceAndWindowUseTheSameClockWithIndependentResetRules() {
+        let start = DispatchTime.now()
+        let delay = DispatchTimeInterval.milliseconds(90)
+        var point = PointerDwell<CGPoint>()
+        var device = PointerDwell<Bool>()
+        let p = CGPoint(x: 0, y: 100)
+        #expect(point.elapsed(at: start) == nil)
+        #expect(point.move(to: p, at: start, delay: delay) == device.move(to: false, at: start, delay: delay))
+        let moved = start + .milliseconds(30)
+        #expect(point.elapsed(at: moved) == 0.03)
+        #expect(point.move(to: .zero, at: moved, delay: delay) == moved + delay)
+        #expect(point.move(to: p, at: start, delay: delay) == nil)
+        #expect(device.move(to: false, at: moved, delay: delay) == nil)
+        #expect(point.elapsed(at: start + delay) == 0.06)
+        #expect(device.elapsed(at: start + delay) == 0.09)
+        #expect(device.wake(at: start + delay) == .focus(false))
+        #expect(point.wake(at: start + delay) == .wait(moved + delay))
+        #expect(point.wake(at: moved + delay) == .focus(.zero))
+        #expect(device.wake(at: moved + delay) == .idle)
+        device.cancel()
+        #expect(device.elapsed(at: moved + delay) == nil)
+    }
+
     private func withPreferences(_ test: (UserDefaults) throws -> Void) throws {
         let name = "BetterGesturesTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -30,6 +53,7 @@ struct HoverFocusTests {
                 preference.saveChanges(from: previous, to: defaults)
                 let restored = HoverFocusPreferences(defaults: defaults)
                 #expect(restored.enabled && restored.hundredths == i)
+                #expect(restored.interval == .milliseconds(i * 10))
                 #expect(restored.delay == Double(i) / 100)
             }
             let previous = preference
@@ -54,39 +78,39 @@ struct HoverFocusTests {
     }
 
     @Test func motionInOneWindowRestartsTheDelayAndAPauseFiresOnlyOnce() {
-        var dwell = HoverDwell()
+        var dwell = PointerDwell<CGPoint>()
         let start = DispatchTime.now(), delay = DispatchTimeInterval.milliseconds(50)
         let point = CGPoint(x: 411, y: 200)
         #expect(dwell.wake(at: start) == .idle)
         let first = dwell.move(to: CGPoint(x: 410, y: 200), at: start, delay: delay)
-        #expect(first)
+        #expect(first != nil)
         let moved = dwell.move(to: point, at: start + .milliseconds(49), delay: delay)
-        #expect(moved)
+        #expect(moved != nil)
         #expect(dwell.wake(at: start + delay) == .wait(start + .milliseconds(99)))
         let same = dwell.move(to: point, at: start + .milliseconds(90), delay: delay)
-        #expect(!same)
+        #expect(same == nil)
         #expect(dwell.wake(at: start + .milliseconds(99)) == .focus(point))
         #expect(dwell.wake(at: start + .seconds(2)) == .idle)
         let still = dwell.move(to: point, at: start + .seconds(3), delay: delay)
-        #expect(!still)
+        #expect(still == nil)
         let again = dwell.move(to: .zero, at: start + .seconds(4), delay: delay)
-        #expect(again)
+        #expect(again != nil)
         #expect(dwell.wake(at: start + .seconds(5)) == .focus(.zero))
     }
 
     @Test func continuousMovementAndCancellationCannotFocusAnOldPoint() {
-        var dwell = HoverDwell()
+        var dwell = PointerDwell<CGPoint>()
         let start = DispatchTime.now()
         for i in 0..<500 {
             let time = start + .milliseconds(i * 8)
             let started = dwell.move(to: CGPoint(x: i, y: 4), at: time, delay: .milliseconds(10))
-            #expect(started)
+            #expect(started != nil)
             #expect(dwell.wake(at: time + .milliseconds(9)) == .wait(time + .milliseconds(10)))
         }
         dwell.cancel()
         #expect(dwell.wake(at: start + .seconds(6)) == .idle)
         let resumed = dwell.move(to: .zero, at: start + .seconds(7), delay: .seconds(1))
-        #expect(resumed)
+        #expect(resumed != nil)
         #expect(dwell.wake(at: start + .seconds(8)) == .focus(.zero))
     }
 
@@ -170,7 +194,7 @@ extension HoverFocusTests {
             return { removals += 1 }
         }
         func sync(_ time: Double, enabled: Bool = true) -> Bool {
-            controller.configure(enabled: enabled, hundredths: 5, excluded: [], now: time)
+            controller.configure(enabled: enabled, delay: .milliseconds(50), excluded: [], now: time)
         }
         #expect(!sync(10))
         #expect(!sync(11))

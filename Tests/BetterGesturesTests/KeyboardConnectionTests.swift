@@ -26,6 +26,7 @@ struct KeyboardConnectionTests {
         let focusReceived = DispatchSemaphore(value: 0)
         let focusCancelled = DispatchSemaphore(value: 0)
         let focusRequests = OSAllocatedUnfairLock(initialState: [UInt64]())
+        let focusTargets = OSAllocatedUnfairLock(initialState: [Bool]())
         let cancelled = DispatchSemaphore(value: 0)
         let holdFirstSend: Bool
         let unavailableAttempts: Int
@@ -71,7 +72,8 @@ struct KeyboardConnectionTests {
             prepared.signal()
         }
 
-        func focusPointer(timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void) {
+        func focusPointer(remote: Bool, timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void) {
+            focusTargets.withLock { $0.append(remote) }
             focusRequests.withLock { $0.append(timestamp) }
             focusReceived.signal()
             reply(true)
@@ -165,7 +167,8 @@ struct KeyboardConnectionTests {
         #expect(service.connections == 1 && service.sent.isEmpty)
     }
 
-    @Test func focusOnlyCrossingWaitsForPreparationAndUsesIndependentCancellation() throws {
+    @Test(arguments: [false, true])
+    func focusOnlyCrossingWaitsForPreparationAndUsesIndependentCancellation(remote: Bool) throws {
         let service = Service(stall: true)
         let link = KeyboardConnection(makeConnection: service.make)
         defer { link.stop(); service.end() }
@@ -174,7 +177,7 @@ struct KeyboardConnectionTests {
         link.setHandoffEnabled(true)
         let stamp = KeyboardBridge.now
         let done = DispatchSemaphore(value: 0)
-        link.focusPointer(timestamp: stamp, current: { true }) { ok in
+        link.focusPointer(remote: remote, timestamp: stamp, current: { true }) { ok in
             #expect(ok)
             done.signal()
         }
@@ -184,6 +187,7 @@ struct KeyboardConnectionTests {
         link.cancelFocus(timestamp: stamp)
         try #require(wait(service.focusCancelled))
         #expect(service.focusRequests.withLock { $0 } == [stamp])
+        #expect(service.focusTargets.withLock { $0 } == [remote])
         #expect(service.allowed == [false, true])
         #expect(service.sent.isEmpty && service.targets.isEmpty)
     }
@@ -196,7 +200,7 @@ struct KeyboardConnectionTests {
         link.start()
         try #require(wait(service.prepared))
         let done = DispatchSemaphore(value: 0)
-        link.focusPointer(timestamp: KeyboardBridge.now, current: { true }) { ok in
+        link.focusPointer(remote: true, timestamp: KeyboardBridge.now, current: { true }) { ok in
             #expect(!ok)
             done.signal()
         }
@@ -205,7 +209,7 @@ struct KeyboardConnectionTests {
         link.start()
         try #require(wait(service.prepared))
         service.finishFirstProbe()
-        link.focusPointer(timestamp: KeyboardBridge.now, current: { false }) { ok in
+        link.focusPointer(remote: true, timestamp: KeyboardBridge.now, current: { false }) { ok in
             #expect(!ok)
             done.signal()
         }

@@ -1,35 +1,6 @@
 import AppKit
 import os
 
-/// The deadline follows the last real movement. A timer already in flight can
-/// wake early and rearm once, without creating a work item per mouse event.
-struct HoverDwell {
-    enum Wake: Equatable {
-        case idle
-        case wait(DispatchTime)
-        case focus(CGPoint)
-    }
-
-    private var lastPoint: CGPoint?
-    private var deadline: DispatchTime?
-
-    mutating func move(to point: CGPoint, at now: DispatchTime, delay: DispatchTimeInterval) -> Bool {
-        guard point != lastPoint else { return false }
-        lastPoint = point
-        deadline = now + delay
-        return true
-    }
-
-    mutating func wake(at now: DispatchTime) -> Wake {
-        guard let deadline, let lastPoint else { return .idle }
-        guard now >= deadline else { return .wait(deadline) }
-        self.deadline = nil
-        return .focus(lastPoint)
-    }
-
-    mutating func cancel() { self = Self() }
-}
-
 /// Observe mouse movement only while enabled. The button/drag filter remains
 /// untouched. Neither monitor consumes events or listens to keyboard content.
 @MainActor
@@ -43,10 +14,12 @@ final class HoverFocusController {
     private var retry = RetryDelay()
     private var timer: DispatchSourceTimer?
     private var pending = false
-    private var dwell = HoverDwell()
+    private var dwell = PointerDwell<CGPoint>()
     private var delay = DispatchTimeInterval.never
     private var excluded = Set<String>()
     private var input: CloseWindowEnvironment.InputStamp?
+    var returningKeyboard: @Sendable () -> Bool = { false }
+    private var interrupted: (dwell: PointerDwell<CGPoint>, stamp: CloseWindowEnvironment.InputStamp)?
 
     init(focus: OverviewFocus, install: @escaping Install = HoverFocusController.installMonitors) {
         self.focus = focus
@@ -55,10 +28,9 @@ final class HoverFocusController {
 
     /// False only for an installation failure. Intentional pauses, including
     /// a remote pointer, keep the user's chosen routing policy.
-    func configure(enabled: Bool, hundredths: Int, excluded: Set<String>,
+    func configure(enabled: Bool, delay newDelay: DispatchTimeInterval, excluded: Set<String>,
                    now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard enabled else { stop(); return true }
-        let newDelay = DispatchTimeInterval.milliseconds(hundredths * 10)
         if delay != newDelay || self.excluded != excluded {
             cancel()
             delay = newDelay
@@ -80,7 +52,7 @@ final class HoverFocusController {
     }
 
     private static func installMonitors(receive: @escaping @MainActor (NSEvent) -> Void) -> (() -> Void)? {
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .otherMouseUp,
                                           .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
                                           .scrollWheel, .beginGesture, .magnify, .rotate, .swipe]
         guard let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
@@ -100,6 +72,7 @@ final class HoverFocusController {
     }
 
     func cancel() {
+        interrupted = nil
         guard timer != nil else { return }
         if pending { timer?.schedule(deadline: .distantFuture) }
         pending = false
@@ -112,7 +85,7 @@ final class HoverFocusController {
         // A shortcut or a click during the delay supersedes that hover. Once
         // activation begins, its own foreground notification must not prevent
         // raising the exact window. The live route rejects any other owner.
-        if pending { cancel() }
+        if pending || interrupted != nil { cancel() }
     }
 
     func stop() {
@@ -133,6 +106,32 @@ final class HoverFocusController {
     }
 
     private func receive(_ event: NSEvent) {
+        // NSEvent numbers mouse buttons from zero. Observe both edges of
+        // button 8 without consuming either one or masking real clicks.
+        if event.type == .otherMouseDown, event.buttonNumber == 7, returningKeyboard() {
+            let saved = dwell
+            let previous = input
+            cancel()
+            let stamp = CloseWindowEnvironment.inputStamp()
+            if let previous, previous.leftDown == stamp.leftDown, previous.rightDown == stamp.rightDown,
+               previous.keyDown == stamp.keyDown {
+                interrupted = (saved, stamp)
+            }
+            return
+        }
+        if event.type == .otherMouseUp {
+            defer { interrupted = nil }
+            guard event.buttonNumber == 7, var saved = interrupted, let timer, returningKeyboard(),
+                  saved.stamp == CloseWindowEnvironment.inputStamp(),
+                  let point = ShortcutRoutingPlatform.point, let due = saved.dwell.resume(at: point, now: .now())
+            else { return }
+            dwell = saved.dwell
+            input = saved.stamp
+            pending = true
+            timer.schedule(deadline: due)
+            return
+        }
+        interrupted = nil
         guard event.type == .mouseMoved, let point = event.cgEvent?.location ?? ShortcutRoutingPlatform.point
         else { cancel(); return }
         move(to: point)
@@ -141,12 +140,12 @@ final class HoverFocusController {
     private func move(to point: CGPoint) {
         guard let timer, point.x.isFinite, point.y.isFinite else { cancel(); return }
         let now = DispatchTime.now()
-        guard dwell.move(to: point, at: now, delay: delay) else { return }
+        guard let due = dwell.move(to: point, at: now, delay: delay) else { return }
         generation.withLock { $0 &+= 1 }
         input = CloseWindowEnvironment.inputStamp()
         guard !pending else { return }
         pending = true
-        timer.schedule(deadline: now + delay)
+        timer.schedule(deadline: due)
     }
 
     private func wake() {
@@ -164,7 +163,14 @@ final class HoverFocusController {
                 generation.withLock { $0 == token }
             }
             let check = DispatchCheck(context, now + .milliseconds(250))
-            worker.async { [focus] in
+            worker.async { [weak self, focus] in
+                defer {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation.withLock({ $0 == token }) else { return }
+                        self.dwell.finish()
+                        self.input = nil
+                    }
+                }
                 guard check.current(), ShortcutRoutingPlatform.point == point else { return }
                 focus.hover(at: point, check: check, input: input)
             }

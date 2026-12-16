@@ -7,7 +7,7 @@ import notify
 @objc(BGVirtualKeyboardProtocol)
 protocol VirtualKeyboardProtocol {
     func prepare(allowHandoff: Bool, reply: @escaping @Sendable (Bool) -> Void)
-    func focusPointer(timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void)
+    func focusPointer(remote: Bool, timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void)
     func cancelFocus(timestamp: UInt64)
     func cancel(timestamp: UInt64)
     func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
