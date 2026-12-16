@@ -222,15 +222,67 @@ extension HoverFocusTests {
         }
         let event = GestureEvent(id: 1, date: Date(), gesture: .twoAnchorTipTapLeft, action: action,
                                  outcome: .pending, timing: .init(recognition: 0))
-        let capture = dispatcher.reserve(event, action: action, recognizedAt: .now(), excludedBundleIDs: [], debug: false)
+        let recognized = DispatchTime.now()
+        let capture = dispatcher.reserve(event, action: action, recognizedAt: recognized, excludedBundleIDs: [], debug: false)
         let direct = action == .shortcut(.commandW)
         #expect(earlier.current() == direct)
-        let overlap = hoverCheck(priority, until: .now() + .milliseconds(10))
-        #expect(priority.ready(overlap) == direct)
+        let olderMotion = recognized.uptimeNanoseconds - 1
+        #expect((priority.revision(forMotionAt: olderMotion) != nil) == direct)
+        #expect((priority.revision(forMotionAt: recognized.uptimeNanoseconds) != nil) == direct)
+        #expect(priority.revision(forMotionAt: recognized.uptimeNanoseconds + 1) == priority.current)
+        let overlap = DispatchSemaphore(value: 0)
+        priority.schedule(hoverCheck(priority).context, on: .global()) { _ in overlap.signal() }
+        if direct {
+            #expect(overlap.wait(timeout: .now() + 1) == .success)
+        } else {
+            #expect(overlap.wait(timeout: .now() + .milliseconds(10)) == .timedOut)
+        }
         capture()
         try #require(completed.wait(timeout: .now() + .seconds(2)) == .success)
         #expect(earlier.current() == direct)
-        #expect(priority.ready(hoverCheck(priority)))
+        if !direct {
+            #expect(overlap.wait(timeout: .now() + 1) == .success)
+            #expect(priority.revision(forMotionAt: olderMotion) == nil)
+        }
+    }
+
+    @Test func freshHoverGetsItsFullBudgetAfterALongGestureAndStaleRequestsNeverRun() {
+        let priority = HoverPriority()
+        let worker = DispatchQueue(label: "test.hover.budget")
+        let finished = DispatchSemaphore(value: 0)
+        let start = DispatchTime.now()
+        priority.beginAction(at: start)
+        let cancelled = hoverCheck(priority).context
+        priority.schedule(cancelled, on: worker) { _ in Issue.record("An older hover survived a second gesture") }
+        priority.beginAction(at: start + .nanoseconds(2))
+        priority.endAction()
+        let moved = OSAllocatedUnfairLock(initialState: false)
+        let obsolete = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: false) {
+            moved.withLock { !$0 }
+        }
+        priority.schedule(obsolete, on: worker) { _ in Issue.record("A superseded point became active") }
+        moved.withLock { $0 = true }
+        priority.schedule(hoverCheck(priority).context, on: worker) { check in
+            #expect(check.deadline >= start + .milliseconds(510))
+            #expect(check.current())
+            finished.signal()
+        }
+        #expect(finished.wait(timeout: start + .milliseconds(275)) == .timedOut)
+        priority.endAction()
+        #expect(finished.wait(timeout: .now() + 1) == .success)
+        worker.sync {}
+    }
+
+    @Test func lateOverviewReservationCannotReopenAnOlderMotionInterval() {
+        let priority = HoverPriority()
+        let now = DispatchTime.now()
+        priority.beginAction(at: now)
+        priority.beginAction(at: now - .milliseconds(1))
+        priority.endAction()
+        priority.endAction()
+        #expect(priority.revision(forMotionAt: 0) == nil)
+        #expect(priority.revision(forMotionAt: now.uptimeNanoseconds - 1) == nil)
+        #expect(priority.revision(forMotionAt: now.uptimeNanoseconds + 1) == priority.current)
     }
 
     @Test func overviewOwnsItsDwellEvenWhenItsEntryIsCancelledBeforeExecution() {
@@ -248,7 +300,9 @@ extension HoverFocusTests {
         #expect(!earlier.current())
         entry.cancel()
         reserve()
-        #expect(dispatcher.hoverPriority.ready(hoverCheck(dispatcher.hoverPriority)))
+        let resumed = DispatchSemaphore(value: 0)
+        dispatcher.hoverPriority.schedule(hoverCheck(dispatcher.hoverPriority).context, on: .global()) { _ in resumed.signal() }
+        #expect(resumed.wait(timeout: .now() + 1) == .success)
         #expect(!earlier.current())
     }
 

@@ -659,6 +659,32 @@ private final class MemoryTap: InputEventTap, @unchecked Sendable {
 }
 
 extension StrictDragInputFilterTests {
+    @Test(arguments: [CGMouseButton.left, .right])
+    func heldMouseAtTapInstallationVetoesReplacementUntilVerifiedUp(button: CGMouseButton) throws {
+        let f = Fixture()
+        let tap = MemoryTap()
+        let down: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
+        let up: CGEventType = button == .left ? .leftMouseUp : .rightMouseUp
+        f.signals.withLock {
+            $0.captureClick = true
+            $0.held = button == .left
+            $0.rightHeld = button == .right
+        }
+        f.filter.recoverTapOnEventThread(nil) { tap }
+        #expect(try f.send(down))
+        #expect(try f.send(up))
+        tap.isEnabled = false
+        // The external mouse lifted while the event tap was unavailable.
+        f.signals.withLock { $0.held = false; $0.rightHeld = false }
+        f.filter.recoverTapOnEventThread(tap)
+        f.signals.withLock { $0.rightHeld = button == .right }
+        #expect(try f.send(down, number: 12))
+        f.signals.withLock { $0.held = false; $0.rightHeld = false }
+        #expect(try f.send(up, number: 12))
+        f.filter.reconcileBlockedButtonsOnEventThread()
+        #expect(f.signals.withLock { $0.downs.map(\.overlapsUnattributedButton) } == [true, false])
+    }
+
     @Test(arguments: [true, false], [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput])
     func aRecoveryCannotConsumeANewPressWhenTheOtherSignalArrivesLater(
         pollFirst: Bool, notice: CGEventType

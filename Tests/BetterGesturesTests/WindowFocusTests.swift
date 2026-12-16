@@ -29,7 +29,67 @@ struct WindowFocusTests {
                 return true
             }
             #expect(result == nil)
+            let activated = request.activate(reportWrite: { Issue.record("A retired request claimed a write") }) {
+                Issue.record("A retired request tried to prepare a write")
+                return .unavailable
+            }
+            #expect(!activated)
         }
+    }
+
+    @MainActor @Test func localWindowNoOpPreservesCloseReturn() {
+        let request = MainWindowRequest(deadline: .now() + .seconds(1), isCurrent: { true })
+        var reports = 0
+        let missing = request.activate(reportWrite: { reports += 1 }) { .unavailable }
+        let alreadyKey = request.activate(reportWrite: { reports += 1 }) { .alreadyKey }
+        #expect(!missing && alreadyKey)
+        #expect(reports == 0)
+        let ordered = request.activate(reportWrite: { reports += 1 }) { .makeKey {} }
+        #expect(ordered && reports == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func localActivationReportsOnlyAWriteThatBeatCancellation(cancelFirst: Bool) async {
+        let queue = DispatchQueue(label: "test.local-window-cancellation")
+        let current = OSAllocatedUnfairLock(initialState: true)
+        let cancelAfterRead = OSAllocatedUnfairLock(initialState: false)
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let retired = DispatchSemaphore(value: 0)
+        @Sendable func cancelAndWait() {
+            current.withLock { $0 = false }
+            #expect(retired.wait(timeout: .now() + .seconds(2)) == .success)
+        }
+        let outcome: (Bool, Int) = await withCheckedContinuation { completion in
+            queue.async {
+                let request = MainWindowRequest(deadline: .now() + .seconds(2)) {
+                    let live = current.withLock { $0 }
+                    // Simulate preemption after the last successful validity
+                    // read but before makeKeyAndOrderFront can start.
+                    if live, Thread.isMainThread, cancelAfterRead.withLock({ $0 }) { cancelAndWait() }
+                    return live
+                }
+                var reports = 0
+                let result = request.activate(reportWrite: {
+                    dispatchPrecondition(condition: .onQueue(queue))
+                    reports += 1
+                }) {
+                    cancelAfterRead.withLock { $0 = cancelFirst }
+                    return .makeKey {
+                        dispatchPrecondition(condition: .onQueue(.main))
+                        writes.withLock { $0 += 1 }
+                        // Or lose the request after AppKit has already started.
+                        if !cancelFirst { cancelAndWait() }
+                    }
+                }
+                retired.signal()
+                let count = reports
+                // Read the counts only after the main block has also finished.
+                DispatchQueue.main.async { completion.resume(returning: (result, count)) }
+            }
+        }
+        #expect(!outcome.0)
+        #expect(outcome.1 == (cancelFirst ? 0 : 1))
+        #expect(writes.withLock { $0 } == outcome.1)
     }
 
     @Test func anUnavailableLocalWindowCannotFallThroughToBackgroundAccessibility() async {

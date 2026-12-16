@@ -139,7 +139,8 @@ final class AppState {
         let coordinator = CloseWindowCoordinator()
         let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: monitor.pointerIsLocal)
         let pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
-                                     focusOverview: overview.capture, preflightOverview: overview.preflight)
+                                     focusOverview: overview.capture, preflightOverview: overview.preflight,
+                                     pressedMouseButtons: { NSEvent.pressedMouseButtons })
         self.pipeline = pipeline
         let priority = pipeline.hoverPriority
         hoverController = HoverFocusController(focus: overview, deviceHover: handoff, priority: priority)

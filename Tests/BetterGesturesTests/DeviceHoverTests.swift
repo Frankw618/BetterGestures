@@ -485,6 +485,62 @@ struct DeviceHoverTests {
         }
     }
 
+    enum ReturnCase: CaseIterable {
+        case healthy, physical, missingUp, differentSender, repeatedPair, extraClick, typed, expired
+        case failed, cancelled, recrossed, disabled, lateNotification, resetAfterReply, lostOwnership, roundTrip
+    }
+
+    @Test(arguments: ReturnCase.allCases)
+    func windowHoverRequiresTheSameSettledReturnAsTheShortcut(scenario: ReturnCase) async throws {
+        typealias Stamp = DeviceHover.Visit.Stamp
+        let initial = Stamp(leftDown: 1, rightDown: 2, otherDown: 3, keyDown: 4)
+        let edge = Stamp(leftDown: 1, rightDown: 2, otherDown: scenario == .extraClick ? 5 : 4, keyDown: 4)
+        let typed = Stamp(leftDown: 1, rightDown: 2, otherDown: 4, keyDown: 5)
+        let f = Fixture(initially: Self.both)
+        f.move(.keyboard)
+        #expect(f.hover.returnButton(isDown: true, stamp: edge, sender: 42) == nil)
+        try f.fire()
+        let submitted = try #require(f.requests.withLock { $0.first })
+        let reply = try #require(f.replies.withLock { $0.first })
+        let visit = try #require(f.hover.returnButton(isDown: true, stamp: edge, sender: 42))
+        if scenario != .missingUp {
+            let up = f.hover.returnButton(isDown: false, stamp: edge, sender: scenario == .differentSender ? 43 : 42)
+            #expect((up === visit) == (scenario != .differentSender))
+        }
+        if scenario == .repeatedPair {
+            #expect(f.hover.returnButton(isDown: true, stamp: edge, sender: 42) == nil)
+            #expect(f.hover.returnButton(isDown: false, stamp: edge, sender: 42) == nil)
+        }
+        let result: Stamp? = await withCheckedContinuation { continuation in
+            f.hover.confirmReturn(visit, since: initial, current: { scenario == .typed ? typed : edge }, isVirtual: {
+                #expect(!Thread.isMainThread)
+                // Inject changes between the reply and the main actor's final check.
+                switch scenario {
+                case .lateNotification: f.observe()
+                case .resetAfterReply: f.hover.resetTracking()
+                case .lostOwnership: f.live.withLock { $0 = .keyboard }
+                case .roundTrip:
+                    f.move(Self.both)
+                    f.move([])
+                default: break
+                }
+                return $0 == 42 && scenario != .physical
+            }, now: { submitted + (scenario == .expired ? KeyboardBridge.lifetime : 1) }) { result in
+                continuation.resume(returning: result)
+            }
+            switch scenario {
+            case .cancelled: f.hover.resetTracking()
+            case .recrossed: f.move(Self.both)
+            case .disabled: f.hover.configure(enabled: false, delay: .never)
+            case .lateNotification: f.live.withLock { $0 = [] }
+            default: f.move([])
+            }
+            reply(scenario != .failed)
+        }
+        #expect(result == (scenario == .healthy || scenario == .lateNotification ? edge : nil))
+        #expect(f.targets.withLock { $0 } == [false])
+    }
+
     @Test func unrelatedGestureNeverSurvivesAPointerRoundTrip() throws {
         let f = Fixture()
         f.move(.pointer)

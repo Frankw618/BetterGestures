@@ -17,7 +17,7 @@ final class DeviceHover: Sendable {
         /// from the return request's virtual pointer may explain an extra
         /// otherMouseDown between window capture and dispatch.
         private enum Button {
-            case none, down(UInt64, Stamp), up(UInt64, Stamp), invalid
+            case none, down(UInt64, Stamp), up(UInt64, Stamp, submitted: UInt64), invalid
         }
         private let button = OSAllocatedUnfairLock(initialState: Button.none)
         fileprivate let finished = DispatchGroup()
@@ -38,13 +38,14 @@ final class DeviceHover: Sendable {
             return confirmed.withLock { $0 } ? nil : .cancelled
         }
 
-        fileprivate func recordButton(isDown: Bool, stamp: Stamp, sender: UInt64) {
+        fileprivate func recordButton(isDown: Bool, stamp: Stamp, sender: UInt64, submitted: UInt64) -> Bool {
             button.withLock { state in
                 switch (state, isDown) {
                 case (.none, true) where sender != 0: state = .down(sender, stamp)
-                case (.down(sender, stamp), false): state = .up(sender, stamp)
-                default: state = .invalid
+                case (.down(sender, stamp), false): state = .up(sender, stamp, submitted: submitted)
+                default: state = .invalid; return false
                 }
+                return true
             }
         }
 
@@ -53,18 +54,25 @@ final class DeviceHover: Sendable {
         }
 
         func completedDeviceInput(_ initial: Stamp, current: () -> Stamp, isVirtual: (UInt64) -> Bool) -> Stamp {
-            guard !remote, confirmed.withLock({ $0 }),
-                  case .up(let sender, let edge) = button.withLock({ $0 }),
-                  edge.leftDown == initial.leftDown, edge.rightDown == initial.rightDown,
-                  edge.keyDown == initial.keyDown, edge.otherDown == initial.otherDown &+ 1,
-                  isVirtual(sender), current() == edge else { return initial }
-            return edge
+            guard let pair = verifiedButton(since: initial, isVirtual: isVirtual),
+                  current() == pair.stamp else { return initial }
+            return pair.stamp
         }
 
-        /// Only the sender worker looks up this one device, after settlement
+        fileprivate func verifiedButton(since initial: Stamp, isVirtual: (UInt64) -> Bool)
+            -> (stamp: Stamp, submitted: UInt64)? {
+            guard !remote, confirmed.withLock({ $0 }),
+                  case .up(let sender, let edge, let submitted) = button.withLock({ $0 }),
+                  edge.leftDown == initial.leftDown, edge.rightDown == initial.rightDown,
+                  edge.keyDown == initial.keyDown, edge.otherDown == initial.otherDown &+ 1,
+                  isVirtual(sender) else { return nil }
+            return (edge, submitted)
+        }
+
+        /// Only background workers look up this one device, after settlement
         /// and outside both locks. Its HID interface and event service expose
         /// the same DriverKit serial as the virtual pointing device.
-        private static func isVirtualPointer(_ sender: UInt64) -> Bool {
+        fileprivate static func isVirtualPointer(_ sender: UInt64) -> Bool {
             let service = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(sender))
             guard service != 0 else { return false }
             defer { IOObjectRelease(service) }
@@ -79,12 +87,17 @@ final class DeviceHover: Sendable {
         var delay: DispatchTimeInterval?
         var previous: DeviceFocus?
         var visit: Visit?
+        weak var returned: Visit?
         var submitted: UInt64?
         var claimed = false
         var physicalMotion: DispatchTime?
 
         mutating func end(confirmed: Bool = false) {
             dwell.cancel()
+            // Keep the completed identity through a late keyboard-followed
+            // notification. Another crossing or device reset revokes it.
+            if !confirmed { returned = nil }
+            else if claimed, visit?.remote == false { returned = visit }
             visit?.confirmed.withLock { $0 = confirmed }
             visit?.finished.leave()
             visit = nil
@@ -113,12 +126,33 @@ final class DeviceHover: Sendable {
 
     var enabled: Bool { state.withLock { $0.delay != nil } }
     var pending: Visit? { state.withLock { $0.visit } }
-    var returningToMac: Bool { state.withLock { $0.visit?.remote == false && $0.submitted != nil } }
+    var returningToMac: Bool { state.withLock { $0.visit?.remote == false && $0.claimed } }
 
-    func returnButton(isDown: Bool, stamp: Visit.Stamp, sender: UInt64) {
+    @discardableResult
+    func returnButton(isDown: Bool, stamp: Visit.Stamp, sender: UInt64) -> Visit? {
         state.withLock { s in
-            guard s.claimed, s.visit?.remote == false else { return }
-            s.visit?.recordButton(isDown: isDown, stamp: stamp, sender: sender)
+            guard s.claimed, let submitted = s.submitted, let visit = s.visit, !visit.remote,
+                  visit.recordButton(isDown: isDown, stamp: stamp, sender: sender, submitted: submitted)
+            else { return nil }
+            return visit
+        }
+    }
+
+    /// The helper settles independently of AppKit. Subscribe without
+    /// occupying either the hover worker or the keyboard sender.
+    func confirmReturn(_ visit: Visit, since initial: Visit.Stamp,
+                       current: @escaping @Sendable () -> Visit.Stamp = CloseWindowEnvironment.inputStamp,
+                       isVirtual: @escaping @Sendable (UInt64) -> Bool = Visit.isVirtualPointer,
+                       now: @escaping @Sendable () -> UInt64 = { KeyboardBridge.now },
+                       completion: @escaping @MainActor @Sendable (Visit.Stamp?) -> Void) {
+        visit.finished.notify(queue: .global(qos: .userInitiated)) { [weak self] in
+            let pair = visit.verifiedButton(since: initial, isVirtual: isVirtual)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let pair, KeyboardBridge.isFresh(pair.submitted, at: now()),
+                      current() == pair.stamp, self.read() == visit.handoff.destination,
+                      self.state.withLock({ $0.returned === visit }) else { completion(nil); return }
+                completion(pair.stamp)
+            }
         }
     }
 

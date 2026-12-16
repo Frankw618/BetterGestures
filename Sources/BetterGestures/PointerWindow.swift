@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Synchronization
 import os
 
 /// A ready task wakes immediately. Only an outstanding task needs a periodic generation
@@ -490,6 +491,30 @@ struct MainWindowRequest: Sendable {
         }
         return current() ? result : nil
     }
+
+    enum Activation {
+        case unavailable, alreadyKey
+        case makeKey(@MainActor () -> Void)
+    }
+
+    /// The main actor can start ordering a window just as the waiting coordinator
+    /// times out. Only the first side to close the gate can start or retire the
+    /// write. Report a committed write on the caller's queue even on timeout.
+    func activate(reportWrite: () -> Void, prepare: @escaping @MainActor @Sendable () -> Activation) -> Bool {
+        let closed = Atomic(false)
+        let result: Bool? = onMain {
+            switch prepare() {
+            case .unavailable: return false
+            case .alreadyKey: return true
+            case .makeKey(let write):
+                guard self.current(), !closed.exchange(true, ordering: .acquiringAndReleasing) else { return false }
+                write()
+                return true
+            }
+        }
+        if closed.exchange(true, ordering: .acquiringAndReleasing) { reportWrite() }
+        return result == true
+    }
 }
 
 /// AX calls into our own process can synchronously invoke AppKit on the caller's
@@ -512,18 +537,19 @@ struct LocalWindowFocus: Sendable {
     }
 
     func activate(since input: CloseWindowEnvironment.InputStamp,
-                  permitsWrite: @escaping @Sendable () -> Bool) -> Bool {
-        request.onMain {
+                  permitsWrite: @escaping @Sendable () -> Bool, reportWrite: () -> Void) -> Bool {
+        request.activate(reportWrite: reportWrite) {
             guard let window = self.window(), permitsWrite(), CloseWindowEnvironment.inputStamp() == input,
-                  self.request.current() else { return false }
-            if window.isKeyWindow { return true }
-            window.makeKeyAndOrderFront(nil)
-            if !NSApp.isActive, window.isVisible, permitsWrite(),
-               CloseWindowEnvironment.inputStamp() == input, self.request.current() {
-                NSApp.activate()
+                  self.request.current() else { return .unavailable }
+            if window.isKeyWindow { return .alreadyKey }
+            return .makeKey {
+                window.makeKeyAndOrderFront(nil)
+                if !NSApp.isActive, window.isVisible, permitsWrite(),
+                   CloseWindowEnvironment.inputStamp() == input, self.request.current() {
+                    NSApp.activate()
+                }
             }
-            return true
-        } == true
+        }
     }
 }
 
@@ -583,8 +609,7 @@ final class PointerWindow {
             return WindowFocus.ensure(isCurrent: isCurrent, readFocus: local.result, activate: {
                 let input = CloseWindowEnvironment.inputStamp()
                 guard permitsActivation(), isCurrent(), lookup.isCurrent else { return false }
-                willWrite(.makeMain)
-                return local.activate(since: input, permitsWrite: permitsWrite)
+                return local.activate(since: input, permitsWrite: permitsWrite) { willWrite(.makeMain) }
             }, beforeRetry: { !Thread.isMainThread && beforeRetry($0) }, wait: lookup.waitForFocusPoll)
         }
         return WindowFocus.ensure(isCurrent: isCurrent, initiallyDifferent: forceAppActivation,

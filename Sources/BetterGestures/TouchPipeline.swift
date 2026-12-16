@@ -73,6 +73,7 @@ final class TouchPipeline: @unchecked Sendable {
     private var setDragPolicy: (@Sendable (Bool) -> Void)?
     private let uptime: @Sendable () -> TimeInterval
     private let hardwareButtonDown: @Sendable (CGMouseButton) -> Bool
+    private let pressedMouseButtons: @Sendable () -> Int
     private var nextID: UInt64 = 0
     func latestEventID() -> UInt64 { lock.withLock { nextID } }
 
@@ -127,8 +128,10 @@ final class TouchPipeline: @unchecked Sendable {
          overviewQueue: DispatchQueue = .global(qos: .userInteractive),
          focusAtContact: Bool = true,
          hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) },
+         pressedMouseButtons: @escaping @Sendable () -> Int = { 0 },
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.hardwareButtonDown = hardwareButtonDown
+        self.pressedMouseButtons = pressedMouseButtons
         self.focusOverview = focusOverview
         self.preflightOverview = preflightOverview
         self.overviewQueue = overviewQueue
@@ -838,6 +841,9 @@ final class TouchPipeline: @unchecked Sendable {
     /// Called only from capture and delivery, after the recognizer unlocks.
     /// A rapid re-drag has a logical down even after the HID button is up.
     private func permitsCommandClick(replacing press: TrackpadPress?) -> Bool {
+        // One combined sample covers the middle and all side buttons. Only
+        // the two buttons handled by the event tap can ever be replaced.
+        guard press?.overlapsUnattributedButton != true, pressedMouseButtons() & ~0b11 == 0 else { return false }
         let left = hardwareButtonDown(.left)
         let right = hardwareButtonDown(.right)
         return lock.withLock {

@@ -16,6 +16,9 @@ struct TrackpadPress: Sendable, Equatable {
     // Temporary HID evidence has no capture or release authority. Keep
     // its original number so a different mouse up cannot clear the veto.
     var unassignedNumber: Int64? = nil
+    // Aggregate HID state cannot distinguish two devices holding the same
+    // button. Preserve the conflict even if the mouse lifts before dispatch.
+    var overlapsUnattributedButton = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.device == rhs.device && lhs.button == rhs.button && lhs.id == rhs.id && lhs.generation == rhs.generation
@@ -123,6 +126,8 @@ final class InputFilter: @unchecked Sendable {
         var swallowed: Bool { captured && !interrupted }
     }
     private var presses: [ButtonPress: ObservedPress] = [:]
+    // Veto only. These buttons never authorize capturing a native event.
+    private var unattributedButtons = Set<CGMouseButton>()
     private var nextPressID: UInt64 = 0
 
     private var ownership = DragOwnership()
@@ -313,6 +318,13 @@ final class InputFilter: @unchecked Sendable {
             return
         }
         interrupted = false
+        // A mouse may already be held when event observation (re)starts.
+        // An up missed during the outage must also retire its old veto.
+        unattributedButtons.removeAll(keepingCapacity: true)
+        for button in [CGMouseButton.left, .right] where hardwareButtonDown(button) {
+            unattributedButtons.insert(button)
+        }
+        scheduleReleaseProbeIfNeeded()
         observeButtons(.resumed)
         publishedTap.withLock { $0 = eventThreadTap }
         Self.log.notice("event filter ready")
@@ -357,10 +369,16 @@ final class InputFilter: @unchecked Sendable {
         let idle = !policy.captureClicks && !policy.enabled && presses.isEmpty && ownership.isIdle && redrag == nil &&
             !suppressCommandClickUp
         let released = type == .leftMouseUp || type == .rightMouseUp
-        if idle && !released { return false }
+        let down = type == .leftMouseDown || type == .rightMouseDown
+        if idle && !released && !down { return false }
         let tag = event.getIntegerValueField(.eventSourceUserData)
+        if !policy.captureClicks, down, tag != CommandClickSender.eventTag {
+            noteUnattributedButton(type == .leftMouseDown ? .left : .right)
+        }
+        if idle && !released { return false }
         let sample = MouseSample(event, tag: tag)
         if released, tag != CommandClickSender.eventTag, !isReleaseTag(tag) {
+            if !unattributedButtons.isEmpty { reconcileUnattributedButtons() }
             observeButtons(.nativeUp(button: type == .leftMouseUp ? .left : .right, sender: sample.sender,
                                      number: sample.number, uptime: Self.eventTime(event)))
         }
@@ -392,7 +410,7 @@ final class InputFilter: @unchecked Sendable {
             if type == .leftMouseDown {
                 ownership.generatedDown(strictEnabled: policy.enabled)
                 scheduleReleaseProbeIfNeeded()
-            } else if type == .leftMouseUp { reconcileBlockedButton() }
+            } else if type == .leftMouseUp { reconcileBlockedButtonsOnEventThread() }
             return false
         }
         let sender = sample.sender
@@ -457,9 +475,11 @@ final class InputFilter: @unchecked Sendable {
 
     private func observe(_ sample: MouseSample, button: CGMouseButton, phase: TrackpadPress.Phase) -> Bool {
         let event = sample.event, sender = sample.sender, number = sample.number
-        guard sender != 0, dragPolicy.withLock({ $0.captureClicks }) else { return false }
+        guard dragPolicy.withLock({ $0.captureClicks }) else { return false }
         let devices = clickDevices.withLock { $0 }
-        guard let device = devices.map[sender], let senders = devices.aliases[device] else {
+        guard sender != 0, let device = devices.map[sender], let senders = devices.aliases[device] else {
+            noteUnattributedButton(button)
+            guard sender != 0 else { return false }
             if !devices.gap.devices.isEmpty, !devices.gap.excludedSenders.contains(sender), belongsToSystem(sample) {
                 for id in devices.gap.devices {
                     nextPressID &+= 1
@@ -473,7 +493,8 @@ final class InputFilter: @unchecked Sendable {
         nextPressID &+= 1
         let time = Self.eventTime(event)
         let press = TrackpadPress(device: device, button: button, id: nextPressID, generation: devices.generation,
-                                  downUptime: phase == .down ? time : nil, eventUptime: time, sender: sender)
+                                  downUptime: phase == .down ? time : nil, eventUptime: time, sender: sender,
+                                  overlapsUnattributedButton: unattributedButtons.contains(button))
         let handled = handlePress(press, phase)
         let swallow = phase == .down && handled
         let key = ButtonPress(sender: sender, button: button)
@@ -501,21 +522,34 @@ final class InputFilter: @unchecked Sendable {
         scheduleReleaseProbeIfNeeded()
     }
 
+    private func noteUnattributedButton(_ button: CGMouseButton) {
+        if unattributedButtons.insert(button).inserted { scheduleReleaseProbeIfNeeded() }
+    }
+
+    private func reconcileUnattributedButtons() {
+        // One device's up cannot clear another's hold. Also recover if a
+        // mouse disappears without sending its up.
+        for button in unattributedButtons where !hardwareButtonDown(button) {
+            unattributedButtons.remove(button)
+        }
+    }
+
+    private var needsReleaseProbe: Bool { ownership.blockedUntilRelease || !unattributedButtons.isEmpty }
+
     private func scheduleReleaseProbeIfNeeded() {
-        guard ownership.blockedUntilRelease, eventThreadTap != nil, releaseProbe == nil else { return }
-        // An unrelated mouse may disappear with its button down. Stop polling as soon as
-        // the combined HID state proves no left button remains down.
+        guard needsReleaseProbe, eventThreadTap != nil, releaseProbe == nil else { return }
         releaseProbe = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + 0.1, 0.1, 0, 0) { [weak self] _ in
-            self?.reconcileBlockedButton()
+            self?.reconcileBlockedButtonsOnEventThread()
         }
         if let releaseProbe { CFRunLoopAddTimer(CFRunLoopGetCurrent(), releaseProbe, CFRunLoopMode.commonModes) }
     }
 
-    private func reconcileBlockedButton() {
+    func reconcileBlockedButtonsOnEventThread() {
+        reconcileUnattributedButtons()
         if ownership.blockedUntilRelease && (!dragPolicy.withLock({ $0.enabled }) || !hardwareButtonDown(.left)) {
             ownership.allButtonsUp()
         }
-        if !ownership.blockedUntilRelease, let probe = releaseProbe {
+        if !needsReleaseProbe, let probe = releaseProbe {
             CFRunLoopTimerInvalidate(probe)
             releaseProbe = nil
         }

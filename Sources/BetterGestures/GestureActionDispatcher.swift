@@ -5,22 +5,39 @@ import os
 /// A gesture retires the dwell that preceded it at recognition, before
 /// either the main thread or a window lookup can delay the request.
 final class HoverPriority: Sendable {
-    private let revision = OSAllocatedUnfairLock(initialState: UInt64(0))
+    private struct State {
+        var revision: UInt64 = 0
+        var lastAction: UInt64 = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
     private let actions = DispatchGroup()
 
-    var current: UInt64 { revision.withLock { $0 } }
+    var current: UInt64 { state.withLock { $0.revision } }
 
-    func beginAction() {
+    // Quartz timestamps and DispatchTime uptime are both boot-relative
+    // nanoseconds. Use the event time even if AppKit delivers it much later.
+    func revision(forMotionAt timestamp: UInt64) -> UInt64? {
+        state.withLock { timestamp > $0.lastAction ? $0.revision : nil }
+    }
+
+    func beginAction(at time: DispatchTime) {
         actions.enter()
-        revision.withLock { $0 &+= 1 }
+        state.withLock {
+            $0.revision &+= 1
+            $0.lastAction = max($0.lastAction, time.uptimeNanoseconds)
+        }
     }
 
     func endAction() { actions.leave() }
 
-    // Only a fresh movement during an explicit action may wait for it.
-    // Never block the main actor, touch delivery or the focus coordinator.
-    func ready(_ check: DispatchCheck) -> Bool {
-        waitForAction(actions, until: check.deadline, while: check.current) == nil && check.current()
+    // A newer movement can wait behind a gesture without consuming its own
+    // window lookup budget or holding a worker thread. Never retarget it.
+    func schedule(_ context: ActionContext, on worker: DispatchQueue,
+                  perform: @escaping @Sendable (DispatchCheck) -> Void) {
+        actions.notify(queue: worker) {
+            guard context.isCurrent() else { return }
+            perform(DispatchCheck(context, .now() + .milliseconds(250)))
+        }
     }
 }
 
@@ -183,7 +200,7 @@ final class GestureActionDispatcher: Sendable {
     /// its one focus request with shortcuts, but never replay a late entry.
     func reserveOverview(_ entry: OverviewSwipeTracker.Entry, started: DispatchTime, excluded: Set<String>,
                          capture: @escaping CaptureOverview) -> @Sendable () -> Void {
-        hoverPriority.beginAction()
+        hoverPriority.beginAction(at: started)
         let original = actionState.withLock { $0 }
         // Input can change while the touch bridge hands off the capture.
         let input = CloseWindowEnvironment.inputStamp()
@@ -215,7 +232,7 @@ final class GestureActionDispatcher: Sendable {
                  canCommandClick: (@Sendable () -> Bool)? = nil) -> @Sendable () -> Void {
         // Keep chords in recognition order. Only pointer actions have a target that expires.
         let direct = if case .shortcut = action { true } else { false }
-        if !direct { hoverPriority.beginAction() }
+        if !direct { hoverPriority.beginAction(at: recognizedAt) }
         let deadline = direct ? DispatchTime.distantFuture : recognizedAt + actionLifetime
         let requiresOriginalForeground = action == .commandClick
         let original = actionState.withLock { $0 }

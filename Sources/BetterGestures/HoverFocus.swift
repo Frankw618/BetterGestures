@@ -21,7 +21,7 @@ final class HoverFocusController {
     private var excluded = Set<String>()
     private var input: CloseWindowEnvironment.InputStamp?
     private let deviceHover: DeviceHover?
-    private var interrupted: (dwell: PointerDwell<CGPoint>, stamp: CloseWindowEnvironment.InputStamp)?
+    private var interrupted: (dwell: PointerDwell<CGPoint>, initial: DeviceHover.Visit.Stamp, visit: DeviceHover.Visit)?
 
     init(focus: OverviewFocus, deviceHover: DeviceHover? = nil,
          priority: HoverPriority = HoverPriority(),
@@ -119,34 +119,45 @@ final class HoverFocusController {
             let saved = dwell
             let previous = input
             cancel()
-            let stamp = CloseWindowEnvironment.inputStamp()
-            deviceHover?.returnButton(isDown: true, stamp: stamp,
-                                      sender: event.cgEvent.map(TrackpadClickSource.sender(of:)) ?? 0)
-            if let previous, previous.leftDown == stamp.leftDown, previous.rightDown == stamp.rightDown,
-               previous.keyDown == stamp.keyDown {
-                interrupted = (saved, stamp)
+            // Record both edges even if a focused shortcut has retired the dwell.
+            let visit = deviceHover?.returnButton(isDown: true, stamp: CloseWindowEnvironment.inputStamp(),
+                                                  sender: event.cgEvent.map(TrackpadClickSource.sender(of:)) ?? 0)
+            if let previous, let visit, dwellRevision == priority.current {
+                interrupted = (saved, previous, visit)
             }
             return
         }
         if event.type == .otherMouseUp {
-            defer { interrupted = nil }
-            guard event.buttonNumber == 7, deviceHover?.returningToMac == true else { return }
-            let stamp = CloseWindowEnvironment.inputStamp()
-            deviceHover?.returnButton(isDown: false, stamp: stamp,
-                                      sender: event.cgEvent.map(TrackpadClickSource.sender(of:)) ?? 0)
-            guard var saved = interrupted, let timer, saved.stamp == stamp, dwellRevision == priority.current,
-                  let point = ShortcutRoutingPlatform.point, let due = saved.dwell.resume(at: point, now: .now())
-            else { return }
-            dwell = saved.dwell
-            input = saved.stamp
-            pending = true
-            timer.schedule(deadline: due)
+            guard event.buttonNumber == 7, let deviceHover, deviceHover.returningToMac,
+                  let visit = deviceHover.returnButton(isDown: false, stamp: CloseWindowEnvironment.inputStamp(),
+                                                       sender: event.cgEvent.map(TrackpadClickSource.sender(of:)) ?? 0),
+                  let saved = interrupted, saved.visit === visit, dwellRevision == priority.current
+            else { interrupted = nil; return }
+            let token = generation.withLock { $0 }
+            deviceHover.confirmReturn(visit, since: saved.initial) { [weak self] stamp in
+                guard let self, var saved = self.interrupted, saved.visit === visit else { return }
+                self.interrupted = nil
+                guard let stamp, let timer = self.timer, self.generation.withLock({ $0 == token }),
+                      self.dwellRevision == self.priority.current, NSEvent.pressedMouseButtons == 0,
+                      let point = ShortcutRoutingPlatform.point, let due = saved.dwell.resume(at: point, now: .now())
+                else { return }
+                self.dwell = saved.dwell
+                self.input = stamp
+                self.pending = true
+                timer.schedule(deadline: due)
+            }
             return
         }
+        guard event.type == .mouseMoved else { cancel(); return }
+        let movement = event.cgEvent
+        // An AppKit-only event may lack the underlying Quartz event. Keep
+        // the original timestamp in that case, never the callback time.
+        let timestamp = movement?.timestamp ?? 0
+        let uptime = timestamp > 0 ? timestamp : UInt64(exactly: (event.timestamp * 1e9).rounded(.down))
+        guard let uptime, let revision = priority.revision(forMotionAt: uptime),
+              let point = movement?.location ?? ShortcutRoutingPlatform.point else { return }
         interrupted = nil
-        guard event.type == .mouseMoved, let point = event.cgEvent?.location ?? ShortcutRoutingPlatform.point
-        else { cancel(); return }
-        move(to: point, actualMotion: true, revision: priority.current)
+        move(to: point, actualMotion: true, revision: revision)
     }
 
     private func move(to point: CGPoint, actualMotion: Bool, revision: UInt64) {
@@ -179,8 +190,7 @@ final class HoverFocusController {
                                         requiresOriginalForeground: false, recognizedAt: now) { [generation, priority] in
                 revision == priority.current && generation.withLock { $0 == token }
             }
-            let check = DispatchCheck(context, now + .milliseconds(250))
-            worker.async { [weak self, focus, priority] in
+            priority.schedule(context, on: worker) { [weak self, focus] check in
                 defer {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation.withLock({ $0 == token }) else { return }
@@ -188,7 +198,8 @@ final class HoverFocusController {
                         self.input = nil
                     }
                 }
-                guard priority.ready(check), ShortcutRoutingPlatform.point == point else { return }
+                guard check.current(), ShortcutRoutingPlatform.point == point,
+                      CloseWindowEnvironment.inputStamp() == input else { return }
                 focus.hover(at: point, check: check, input: input)
             }
         }

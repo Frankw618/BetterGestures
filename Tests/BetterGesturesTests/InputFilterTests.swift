@@ -401,6 +401,49 @@ struct InputFilterTests {
         #expect(calls.withLock { $0 } == [1])
     }
 
+    enum OtherPress: CaseIterable { case mouse, heldWhileDisabled, unknownDrag, lostRelease }
+
+    @Test(arguments: [CGMouseButton.left, .right], OtherPress.allCases)
+    func overlappingMouseCannotBorrowTheMappedClickException(button: CGMouseButton, other: OtherPress) throws {
+        let held = OSAllocatedUnfairLock(initialState: true)
+        let hardware: @Sendable (CGMouseButton) -> Bool = { $0 == button && held.withLock { $0 } }
+        let decisions = OSAllocatedUnfairLock(initialState: [Bool]())
+        let pipeline = TouchPipeline(captureAction: { _, context, _ in
+            let allowed = context.canCommandClick?() == true
+            decisions.withLock { $0.append(allowed) }
+            return { allowed ? .sent : .targetChanged }
+        }, hardwareButtonDown: hardware)
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerClick: .commandClick]))
+        let filter = InputFilter(handlePress: pipeline.handlePress, observeButtons: pipeline.observeButtons,
+                                 hardwareButtonDown: hardware)
+        filter.setClickDevices([100: 1])
+        filter.setCaptureClicks(other != .heldWhileDisabled)
+        let down: CGEventType = button == .left ? .leftMouseDown : .rightMouseDown
+        let drag: CGEventType = button == .left ? .leftMouseDragged : .rightMouseDragged
+        let up: CGEventType = button == .left ? .leftMouseUp : .rightMouseUp
+        let mouse = try clickEvent(sender: other == .unknownDrag ? 0 : 333, number: 11)
+        #expect(!filter.shouldDrop(other == .unknownDrag ? drag : down, mouse))
+        filter.setCaptureClicks(true)
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: 0.2 * Double($0), y: 0.5) }
+        func clickPad(at time: Double, number: Int64) throws {
+            let event = try clickEvent(number: number)
+            pipeline.handle(.init(timestamp: time, deviceID: 1, touches: fingers))
+            #expect(filter.shouldDrop(down, event))
+            #expect(filter.shouldDrop(up, event))
+            pipeline.handle(.init(timestamp: time + 0.05, deviceID: 1, touches: []))
+        }
+        try clickPad(at: 1, number: 12)
+        // Only the pad lifted. The mouse remains held and still vetoes a second click.
+        try clickPad(at: 2, number: 13)
+        #expect(decisions.withLock { $0 } == [false, false])
+        held.withLock { $0 = false }
+        if other == .lostRelease { filter.reconcileBlockedButtonsOnEventThread() }
+        else { #expect(!filter.shouldDrop(up, mouse)) }
+        held.withLock { $0 = true }
+        try clickPad(at: 3, number: 14)
+        #expect(decisions.withLock { $0 } == [false, false, true])
+    }
+
     @Test func capturedPressKeepsItsOriginalSendersThroughRescan() throws {
         let filter = makeFilter()
         filter.setClickDevices([100: 1, 101: 1])
