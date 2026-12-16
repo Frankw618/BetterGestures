@@ -51,7 +51,7 @@ struct OverviewFocus: Sendable {
 
     private func windowHint(_ snapshot: Snapshot, hit: CGWindowID?, check: DispatchCheck) -> WindowHint? {
         guard let hit, let target = snapshot.covering.first(where: { $0.id == hit }),
-              target.pid != check.context.frontmostPID, ShortcutRoutingPlatform.permits(target),
+              target.pid != getpid(), target.pid != check.context.frontmostPID, ShortcutRoutingPlatform.permits(target),
               ActionContext.windowOwnerDenial(target, excluded: check.context.excludedBundleIDs) == nil,
               check.current(), pointerIsLocal() else { return nil }
         let lookup = WindowLookup(until: check.deadline, canContinue: check.current)

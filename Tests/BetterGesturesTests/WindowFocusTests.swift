@@ -4,6 +4,48 @@ import os
 @testable import BetterGestures
 
 struct WindowFocusTests {
+    @Test func coordinatorHandsWindowWorkToMainAndResumesOnItsOwnQueue() async {
+        let queue = DispatchQueue(label: "test.local-window-coordinator")
+        let main = await withCheckedContinuation { completion in
+            queue.async {
+                dispatchPrecondition(condition: .notOnQueue(.main))
+                let request = MainWindowRequest(deadline: .now() + .seconds(2), isCurrent: { true })
+                let ranOnMain = request.onMain { Thread.isMainThread }
+                dispatchPrecondition(condition: .onQueue(queue))
+                completion.resume(returning: ranOnMain)
+            }
+        }
+        #expect(main == true)
+    }
+
+    @MainActor @Test func mainWindowCallsDoNotRequeueOrOutliveTheirDeadline() {
+        let direct = MainWindowRequest(deadline: .now() + .seconds(1), isCurrent: { true })
+        #expect(direct.onMain { Thread.isMainThread } == true)
+        let expired = MainWindowRequest(deadline: .now() - .milliseconds(1), isCurrent: { true })
+        let cancelled = MainWindowRequest(deadline: .now() + .seconds(1), isCurrent: { false })
+        for request in [expired, cancelled] {
+            let result: Bool? = request.onMain {
+                Issue.record("A retired request tried to order a window")
+                return true
+            }
+            #expect(result == nil)
+        }
+    }
+
+    @Test func anUnavailableLocalWindowCannotFallThroughToBackgroundAccessibility() async {
+        let passed = await Task.detached {
+            let local = PointerWindow(target: .init(id: .max, pid: getpid()),
+                                      until: .now() + .seconds(2), canContinue: { true })
+            guard !local.isFocused() else { return false }
+            return !local.focus(while: { true }, permitsActivation: {
+                Issue.record("A missing local window cannot be activated")
+                return false
+            }, willWrite: { _ in Issue.record("Unexpected local activation") },
+               missingSurface: { Issue.record("Local windows never fall back to a remote toolbar") })
+        }.value
+        #expect(passed)
+    }
+
     private final class Tree {
         var roles: [Int: WindowRead<String>] = [1: .value(kAXWindowRole), 2: .value(kAXSheetRole),
                                                3: .value(kAXTextFieldRole), 4: .value(kAXWindowRole)]

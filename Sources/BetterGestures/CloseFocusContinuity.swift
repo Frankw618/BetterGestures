@@ -99,25 +99,7 @@ final class CloseFocusContinuity: @unchecked Sendable {
     private let trail: OSAllocatedUnfairLock<CloseFocusTrail>
     private let registration: Registration
 
-    /// Each main-thread operation has its own budget. A successful registration
-    /// can survive this budget and supply an origin to a later gesture.
-    struct Request: Sendable {
-        let deadline: DispatchTime
-        let isCurrent: @Sendable () -> Bool
-
-        func current() -> Bool { DispatchTime.now() < deadline && isCurrent() }
-
-        func onMain<Value: Sendable>(_ operation: @escaping @MainActor @Sendable () -> Value?) -> Value? {
-            guard current() else { return nil }
-            let result: Value?
-            if Thread.isMainThread {
-                result = MainActor.assumeIsolated { operation() }
-            } else {
-                result = PendingWindowShortcut.captureOnMain(until: deadline, while: isCurrent, read: operation)()
-            }
-            return current() ? result : nil
-        }
-    }
+    typealias Request = MainWindowRequest
 
     // The CF reference is retained across queues; all observer-side AX queries on it run
     // on the main run loop. Continuity uses this frozen reference only for CFEqual.

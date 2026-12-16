@@ -444,6 +444,60 @@ struct WindowGeometry {
     }
 }
 
+/// A pending main-thread operation must expire with its originating action.
+/// A caller already on main never dispatches back to itself.
+struct MainWindowRequest: Sendable {
+    let deadline: DispatchTime
+    let isCurrent: @Sendable () -> Bool
+
+    func current() -> Bool { DispatchTime.now() < deadline && isCurrent() }
+
+    func onMain<Value: Sendable>(_ operation: @escaping @MainActor @Sendable () -> Value?) -> Value? {
+        guard current() else { return nil }
+        let result: Value?
+        if Thread.isMainThread {
+            result = MainActor.assumeIsolated { operation() }
+        } else {
+            result = PendingWindowShortcut.captureOnMain(until: deadline, while: isCurrent, read: operation)()
+        }
+        return current() ? result : nil
+    }
+}
+
+/// AX calls into our own process can synchronously invoke AppKit on the caller's
+/// thread. Use the captured window number directly on the main actor instead.
+struct LocalWindowFocus: Sendable {
+    let id: CGWindowID
+    let request: MainWindowRequest
+
+    @MainActor private func window() -> NSWindow? {
+        guard request.current(), let window = NSApp?.window(withWindowNumber: Int(id)),
+              window.isVisible, !window.isMiniaturized else { return nil }
+        return window
+    }
+
+    func result() -> WindowFocusResult {
+        request.onMain {
+            guard let window = self.window() else { return .targetUnavailable }
+            return window.isKeyWindow ? .matched : .different
+        } ?? .unavailable(.timedOut)
+    }
+
+    func activate(since input: CloseWindowEnvironment.InputStamp) -> Bool {
+        request.onMain {
+            guard let window = self.window(), CloseWindowEnvironment.inputStamp() == input,
+                  self.request.current() else { return false }
+            if window.isKeyWindow { return true }
+            window.makeKeyAndOrderFront(nil)
+            if !NSApp.isActive, self.request.current(), window.isVisible,
+               CloseWindowEnvironment.inputStamp() == input {
+                NSApp.activate()
+            }
+            return true
+        } == true
+    }
+}
+
 /// All routing uses the one window captured by AppKit. A key window usually needs only
 /// the system focused element's top-level surface and its WindowServer identity.
 final class PointerWindow {
@@ -487,9 +541,20 @@ final class PointerWindow {
                beforeRetry: (WindowFocusResult) -> Bool = { _ in true },
                willWrite: (ActivationWrite) -> Void = { _ in },
                missingSurface: () -> Void = {}) -> Bool {
+        if target.pid == getpid() {
+            // Keep coordinator callbacks on their original queue. Only AppKit
+            // access moves to main. Never fall back to the worker's AX writes.
+            let local = localFocus
+            return WindowFocus.ensure(isCurrent: isCurrent, readFocus: local.result, activate: {
+                let input = CloseWindowEnvironment.inputStamp()
+                guard permitsActivation(), isCurrent(), lookup.isCurrent else { return false }
+                willWrite(.makeMain)
+                return local.activate(since: input)
+            }, beforeRetry: { !Thread.isMainThread && beforeRetry($0) }, wait: lookup.waitForFocusPoll)
+        }
         // A native overview needs the target app itself in front. The keyboard
         // responder of another foreground app cannot establish that condition.
-        WindowFocus.ensure(isCurrent: isCurrent, initiallyDifferent: overviewForeground.map { $0 != target.pid } ?? false,
+        return WindowFocus.ensure(isCurrent: isCurrent, initiallyDifferent: overviewForeground.map { $0 != target.pid } ?? false,
                            readFocus: focusResult, activate: {
             guard let surface = activationSurface(preparedWindow) else { missingSurface(); return false }
             guard let window = containingWindow(for: surface) else { return false }
@@ -522,7 +587,14 @@ final class PointerWindow {
         }
     }
 
-    func isFocused() -> Bool { focusResult() == .matched }
+    private var localFocus: LocalWindowFocus {
+        LocalWindowFocus(id: target.id, request: .init(deadline: lookup.deadline, isCurrent: lookup.canContinue))
+    }
+
+    func isFocused() -> Bool {
+        if target.pid == getpid() { return localFocus.result() == .matched }
+        return focusResult() == .matched
+    }
 
     private func focusResult() -> WindowFocusResult {
         WindowFocus.evaluate(matches: { targetMatch($0.element) != nil }, systemFocus: lookup.systemFocusedElement,
