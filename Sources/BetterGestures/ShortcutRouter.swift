@@ -76,12 +76,12 @@ struct ShortcutRouter: Sendable {
 
     private enum FocusedTarget: Sendable {
         case direct(Window, QueuedWindowSelection)
-        case toolbar(ToolbarWindowBinding, originalKey: Window?)
+        case toolbar(ToolbarWindowBinding, originalKey: Window?, sampledInput: InputStamp)
 
         var window: Window {
             switch self {
             case .direct(let window, _): return window
-            case .toolbar(let binding, _): return binding.host
+            case .toolbar(let binding, _, _): return binding.host
             }
         }
 
@@ -98,7 +98,7 @@ struct ShortcutRouter: Sendable {
                                         keyboardWindow: env.focusedWindow,
                                         selectedWindow: { QueuedWindowSelection.selectedWindow(in: front, check: check) }),
                       CloseWindowEnvironment.inputStamp() == before else { return check.reject(.targetChanged) }
-            case .toolbar(let binding, let originalKey):
+            case .toolbar(let binding, let originalKey, _):
                 guard let front = env.foregroundPID(), front == check.context.frontmostPID || front == binding.host.pid,
                       binding.isCurrent(until: check.deadline, while: check.current) else { return check.reject(.targetChanged) }
                 let key = env.focusedWindow()
@@ -177,9 +177,10 @@ struct ShortcutRouter: Sendable {
                                                                  until: limit, while: current) else { return .success(.direct(raw, selected)) }
                 let env = CloseWindowEnvironment(target: binding.host, until: limit, canContinue: current)
                 let originalKey = env.focusedWindow()
-                guard inventory.visible.contains(binding.host), CloseWindowEnvironment.inputStamp() == input,
+                let sampled = CloseWindowEnvironment.inputStamp()
+                guard inventory.visible.contains(binding.host),
                       env.foregroundPID() == check.context.frontmostPID, current() else { return .failure(.changed) }
-                return .success(.toolbar(binding, originalKey: originalKey))
+                return .success(.toolbar(binding, originalKey: originalKey, sampledInput: sampled))
             }
         }
         return {
@@ -195,7 +196,14 @@ struct ShortcutRouter: Sendable {
             case .failure(.changed):
                 check.context.trace?.mark("hit.changed")
                 return check.outcome(false, otherwise: .targetChanged)
-            case .success(let route): return sendFocused(shortcut, to: route, input: input, check: check)
+            case .success(let route):
+                // Toolbar capture can finish on either side of the helper's
+                // button pair. No other intervening input is allowed.
+                let completed = check.context.completedDeviceInput(input)
+                if case .toolbar(_, _, let sampled) = route, sampled != input && sampled != completed {
+                    return .targetChanged
+                }
+                return sendFocused(shortcut, to: route, input: completed, check: check)
             }
         }
     }

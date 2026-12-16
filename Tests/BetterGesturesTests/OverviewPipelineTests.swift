@@ -520,4 +520,45 @@ extension OverviewPipelineTests {
         pipeline.handle(frame(5))
         #expect(record.captures.withLock { $0.count } == 1)
     }
+
+    @Test(arguments: [3, 4], [true, false])
+    func interruptedTipTapRequiresAFullVerticalSwipe(firstGroup: Int, up: Bool) {
+        let record = Recorder(), pipeline = record.pipeline(focusAtContact: true)
+        pipeline.apply(.init(enabled: true, bindings: [.tipTapRight: .shortcut(.commandW), .threeFingerTap: .commandClick],
+                             frontmostPID: 11, overview: bindings))
+        func send(_ i: Int, _ count: Int, _ displacement: Double = 0) {
+            var input = frame(i, count, up ? displacement : -displacement)
+            if i > 1 { input.timestamp += 0.2 }
+            pipeline.handle(input)
+        }
+        send(1, 1)
+        send(2, 2)
+        send(3, firstGroup)
+        #expect(pipeline.latestEventID() == 1) // Extra fingers cancelled the one-anchor candidate.
+        send(4, 4)
+        send(5, 4, 0.004)
+        #expect(record.captures.withLock { $0.isEmpty })
+        send(6, 4, 0.018)
+        send(7, 5, 0.020)
+        send(8, 0)
+        #expect(record.captures.withLock { $0.map(\.destination) } == [up ? .missionControl : .appExpose])
+        #expect(record.gestures.withLock { $0.isEmpty })
+        send(9, 4)
+        #expect(record.captures.withLock { $0.last?.destination } == .onContact)
+    }
+
+    @Test func anIsolatedEdgeStillVetoesAnInterruptedTipTap() {
+        let record = Recorder(), pipeline = record.pipeline(focusAtContact: true)
+        pipeline.apply(.init(enabled: true, bindings: [.tipTapRight: .commandClick], frontmostPID: 11, overview: bindings))
+        pipeline.handle(frame(1, 1))
+        for i in 2...4 {
+            var input = frame(i, i == 2 ? 2 : 4, i == 4 ? 0.02 : 0)
+            input.timestamp += 0.2
+            if i >= 3 { input.touches[3].x = 0.98 }
+            pipeline.handle(input)
+        }
+        #expect(pipeline.latestEventID() == 1)
+        #expect(record.captures.withLock { $0.isEmpty })
+        #expect(record.gestures.withLock { $0.isEmpty })
+    }
 }

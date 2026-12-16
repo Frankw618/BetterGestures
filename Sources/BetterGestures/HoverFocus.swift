@@ -8,6 +8,8 @@ final class HoverFocusController {
     private let focus: OverviewFocus
     private let worker = DispatchQueue(label: "dev.ozberk.BetterGestures.hover", qos: .userInitiated)
     private let generation = OSAllocatedUnfairLock(initialState: UInt64(0))
+    private let priority: HoverPriority
+    private var dwellRevision: UInt64 = 0
     typealias Install = @MainActor (@escaping @MainActor (NSEvent) -> Void) -> (() -> Void)?
     private let install: Install
     private var uninstall: (() -> Void)?
@@ -22,8 +24,10 @@ final class HoverFocusController {
     private var interrupted: (dwell: PointerDwell<CGPoint>, stamp: CloseWindowEnvironment.InputStamp)?
 
     init(focus: OverviewFocus, deviceHover: DeviceHover? = nil,
+         priority: HoverPriority = HoverPriority(),
          install: @escaping Install = HoverFocusController.installMonitors) {
         self.focus = focus
+        self.priority = priority
         self.deviceHover = deviceHover
         self.install = install
     }
@@ -99,12 +103,13 @@ final class HoverFocusController {
         timer = nil
     }
 
-    func pointerReturned() {
+    func pointerReturned(revision: UInt64) {
         // The first movement on Mac can precede reinstallation of the
         // monitors. Start the same dwell even if the user stops at the edge.
         guard timer != nil, NSEvent.pressedMouseButtons == 0,
               let point = ShortcutRoutingPlatform.point else { return }
-        move(to: point, actualMotion: false)
+        guard revision == priority.current else { return }
+        move(to: point, actualMotion: false, revision: revision)
     }
 
     private func receive(_ event: NSEvent) {
@@ -115,6 +120,8 @@ final class HoverFocusController {
             let previous = input
             cancel()
             let stamp = CloseWindowEnvironment.inputStamp()
+            deviceHover?.returnButton(isDown: true, stamp: stamp,
+                                      sender: event.cgEvent.map(TrackpadClickSource.sender(of:)) ?? 0)
             if let previous, previous.leftDown == stamp.leftDown, previous.rightDown == stamp.rightDown,
                previous.keyDown == stamp.keyDown {
                 interrupted = (saved, stamp)
@@ -123,8 +130,11 @@ final class HoverFocusController {
         }
         if event.type == .otherMouseUp {
             defer { interrupted = nil }
-            guard event.buttonNumber == 7, var saved = interrupted, let timer, deviceHover?.returningToMac == true,
-                  saved.stamp == CloseWindowEnvironment.inputStamp(),
+            guard event.buttonNumber == 7, deviceHover?.returningToMac == true else { return }
+            let stamp = CloseWindowEnvironment.inputStamp()
+            deviceHover?.returnButton(isDown: false, stamp: stamp,
+                                      sender: event.cgEvent.map(TrackpadClickSource.sender(of:)) ?? 0)
+            guard var saved = interrupted, let timer, saved.stamp == stamp, dwellRevision == priority.current,
                   let point = ShortcutRoutingPlatform.point, let due = saved.dwell.resume(at: point, now: .now())
             else { return }
             dwell = saved.dwell
@@ -136,13 +146,14 @@ final class HoverFocusController {
         interrupted = nil
         guard event.type == .mouseMoved, let point = event.cgEvent?.location ?? ShortcutRoutingPlatform.point
         else { cancel(); return }
-        move(to: point, actualMotion: true)
+        move(to: point, actualMotion: true, revision: priority.current)
     }
 
-    private func move(to point: CGPoint, actualMotion: Bool) {
+    private func move(to point: CGPoint, actualMotion: Bool, revision: UInt64) {
         guard let timer, point.x.isFinite, point.y.isFinite else { cancel(); return }
         let now = DispatchTime.now()
         guard let due = dwell.move(to: point, at: now, delay: delay) else { return }
+        dwellRevision = revision
         if actualMotion { deviceHover?.pointerMoved(at: now) }
         generation.withLock { $0 &+= 1 }
         input = CloseWindowEnvironment.inputStamp()
@@ -160,14 +171,16 @@ final class HoverFocusController {
         case .wait(let next): timer.schedule(deadline: next)
         case .focus(let point):
             pending = false
-            guard let input, let front = ActionContext.foreground().0, NSEvent.pressedMouseButtons == 0 else { return }
+            let revision = dwellRevision
+            guard revision == priority.current, let input,
+                  let front = ActionContext.foreground().0, NSEvent.pressedMouseButtons == 0 else { return }
             let token = generation.withLock { $0 }
             let context = ActionContext(excludedBundleIDs: excluded, frontmostPID: front,
-                                        requiresOriginalForeground: false, recognizedAt: now) { [generation] in
-                generation.withLock { $0 == token }
+                                        requiresOriginalForeground: false, recognizedAt: now) { [generation, priority] in
+                revision == priority.current && generation.withLock { $0 == token }
             }
             let check = DispatchCheck(context, now + .milliseconds(250))
-            worker.async { [weak self, focus] in
+            worker.async { [weak self, focus, priority] in
                 defer {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.generation.withLock({ $0 == token }) else { return }
@@ -175,7 +188,7 @@ final class HoverFocusController {
                         self.input = nil
                     }
                 }
-                guard check.current(), ShortcutRoutingPlatform.point == point else { return }
+                guard priority.ready(check), ShortcutRoutingPlatform.point == point else { return }
                 focus.hover(at: point, check: check, input: input)
             }
         }

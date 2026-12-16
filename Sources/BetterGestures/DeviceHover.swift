@@ -1,5 +1,6 @@
 import Foundation
 import GestureCore
+import IOKit
 import os
 
 /// Universal Control exposes a device boundary, with no coordinates on the
@@ -10,6 +11,15 @@ final class DeviceHover: Sendable {
     typealias Request = @Sendable (Bool, UInt64, @escaping @Sendable () -> Bool, @escaping @Sendable (Bool) -> Void) -> Void
 
     final class Visit: Sendable {
+        typealias Stamp = CloseWindowEnvironment.InputStamp
+
+        /// A real mouse can also have a button 8. Only one complete pair
+        /// from the return request's virtual pointer may explain an extra
+        /// otherMouseDown between window capture and dispatch.
+        private enum Button {
+            case none, down(UInt64, Stamp), up(UInt64, Stamp), invalid
+        }
+        private let button = OSAllocatedUnfairLock(initialState: Button.none)
         fileprivate let finished = DispatchGroup()
         fileprivate let confirmed = OSAllocatedUnfairLock(initialState: false)
         let handoff: DeviceFocus.Handoff
@@ -26,6 +36,41 @@ final class DeviceHover: Sendable {
             let limit = min(deadline, context.recognizedAt + KeyboardBridge.lifetimeInterval)
             if let failure = waitForAction(finished, until: limit, while: context.isCurrent) { return failure }
             return confirmed.withLock { $0 } ? nil : .cancelled
+        }
+
+        fileprivate func recordButton(isDown: Bool, stamp: Stamp, sender: UInt64) {
+            button.withLock { state in
+                switch (state, isDown) {
+                case (.none, true) where sender != 0: state = .down(sender, stamp)
+                case (.down(sender, stamp), false): state = .up(sender, stamp)
+                default: state = .invalid
+                }
+            }
+        }
+
+        func completedDeviceInput(_ initial: Stamp) -> Stamp {
+            completedDeviceInput(initial, current: CloseWindowEnvironment.inputStamp, isVirtual: Self.isVirtualPointer)
+        }
+
+        func completedDeviceInput(_ initial: Stamp, current: () -> Stamp, isVirtual: (UInt64) -> Bool) -> Stamp {
+            guard !remote, confirmed.withLock({ $0 }),
+                  case .up(let sender, let edge) = button.withLock({ $0 }),
+                  edge.leftDown == initial.leftDown, edge.rightDown == initial.rightDown,
+                  edge.keyDown == initial.keyDown, edge.otherDown == initial.otherDown &+ 1,
+                  isVirtual(sender), current() == edge else { return initial }
+            return edge
+        }
+
+        /// Only the sender worker looks up this one device, after settlement
+        /// and outside both locks. Its HID interface and event service expose
+        /// the same DriverKit serial as the virtual pointing device.
+        private static func isVirtualPointer(_ sender: UInt64) -> Bool {
+            let service = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(sender))
+            guard service != 0 else { return false }
+            defer { IOObjectRelease(service) }
+            let serial = IORegistryEntryCreateCFProperty(service, "SerialNumber" as CFString,
+                                                         kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+            return serial == "pqrs.org:Karabiner-DriverKit-VirtualHIDPointing"
         }
     }
 
@@ -69,6 +114,13 @@ final class DeviceHover: Sendable {
     var enabled: Bool { state.withLock { $0.delay != nil } }
     var pending: Visit? { state.withLock { $0.visit } }
     var returningToMac: Bool { state.withLock { $0.visit?.remote == false && $0.submitted != nil } }
+
+    func returnButton(isDown: Bool, stamp: Visit.Stamp, sender: UInt64) {
+        state.withLock { s in
+            guard s.claimed, s.visit?.remote == false else { return }
+            s.visit?.recordButton(isDown: isDown, stamp: stamp, sender: sender)
+        }
+    }
 
     /// Sample policy and the matching wait together. A crossing on the other
     /// device must never be allowed to release this shortcut.

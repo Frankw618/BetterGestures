@@ -7,13 +7,14 @@ import Synchronization
 /// motion. Only the time of a nonzero relative X/Y sample leaves this object.
 @MainActor
 final class MouseMotionMonitor {
-    enum Status { case disabled, permissionRequired, noMouse, unavailable, ready }
+    enum Status { case disabled, permissionRequired, noMouse, unavailable, unsupported, ready }
     typealias Moved = @Sendable (DispatchTime) -> Void
 
     /// Device discovery is separate from opening a mouse. This also lets the
     /// tests exercise permission changes without touching user devices.
     @MainActor protocol Session: AnyObject {
         var status: Status { get }
+        func retryFailedDevices(at now: TimeInterval)
         func stop()
     }
 
@@ -39,14 +40,15 @@ final class MouseMotionMonitor {
     }
 
     @discardableResult
-    func configure(enabled: Bool) -> Bool {
+    func configure(enabled: Bool, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard enabled, access() else {
             session?.stop()
             session = nil
             inactive = enabled ? .permissionRequired : .disabled
             return false
         }
-        if session == nil { session = start() }
+        if let session { session.retryFailedDevices(at: now) }
+        else { session = start() }
         inactive = .unavailable
         return status == .ready
     }
@@ -84,24 +86,93 @@ final class MouseMotionMonitor {
         }
     }
 
-    @MainActor
-    private final class Devices: Session {
-        private let manager = IOHIDManagerCreate(nil, IOHIDManagerOptions.independentDevices.rawValue)
-        private let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.mouse-motion", qos: .userInteractive)
-        private let moved: Moved
-        private var streams = [IOHIDDevice: Stream]()
-        private var unavailable = Set<IOHIDDevice>()
+    enum OpenError: Error {
+        case unavailable, unsupported, permissionRequired
+
+        init?(_ result: IOReturn) {
+            switch result {
+            case kIOReturnSuccess: return nil
+            case kIOReturnUnsupported, kIOReturnUnsupportedMode: self = .unsupported
+            case kIOReturnNotPermitted, kIOReturnNotPrivileged: self = .permissionRequired
+            default: self = .unavailable
+            }
+        }
+    }
+
+    /// The app's status poll drives only failed opens. A healthy stream stays
+    /// attached until removal, and each new attachment gets a fresh retry delay.
+    @MainActor final class DeviceStreams<Device: Hashable>: Session {
+        private let open: (Device) -> Result<Stream, OpenError>
+        private let close: (Device) -> Void
+        private var streams = [Device: Stream]()
+        private var failures = [Device: (reason: OpenError, retry: RetryDelay)]()
+
+        init(open: @escaping (Device) -> Result<Stream, OpenError>, close: @escaping (Device) -> Void) {
+            self.open = open
+            self.close = close
+        }
+
         var status: Status {
-            if !unavailable.isEmpty { return .unavailable }
+            if failures.values.contains(where: { $0.reason == .permissionRequired }) { return .permissionRequired }
+            if failures.values.contains(where: { $0.reason == .unavailable }) { return .unavailable }
+            if !failures.isEmpty { return .unsupported }
             return streams.isEmpty ? .noMouse : .ready
         }
 
-        private static let axes = [kHIDUsage_GD_X, kHIDUsage_GD_Y].map {
+        func attach(_ device: Device, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            guard streams[device] == nil, failures[device] == nil else { return }
+            connect(device, retry: RetryDelay(), at: now)
+        }
+
+        func retryFailedDevices(at now: TimeInterval) {
+            for (device, failure) in failures where failure.reason == .unavailable && failure.retry.isDue(at: now) {
+                connect(device, retry: failure.retry, at: now)
+            }
+        }
+
+        private func connect(_ device: Device, retry: RetryDelay, at now: TimeInterval) {
+            switch open(device) {
+            case .success(let stream):
+                failures[device] = nil
+                streams[device] = stream
+            case .failure(let reason):
+                var next = retry
+                if reason == .unavailable { next.failed(at: now) }
+                failures[device] = (reason, next)
+            }
+        }
+
+        func detach(_ device: Device) {
+            failures[device] = nil
+            guard let stream = streams.removeValue(forKey: device) else { return }
+            stream.stop()
+            close(device)
+        }
+
+        func stop() {
+            for device in streams.keys { detach(device) }
+            failures.removeAll()
+        }
+    }
+
+    @MainActor
+    private final class Devices: Session {
+        private let manager = IOHIDManagerCreate(nil, IOHIDManagerOptions.independentDevices.rawValue)
+        private let streams: DeviceStreams<IOHIDDevice>
+        var status: Status { streams.status }
+        func retryFailedDevices(at now: TimeInterval) { streams.retryFailedDevices(at: now) }
+
+        private static let requiredAxes = [kHIDUsage_GD_X, kHIDUsage_GD_Y]
+        private static let axes = requiredAxes.map {
             [kIOHIDElementUsagePageKey: kHIDPage_GenericDesktop, kIOHIDElementUsageKey: $0]
         }
 
         init(moved: @escaping Moved) {
-            self.moved = moved
+            let queue = DispatchQueue(label: "dev.ozberk.BetterGestures.mouse-motion", qos: .userInteractive)
+            streams = DeviceStreams(open: { Self.open($0, queue: queue, moved: moved) }, close: { device in
+                IOHIDDeviceClose(device, 0)
+                IOHIDDeviceCancel(device)
+            })
             let match = [kHIDUsage_GD_Mouse, kHIDUsage_GD_Pointer].map {
                 [kIOHIDDeviceUsagePageKey: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey: $0]
             }
@@ -113,14 +184,13 @@ final class MouseMotionMonitor {
             }, context)
             IOHIDManagerRegisterDeviceRemovalCallback(manager, { raw, _, _, device in
                 guard let raw else { return }
-                MainActor.assumeIsolated { Unmanaged<Devices>.fromOpaque(raw).takeUnretainedValue().detach(device) }
+                MainActor.assumeIsolated { Unmanaged<Devices>.fromOpaque(raw).takeUnretainedValue().streams.detach(device) }
             }, context)
             IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             for device in IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? [] { attach(device) }
         }
 
         private func attach(_ device: IOHIDDevice) {
-            guard streams[device] == nil else { return }
             func property(_ key: String) -> AnyObject? { IOHIDDeviceGetProperty(device, key as CFString) }
             guard MouseMotionMonitor.accepts(
                 builtIn: (property(kIOHIDBuiltInKey) as? NSNumber)?.boolValue == true,
@@ -128,22 +198,29 @@ final class MouseMotionMonitor {
                 vendor: property(kIOHIDVendorIDKey) as? Int, product: property(kIOHIDProductIDKey) as? Int,
                 name: property(kIOHIDProductKey) as? String, transport: property(kIOHIDTransportKey) as? String)
             else { return }
-            guard Self.axes.allSatisfy({ axis in
-                guard let elements = IOHIDDeviceCopyMatchingElements(device, axis as CFDictionary, 0) as? [IOHIDElement]
-                else { return false }
-                return elements.contains(where: IOHIDElementIsRelative)
-            }), MouseMotionMonitor.permitted(), IOHIDDeviceOpen(device, 0) == kIOReturnSuccess else {
-                unavailable.insert(device)
-                return
+            streams.attach(device)
+        }
+
+        private static func open(_ device: IOHIDDevice, queue: DispatchQueue, moved: @escaping Moved)
+            -> Result<Stream, OpenError> {
+            // A failed descriptor read is retryable. A complete descriptor
+            // without both relative axes will not change until reattachment.
+            guard let elements = IOHIDDeviceCopyMatchingElements(device, nil, 0) as? [IOHIDElement] else {
+                return .failure(.unavailable)
             }
-            unavailable.remove(device)
+            guard requiredAxes.allSatisfy({ axis in
+                elements.contains { IOHIDElementGetUsagePage($0) == kHIDPage_GenericDesktop &&
+                    IOHIDElementGetUsage($0) == axis && IOHIDElementIsRelative($0) }
+            }) else { return .failure(.unsupported) }
+            guard MouseMotionMonitor.permitted() else { return .failure(.permissionRequired) }
+            if let error = OpenError(IOHIDDeviceOpen(device, 0)) { return .failure(error) }
             let stream = Stream(moved: moved)
-            streams[device] = stream
             IOHIDDeviceSetInputValueMatchingMultiple(device, Self.axes as CFArray)
             IOHIDDeviceRegisterInputValueCallback(device, Stream.input, Unmanaged.passUnretained(stream).toOpaque())
             IOHIDDeviceSetDispatchQueue(device, queue)
             Self.retainUntilCancellation(device, stream)
             IOHIDDeviceActivate(device)
+            return .success(stream)
         }
 
         // The HID queue invokes this block after its last input callback.
@@ -152,20 +229,11 @@ final class MouseMotionMonitor {
             IOHIDDeviceSetCancelHandler(device) { withExtendedLifetime((device, stream)) {} }
         }
 
-        private func detach(_ device: IOHIDDevice) {
-            unavailable.remove(device)
-            guard let stream = streams.removeValue(forKey: device) else { return }
-            stream.stop()
-            IOHIDDeviceClose(device, 0)
-            IOHIDDeviceCancel(device)
-        }
-
         func stop() {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerRegisterDeviceMatchingCallback(manager, nil, nil)
             IOHIDManagerRegisterDeviceRemovalCallback(manager, nil, nil)
-            for device in streams.keys { detach(device) }
-            unavailable.removeAll()
+            streams.stop()
         }
     }
 }

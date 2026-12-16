@@ -17,19 +17,23 @@ struct UniversalKeyboard: Sendable {
         let pending = OSAllocatedUnfairLock<(timestamp: UInt64, target: KeyboardBridge.Target)?>(initialState: nil)
         return ShortcutSender(prepare: { action, context, deadline in
             guard let state = focus() else { return { .deviceUnknown } }
-            func prepareLocal(requiring input: DeviceFocus) -> ShortcutSender.Prepared {
+            func prepareLocal(requiring input: DeviceFocus, waiting: DeviceHover.Visit? = nil) -> ShortcutSender.Prepared {
                 let ownsInput: @Sendable () -> Bool = {
-                    guard let live = focus(), !live.contains(input) else { return false }
-                    return input != .keyboard || hover?.enabled != true || !live.pointerIsRemote
+                    guard let live = focus() else { return false }
+                    return live.isDisjoint(with: input)
                 }
                 var localContext = context
-                if input == .keyboard {
+                if case .shortcut = action {
                     localContext.localDeviceIsCurrent = { ownsInput() && context.isCurrent() }
                 } else {
                     localContext.localDeviceIsCurrent = ownsInput
+                    if let waiting { localContext.completedDeviceInput = waiting.completedDeviceInput }
                 }
+                // Freeze a focused window now, before waiting for the keyboard.
+                // A later pointer movement must never retarget this shortcut.
                 let post = local.prepare(action, localContext, deadline)
                 return {
+                    if let stopped = waiting?.wait(for: context, until: deadline) { return stopped }
                     // The device state can change before its notification runs.
                     guard ownsInput() else { return .cancelled }
                     guard context.isCurrent() else { return context.cancellation }
@@ -43,28 +47,27 @@ struct UniversalKeyboard: Sendable {
             case .commandClick:
                 guard !state.pointerIsRemote else { return { .remoteUnsupported } }
                 return prepareLocal(requiring: .pointer)
-            case .focusedShortcut(let shortcut):
-                guard state.pointerIsRemote else { return prepareLocal(requiring: .pointer) }
-                target = state.keyboardIsRemote ? .focused : .handoff
-                waiting = nil
-                key = shortcut
-            case .shortcut(let shortcut):
+            case .focusedShortcut(let shortcut), .shortcut(let shortcut):
+                // Hover owns the device crossing. A focused gesture still owns
+                // its exact Mac window, but cannot submit a second side button.
                 let route = hover?.routing(for: state)
-                let followsPointer = route?.enabled == true
+                let hovering = route?.enabled == true
                 waiting = route?.wait
-                if followsPointer && state.handoff != nil && waiting == nil {
-                    return { state.pointerIsRemote ? .remoteHandoffFailed : .cancelled }
-                }
-                let remote = followsPointer ? state.pointerIsRemote : state.keyboardIsRemote
-                if !remote {
-                    let localPost = prepareLocal(requiring: .keyboard)
-                    guard let waiting else { return localPost }
-                    return {
-                        if let stopped = waiting.wait(for: context, until: deadline) { return stopped }
-                        return localPost()
+                if hovering {
+                    if state.handoff != nil && waiting == nil {
+                        return { state.pointerIsRemote ? .remoteHandoffFailed : .cancelled }
                     }
+                    guard state.pointerIsRemote else {
+                        return prepareLocal(requiring: [.pointer, .keyboard], waiting: waiting)
+                    }
+                    target = .focused
+                } else if case .focusedShortcut = action {
+                    guard state.pointerIsRemote else { return prepareLocal(requiring: .pointer) }
+                    target = state.keyboardIsRemote ? .focused : .handoff
+                } else {
+                    guard state.keyboardIsRemote else { return prepareLocal(requiring: .keyboard) }
+                    target = .keyboard
                 }
-                target = followsPointer ? .focused : .keyboard
                 key = shortcut
             }
 

@@ -32,7 +32,6 @@ final class AppState {
             guard hoverFocus != oldValue else { return }
             hoverFocus.saveChanges(from: oldValue, to: .standard)
             if hoverFocus.enabled != oldValue.enabled {
-                overviewBindings = effectiveOverview
                 sync()
             } else {
                 syncHover()
@@ -99,7 +98,7 @@ final class AppState {
     @ObservationIgnored private let deviceFocus: DeviceFocusMonitor
     @ObservationIgnored private let deviceHover: DeviceHover
     @ObservationIgnored private let mouseMotion: MouseMotionMonitor
-    @ObservationIgnored private var mouseStatus: MouseMotionMonitor.Status = .disabled
+    private(set) var mouseStatus: MouseMotionMonitor.Status = .disabled
     @ObservationIgnored private let nativeDrag: NativeDragController
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private let keyboardConnection: KeyboardConnection
@@ -111,8 +110,7 @@ final class AppState {
         dragPointerIsLocal: deviceFocus.pointerIsLocal)
     @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
         source: TouchSource(prepare: { [pipeline, deviceHover] frame in
-            deviceHover.track(frame)
-            return pipeline.prepare(frame)
+            pipeline.prepare(frame) { deviceHover.track($0) }
         }, beginDrain: pipeline.beginDeviceDrain, reset: { [pipeline, deviceHover] in
             deviceHover.resetTracking()
             pipeline.reset()
@@ -140,9 +138,11 @@ final class AppState {
                                          hover: handoff)
         let coordinator = CloseWindowCoordinator()
         let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: monitor.pointerIsLocal)
-        hoverController = HoverFocusController(focus: overview, deviceHover: handoff)
-        pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
-                                 focusOverview: overview.capture, preflightOverview: overview.preflight)
+        let pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
+                                     focusOverview: overview.capture, preflightOverview: overview.preflight)
+        self.pipeline = pipeline
+        let priority = pipeline.hoverPriority
+        hoverController = HoverFocusController(focus: overview, deviceHover: handoff, priority: priority)
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
         isEnabled = initial.enabled
         isDebug = initial.debug
@@ -175,7 +175,7 @@ final class AppState {
                 MainActor.assumeIsolated { self?.refreshOverviewBindings() }
             }
         }
-        overviewBindings = effectiveOverview
+        overviewBindings = overviewFocus.bindings()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak hoverController] _ in
@@ -236,6 +236,7 @@ final class AppState {
             // A wake-time status refresh updates device state but cannot
             // masquerade as movement after the main queue re-enables Hover.
             let returned = change.resumesLocalHover(enabled: handoff?.enabled == true)
+            let revision = priority.current
             // Deliver both edges of a quick return in the monitor's order.
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -243,7 +244,7 @@ final class AppState {
                 self.syncNativeDrag(focus: change.current)
                 if remote != false { self.hoverController.cancel() }
                 self.syncHover()
-                if returned && !self.sleeping { self.hoverController.pointerReturned() }
+                if returned && !self.sleeping { self.hoverController.pointerReturned(revision: revision) }
             }
         }
         reloadConfig()
@@ -285,8 +286,8 @@ final class AppState {
     func reloadConfig() {
         editor.reload()
         sync()
-        let summary = "\(bindings.count) gestures loaded"
-        print("[config] \(summary)")
+        let summary = "\(activeBindings.count) gestures loaded"
+        print("[config] \(summary)\n[config] \(inactiveBindings.count) gestures paused")
         Self.log.notice("\(summary, privacy: .public)")
         // A parsing error can contain arbitrary text from the user's configuration.
         if let configError {
@@ -394,12 +395,8 @@ final class AppState {
         if afterWake { keyboardConnection.refreshAfterWake() }
     }
 
-    private var effectiveOverview: OverviewBindings {
-        hoverFocus.enabled ? .init() : overviewFocus.bindings()
-    }
-
     private func refreshOverviewBindings() {
-        let updated = effectiveOverview
+        let updated = overviewFocus.bindings()
         guard updated != overviewBindings else { return }
         overviewBindings = updated
         pipeline.updateOverviewBindings(updated)
@@ -470,15 +467,14 @@ final class AppState {
 
     /// Pass the same effective click and drag policy to the recognizer and the event filter.
     private func sync() {
-        var settings = TouchPipeline.Settings(
+        let settings = TouchPipeline.Settings(
             enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
             bindings: activeBindings, excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
             frontmostExcluded: isFrontmostExcluded,
             optimizeThreeFingerDrag: dragPreferences.optimizeOnMac && nativeThreeFingerDragEnabled,
             nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled, overview: overviewBindings,
-            restoreFocusAfterClose: restoreFocusAfterClose)
-        hoverFocus.apply(to: &settings)
+            restoreFocusAfterClose: restoreFocusAfterClose, hoverEnabled: hoverFocus.enabled)
         pipeline.apply(settings)
         syncHover()
         let hasFocusedShortcut = settings.bindings.values.contains { action in

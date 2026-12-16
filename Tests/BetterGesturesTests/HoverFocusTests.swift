@@ -114,72 +114,57 @@ struct HoverFocusTests {
         #expect(dwell.wake(at: start + .seconds(8)) == .focus(.zero))
     }
 
-    @Test func hoverKeepsTheFiveMappingsButUsesKeyboardOwnership() throws {
-        try withPreferences { defaults in
-            let saved: [GestureCore.Gesture: GestureAction] = [
-                .threeFingerTap: .commandClick,
-                .tipTapLeft: try .init(parsing: "focus+cmd+["),
-                .tipTapRight: try .init(parsing: "focus+cmd+]"),
-                .twoAnchorTipTapLeft: .focusedShortcut(.commandW),
-                .twoAnchorTipTapRight: try .init(parsing: "focus+cmd+t")
-            ]
-            var prefs = HoverFocusPreferences(defaults: defaults)
-            func snapshot() -> TouchPipeline.Settings {
-                var settings = TouchPipeline.Settings(bindings: saved)
-                prefs.apply(to: &settings)
-                return settings
-            }
-            #expect(snapshot().bindings == saved)
-            prefs.enabled = true
-            let effective = snapshot().bindings
-            #expect(!snapshot().restoreFocusAfterClose)
-            #expect(snapshot().pausedFocusGestures == Set(saved.keys).subtracting([.threeFingerTap]))
-            #expect(effective.count == saved.count)
-            for (gesture, action) in saved {
-                if case .focusedShortcut(let key) = action { #expect(effective[gesture] == .shortcut(key)) }
-                else { #expect(effective[gesture] == .commandClick) }
-            }
-            #expect(effective[.twoAnchorTipTapLeft]?.isPointerClose == false)
-            prefs.enabled = false
-            #expect(snapshot().bindings == saved)
-            #expect(snapshot().restoreFocusAfterClose && snapshot().pausedFocusGestures.isEmpty)
-            #expect(saved[.twoAnchorTipTapLeft]?.isPointerClose == true)
-        }
-    }
-}
-
-extension HoverFocusTests {
-    @Test(arguments: [true,false], [true,false])
-    func feedbackFollowsTheSavedGestureAndDeliveryUsesTheEffectiveRoute(hover: Bool, focused: Bool) throws {
-        try withPreferences { defaults in
-            var prefs = HoverFocusPreferences(defaults: defaults)
-            prefs.enabled = hover
-            let saved: GestureAction = focused ? .focusedShortcut(.commandW) : .shortcut(.commandW)
-            let effective: GestureAction = hover ? .shortcut(.commandW) : saved
-            let done = DispatchSemaphore(value: 0)
-            let events = OSAllocatedUnfairLock(initialState: [GestureEvent]())
-            let pipeline = TouchPipeline(captureAction: { action, _, _ in
-                #expect(action == effective)
+    @Test func hoverPreservesGestureFocusAndBothOverviewDirections() throws {
+        let keys = KeyShortcut(modifiers: .command, keyCode: 17)
+        let actions: [GestureCore.Gesture: GestureAction] = [
+            .threeFingerTap: .commandClick, .tipTapLeft: try .init(parsing: "focus+cmd+["),
+            .tipTapRight: try .init(parsing: "focus+cmd+]"), .twoAnchorTipTapLeft: .focusedShortcut(.commandW),
+            .twoAnchorTipTapRight: .focusedShortcut(keys)
+        ]
+        let requests = OSAllocatedUnfairLock(initialState: [OverviewSwipe]())
+        let directions = OverviewBindings(appExpose: true, missionControl: true, builtIn: .init(three: false, four: true))
+        let active = TouchPipeline.Settings(enabled: true, bindings: actions, overview: directions,
+                                            restoreFocusAfterClose: true, hoverEnabled: true)
+        let responder = TouchPipeline(sender: .init(prepare: { _,_,_ in { .sent } }, invalidate: {}),
+            focusOverview: { swipe, _, _ in
+                requests.withLock { $0.append(swipe) }
                 return { .sent }
-            }, hardwareButtonDown: { _ in false })
-            pipeline.setEventHandler { event in
-                events.withLock { $0.append(event) }
-                if event.outcome != .pending { done.signal() }
+            }, focusAtContact: false, hardwareButtonDown: { _ in false })
+        responder.apply(active)
+        for sign in [-1.0,1.0] {
+            for offset in [0.0, sign * 0.04] {
+                let points = (1...4).map { TouchPoint(id: $0, phase: .touching, x: 0.2 * Double($0), y: 0.5 + offset) }
+                responder.handle(.init(timestamp: 5 + sign + abs(offset), builtIn: true, touches: points))
             }
-            var settings = TouchPipeline.Settings(enabled: true, bindings: [.tipTapLeft: saved])
-            prefs.apply(to: &settings)
-            pipeline.apply(settings)
-            let anchor = TouchPoint(id: 1, phase: .touching, x: 0.5, y: 0.5)
-            let tap = TouchPoint(id: 2, phase: .touching, x: 0.25, y: 0.5)
-            pipeline.handle(.init(timestamp: 1, touches: [anchor]))
-            pipeline.handle(.init(timestamp: 1.3, touches: [anchor,tap]))
-            pipeline.handle(.init(timestamp: 1.35, touches: [anchor]))
-            try #require(done.wait(timeout: .now() + 2) == .success)
-            let recognized = events.withLock { $0.filter(\.recognized) }
-            #expect(recognized.map(\.outcome) == [.pending, .sent])
-            #expect(recognized.map(\.requestsHapticFeedback) == [false, focused])
-            #expect(recognized.allSatisfy { $0.action == effective })
+            responder.handle(.init(timestamp: 5.2 + sign, builtIn: true, touches: []))
         }
+        #expect(requests.withLock { $0.map(\.destination) } == [.appExpose, .missionControl])
+    }
+
+    @Test(arguments: [true,false], [true,false])
+    func feedbackAndDispatchRespectRowFocusWithOrWithoutHover(hover: Bool, focused: Bool) throws {
+        let saved: GestureAction = focused ? .focusedShortcut(.commandW) : .shortcut(.commandW)
+        let done = DispatchSemaphore(value: 0)
+        let events = OSAllocatedUnfairLock(initialState: [GestureEvent]())
+        let pipeline = TouchPipeline(captureAction: { action, _, _ in
+            #expect(action == saved)
+            return { .sent }
+        }, hardwareButtonDown: { _ in false })
+        pipeline.setEventHandler { event in
+            events.withLock { $0.append(event) }
+            if event.outcome != .pending { done.signal() }
+        }
+        pipeline.apply(.init(enabled: true, bindings: [.tipTapLeft: saved], hoverEnabled: hover))
+        let anchor = TouchPoint(id: 1, phase: .touching, x: 0.5, y: 0.5)
+        let tap = TouchPoint(id: 2, phase: .touching, x: 0.25, y: 0.5)
+        pipeline.handle(.init(timestamp: 1, touches: [anchor]))
+        pipeline.handle(.init(timestamp: 1.3, touches: [anchor,tap]))
+        pipeline.handle(.init(timestamp: 1.35, touches: [anchor]))
+        try #require(done.wait(timeout: .now() + 2) == .success)
+        let recognized = events.withLock { $0.filter(\.recognized) }
+        #expect(recognized.map(\.outcome) == [.pending, .sent])
+        #expect(recognized.map(\.requestsHapticFeedback) == [false, focused])
+        #expect(recognized.allSatisfy { $0.action == saved })
     }
 }
 
@@ -210,5 +195,83 @@ extension HoverFocusTests {
         #expect(sync(21))
         controller.stop()
         #expect(attempts == 4 && removals == 2)
+    }
+}
+
+extension HoverFocusTests {
+    private func hoverCheck(_ priority: HoverPriority, until end: DispatchTime = .now() + .seconds(1)) -> DispatchCheck {
+        let revision = priority.current
+        let context = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: false) {
+            priority.current == revision
+        }
+        return DispatchCheck(context, end)
+    }
+
+    @Test(arguments: [GestureAction.focusedShortcut(.commandW), .commandClick, .shortcut(.commandW)])
+    func explicitPointerRequestRetiresOlderHoverBeforeCapture(action: GestureAction) throws {
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(1), captureAction: { received, _, _ in
+            #expect(received == action)
+            return { .sent }
+        }, logger: DebugLogger())
+        let priority = dispatcher.hoverPriority
+        let earlier = hoverCheck(priority)
+        let completed = DispatchSemaphore(value: 0)
+        dispatcher.setEventHandler { event in
+            #expect(event.outcome == .sent)
+            completed.signal()
+        }
+        let event = GestureEvent(id: 1, date: Date(), gesture: .twoAnchorTipTapLeft, action: action,
+                                 outcome: .pending, timing: .init(recognition: 0))
+        let capture = dispatcher.reserve(event, action: action, recognizedAt: .now(), excludedBundleIDs: [], debug: false)
+        let direct = action == .shortcut(.commandW)
+        #expect(earlier.current() == direct)
+        let overlap = hoverCheck(priority, until: .now() + .milliseconds(10))
+        #expect(priority.ready(overlap) == direct)
+        capture()
+        try #require(completed.wait(timeout: .now() + .seconds(2)) == .success)
+        #expect(earlier.current() == direct)
+        #expect(priority.ready(hoverCheck(priority)))
+    }
+
+    @Test func overviewOwnsItsDwellEvenWhenItsEntryIsCancelledBeforeExecution() {
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(1), captureAction: { _, _, _ in
+            Issue.record("No key is needed to enter an overview")
+            return { .cancelled }
+        }, logger: DebugLogger())
+        let earlier = hoverCheck(dispatcher.hoverPriority)
+        let swipe = OverviewSwipe(destination: .appExpose, fingers: 4, builtIn: true)
+        let entry = OverviewSwipeTracker.Entry(swipe)
+        let reserve = dispatcher.reserveOverview(entry, started: .now(), excluded: []) { _,_,_ in
+            Issue.record("The cancelled overview must never capture a new window")
+            return nil
+        }
+        #expect(!earlier.current())
+        entry.cancel()
+        reserve()
+        #expect(dispatcher.hoverPriority.ready(hoverCheck(dispatcher.hoverPriority)))
+        #expect(!earlier.current())
+    }
+
+    @Test func immediateFocusedCloseUsesItsOwnWindowWhileHoverIsPending() throws {
+        let done = DispatchSemaphore(value: 0)
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(1), captureAction: { action, context, _ in
+            #expect(action == .focusedShortcut(.commandW))
+            #expect(context.returnIsCurrent())
+            #expect(context.frontmostPID == 11)
+            return { .targetUnavailable }
+        }, logger: DebugLogger())
+        dispatcher.updateForeground(11)
+        let earlier = hoverCheck(dispatcher.hoverPriority)
+        dispatcher.setEventHandler { event in
+            #expect(event.outcome == .targetUnavailable)
+            #expect(!event.sent)
+            done.signal()
+        }
+        let close = GestureAction.focusedShortcut(.commandW)
+        let event = GestureEvent(id: 1, date: Date(), gesture: .twoAnchorTipTapLeft, action: close,
+                                 outcome: .pending, timing: .init(recognition: 0))
+        dispatcher.reserve(event, action: close, recognizedAt: .now(), excludedBundleIDs: [], debug: false)()
+        try #require(done.wait(timeout: .now() + .seconds(2)) == .success)
+        #expect(!earlier.current())
     }
 }

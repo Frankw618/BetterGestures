@@ -121,6 +121,10 @@ struct ActionContext: Sendable {
     /// Read live ownership only at the final boundary of a local operation.
     /// AX polling and cancellation checks never need a device round trip.
     var localDeviceIsCurrent: @Sendable () -> Bool = { true }
+    let canCommandClick: (@Sendable () -> Bool)?
+    // Only a confirmed return from Universal Control may account for its
+    // own button pair between window capture and delivery.
+    var completedDeviceInput: @Sendable (CloseWindowEnvironment.InputStamp) -> CloseWindowEnvironment.InputStamp = { $0 }
     var cancellation: GestureOutcome {
         revocations.generation == permissionGeneration ? .cancelled : .permissionDenied
     }
@@ -131,6 +135,7 @@ struct ActionContext: Sendable {
 
     init(excludedBundleIDs: Set<String>, frontmostPID: pid_t?, requiresOriginalForeground: Bool,
          recognizedAt: DispatchTime = .now(), trace: RouteTrace? = nil,
+         canCommandClick: (@Sendable () -> Bool)? = nil,
          returnEnabled: @escaping @Sendable () -> Bool = { true },
          closeCompletion: (@Sendable (GestureOutcome) -> Void)? = nil,
          revocations: AccessibilityRevocations = .shared,
@@ -140,6 +145,7 @@ struct ActionContext: Sendable {
         self.requiresOriginalForeground = requiresOriginalForeground
         self.recognizedAt = recognizedAt
         self.trace = trace
+        self.canCommandClick = canCommandClick
         self.closeCompletion = closeCompletion
         self.revocations = revocations
         let generation = revocations.generation

@@ -16,6 +16,44 @@ struct CornerPalmTests {
         return TouchFrame(timestamp: time, deviceID: 1, builtIn: builtIn, touches: touches)
     }
 
+    @Test(arguments: [true, false])
+    func motionSharesOnlyTheConfirmedPalmProjection(builtIn: Bool) {
+        let pipeline = TouchPipeline()
+        let motion = PointerMotion()
+        motion.configure(enabled: true)
+        var samples: [PointerMotion.Activity?] = []
+        var moving = left
+        moving.x -= 0.002
+        for input in [frame(0, [palm], builtIn: builtIn), frame(0.2, [palm, left], builtIn: builtIn),
+                      frame(0.21, [palm, moving], builtIn: builtIn)] {
+            _ = pipeline.prepare(input) { filtered in
+                // The observer runs outside the touch lock, before any queued capture.
+                #expect(pipeline.latestFrames()[1] == filtered)
+                samples.append(motion.activity(in: filtered))
+            }
+        }
+        #expect(samples == [nil, nil, builtIn ? .pointer : .gesture])
+        #expect(pipeline.latestFrames()[1]?.touches.count == 2)
+        pipeline.beginDeviceDrain()
+        _ = pipeline.prepare(frame(0.25, [moving])) { _ in Issue.record("Late motion during drain") }
+    }
+
+    @Test func nonLeadingMotionOnlyPostponesAndALiftCannotAuthorizeTransfer() {
+        let motion = PointerMotion()
+        motion.configure(enabled: true)
+        #expect(motion.activity(in: frame(0, [left, right])) == nil)
+        var moving = right
+        moving.x += 0.0002
+        #expect(motion.activity(in: frame(0.01, [left, moving])) == nil)
+        moving.x += 0.0002
+        #expect(motion.activity(in: frame(0.02, [left, moving])) == .gesture)
+        #expect(motion.activity(in: frame(0.03, [moving, left])) == nil)
+        #expect(motion.activity(in: frame(0.04, [right])) == .gesture)
+        #expect(motion.activity(in: frame(0.05, [moving])) == .pointer)
+        #expect(motion.activity(in: frame(0.06, [right, right])) == nil)
+        #expect(motion.activity(in: frame(0.07, [moving])) == nil)
+    }
+
     @Test(arguments: [false, true])
     func firstTapWorksWithRestingPalmAndLiveRetainsTheRawContact(mirrored: Bool) {
         let reported = OSAllocatedUnfairLock(initialState: [Gesture]())

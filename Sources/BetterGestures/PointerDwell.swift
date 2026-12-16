@@ -9,11 +9,9 @@ import Synchronization
 /// turn two unrelated positions into a movement.
 final class PointerMotion: Sendable {
     enum Activity { case pointer, gesture }
-    private struct Anchor {
-        let id: Int
-        let x, y: Double
-    }
-    private let anchors = OSAllocatedUnfairLock(initialState: [UInt64: Anchor]())
+    // Share the frame's immutable point buffer. No per-finger allocations
+    // for a steady touch or for the usual one-finger pointer movement.
+    private let anchors = OSAllocatedUnfairLock(initialState: [UInt64: [TouchPoint]]())
     private let last = Atomic<UInt64>(0)
     private let active = Atomic(false)
 
@@ -38,23 +36,41 @@ final class PointerMotion: Sendable {
         guard active.load(ordering: .acquiring) else { return nil }
         return anchors.withLock { pads in
             let id = frame.deviceID
-            guard let first = frame.pressedTouches.first, frame.hasFiniteSample else {
+            let points = frame.pressedTouches
+            guard let first = points.first, frame.hasFiniteSample, !frame.hasUncertainPalm,
+                  points.count == frame.pressedIDs.count else {
                 pads[id] = nil
                 return nil
             }
-            let anchor = pads[id]
-            let point = frame.pressedTouches.count == 1 ? first :
-                frame.pressedTouches.first(where: { $0.id == anchor?.id }) ?? first
-            let next = Anchor(id: point.id, x: point.x, y: point.y)
-            guard let anchor, anchor.id == point.id, point.phase == .touching else {
-                pads[id] = next
+            guard let previous = pads[id] else {
+                pads[id] = points
                 return nil
             }
-            let dx = point.x - anchor.x, dy = point.y - anchor.y
-            let resolution = 0.00025
-            guard dx * dx + dy * dy >= resolution * resolution else { return nil }
-            pads[id] = next
-            return frame.pressedTouches.count == 1 ? .pointer : .gesture
+            func moved(_ point: TouchPoint, since anchor: TouchPoint) -> Bool {
+                let dx = point.x - anchor.x, dy = point.y - anchor.y
+                let resolution = 0.00025
+                return dx * dx + dy * dy >= resolution * resolution
+            }
+            if points.count == 1, previous.count == 1, previous[0].id == first.id, first.phase == .touching {
+                guard moved(first, since: previous[0]) else { return nil }
+                pads[id] = points
+                return .pointer
+            }
+            // A moving non-leading finger must also postpone a pending
+            // transfer. A multi-finger lift cannot authorize a new one.
+            var changed = previous.count != points.count
+            for point in points {
+                guard point.phase == .touching, let anchor = previous.first(where: { $0.id == point.id }) else {
+                    changed = true
+                    continue
+                }
+                if moved(point, since: anchor) {
+                    pads[id] = points
+                    return .gesture
+                }
+            }
+            if changed { pads[id] = points }
+            return nil
         }
     }
 

@@ -76,14 +76,21 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         return final.withLock { $0 }
     }
 
-    func performWindowAction(check: DispatchCheck, endsCloseSequence: Bool = false,
+    func performWindowAction(check: DispatchCheck, cancelReturn: Bool = true,
                              perform: () -> GestureOutcome) -> GestureOutcome {
         queue.sync {
             guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
-            if let active { finish(active, .unconfirmed) }
-            if endsCloseSequence { clearContinuation() }
+            if cancelReturn, let active { finish(active, .unconfirmed) }
             return perform()
         }
+    }
+
+    /// A passive lookup may discover the exact key panel or expire while
+    /// reading AX. Only a real focus change supersedes a close and its origin.
+    func willChangeFocus() {
+        dispatchPrecondition(condition: .onQueue(queue))
+        if let active { finish(active, .unconfirmed) }
+        clearContinuation()
     }
 
     private func begin(_ target: Window, _ capturedInput: Environment.InputStamp, _ check: DispatchCheck,

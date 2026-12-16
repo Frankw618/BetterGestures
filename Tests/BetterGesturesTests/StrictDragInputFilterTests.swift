@@ -132,6 +132,43 @@ struct StrictDragInputFilterTests {
         #expect(try motion(f) { _ in Issue.record("Reused a stale three-finger drag") })
     }
 
+    enum RedragState: CaseIterable { case active, releasing, expired }
+
+    @Test(arguments: RedragState.allCases)
+    func commandClickArrivingDuringDragCannotInterruptOrDuplicateItsRelease(state: RedragState) throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true; $0.fixedUptime = 100 }
+        #expect(try !motion(f) { _ in })
+        let child = try #require(f.signals.withLock { $0.children.only })
+        if state != .active {
+            f.filter.releaseDragOnEventThread(child, requestedAt: 100)
+            if state == .expired {
+                f.signals.withLock { $0.fixedUptime = 101 }
+                f.filter.reconcileRedragOnEventThread()
+            }
+        }
+        var inserted: [CGEventType] = []
+        func generated(_ type: CGEventType) throws -> Bool {
+            let event = try f.event(type, sender: 0, number: 0, privateSource: true)
+            event.setIntegerValueField(.eventSourceUserData, value: CommandClickSender.eventTag)
+            return f.filter.shouldDrop(type, event) { inserted.append($0.type) }
+        }
+        #expect(try generated(.leftMouseDown) == (state != .expired))
+        if state == .active {
+            #expect(try !motion(f) { _ in Issue.record("Another drag was started") })
+            #expect(try !f.send(.leftMouseUp))
+        } else {
+            let release = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+            #expect(f.filter.shouldDrop(.leftMouseUp, release) == (state == .expired))
+        }
+        // Even when the native drag ends between the two generated edges,
+        // only its own release should reach the downstream app.
+        #expect(try generated(.leftMouseUp) == (state != .expired))
+        #expect(inserted == (state == .expired ? [.leftMouseUp] : []))
+        #expect(try !generated(.leftMouseDown))
+        #expect(try !generated(.leftMouseUp))
+    }
+
     @Test func pointerDepartureBalancesAnExistingRedragAtItsLastMacLocation() throws {
         let f = try releasedFixture()
         f.signals.withLock { $0.allowRedrag = true }

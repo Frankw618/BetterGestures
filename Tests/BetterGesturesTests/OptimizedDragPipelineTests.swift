@@ -14,11 +14,12 @@ struct OptimizedDragPipelineTests {
         var settings: TouchPipeline.Settings
         var frameNumber = 0
 
-        init(enabled: Bool = true, preview: Bool = false) {
+        init(enabled: Bool = true, preview: Bool = false,
+             capture: @escaping GestureActionDispatcher.CaptureAction = { _, _, _ in { .sent } }) {
             settings = .init(enabled: true, previewing: preview,
                              bindings: [.twoAnchorTipTapRight: .commandClick, .threeFingerTap: .commandClick],
                              optimizeThreeFingerDrag: enabled)
-            pipeline = TouchPipeline(captureAction: { _, _, _ in { .sent } },
+            pipeline = TouchPipeline(captureAction: capture,
                                      hardwareButtonDown: { [hardwareHeld] _ in hardwareHeld.withLock { $0 } },
                                      uptime: { [clock] in clock.withLock { $0 } })
             pipeline.apply(settings)
@@ -113,6 +114,46 @@ struct OptimizedDragPipelineTests {
         f.dragToFirstLift()
         f.pipeline.deviceFocusChanged(pointerIsRemote: false)
         #expect(f.pipeline.commitDragRelease(f.press) { true })
+    }
+
+    @Test func routingChangesPreserveBothNativeReleaseAndRapidRedrag() {
+        let clickAllowed = OSAllocatedUnfairLock(initialState: [Bool]())
+        var f = Fixture { _, context, _ in
+            let allowed = context.canCommandClick?() == true
+            clickAllowed.withLock { $0.append(allowed) }
+            return { allowed ? .sent : .targetChanged }
+        }
+        f.settings.bindings[.twoAnchorTipTapRight] = .shortcut(.commandW)
+        f.pipeline.apply(f.settings)
+        f.dragToFirstLift()
+        f.settings.bindings[.twoAnchorTipTapRight] = .focusedShortcut(.commandW)
+        f.pipeline.apply(f.settings)
+        #expect(f.pipeline.commitDragRelease(f.press) { true })
+        f.pipeline.confirmDragRelease(f.press)
+        f.hardwareHeld.withLock { $0 = false }
+        f.touch([1, 2, 4], at: 1.25)
+        f.touch([1, 2, 4], at: 1.258, dx: 0.004)
+        f.touch([1, 2, 4], at: 1.266, dx: 0.012)
+        let child = TrackpadPress(device: 9, button: .left, id: 11, generation: 0,
+                                  downUptime: 1.266, eventUptime: 1.266)
+        #expect(f.pipeline.claimRedrag(f.press, child))
+        f.settings.hoverEnabled = true
+        f.pipeline.apply(f.settings)
+        #expect(f.pipeline.redragStillActive(child))
+        let fingers = [1, 2, 3].map { TouchPoint(id: $0, phase: .touching, x: Double($0) * 0.2, y: 0.5) }
+        func tapAnotherPad(_ time: Double) {
+            f.pipeline.handle(.init(timestamp: time, deviceID: 88, touches: fingers))
+            f.pipeline.handle(.init(timestamp: time + 0.05, deviceID: 88, touches: []))
+        }
+        tapAnotherPad(1)
+        #expect(clickAllowed.withLock { $0 } == [false])
+        #expect(f.requests.withLock { $0 } == [f.press])
+        f.touch([1, 2], at: 1.274, dx: 0.012)
+        #expect(f.requests.withLock { $0 } == [f.press, child])
+        f.pipeline.confirmDragRelease(child)
+        #expect(f.pipeline.liveSnapshot().heldButtons.isEmpty)
+        tapAnotherPad(2)
+        #expect(clickAllowed.withLock { $0 } == [false, true])
     }
 
     @Test func pointerDepartureEndsOnlyTheSyntheticPressAndCannotRearmIt() {

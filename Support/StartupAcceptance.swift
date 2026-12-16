@@ -19,7 +19,20 @@ struct StartupReadiness {
     private(set) var pid: pid_t?
     private(set) var readySince: TimeInterval?
     private(set) var bindings: Int?
+    private(set) var pausedBindings: Int?
     private(set) var hasDevice = false
+
+    /// Older candidates reported the number configured, without a separate
+    /// paused count. Keep their receipt intact rather than guessing how many ran.
+    var bindingCounts: [String: Int] {
+        guard let bindings else { return [:] }
+        var counts = ["bindingsLoaded": bindings]
+        if let pausedBindings {
+            counts["bindingsActive"] = bindings
+            counts["bindingsPaused"] = pausedBindings
+        }
+        return counts
+    }
 
     mutating func observe(_ sample: Sample?, at now: TimeInterval, output: String) throws -> Bool {
         guard let sample else {
@@ -31,10 +44,16 @@ struct StartupReadiness {
         // Consume only new complete lines. An empty scan during the observation
         // invalidates this launch even if the next scan is in the same batch.
         for line in output.split(separator: "\n") {
-            if line.hasPrefix("[config] "), line.hasSuffix(" gestures loaded") {
-                let count = Int(line.split(separator: " ")[1])
-                if readySince != nil, bindings != count { throw StartupFailure("Binding count changed") }
-                bindings = count
+            if line.hasPrefix("[config] "), line.hasSuffix(" gestures loaded") || line.hasSuffix(" gestures paused") {
+                let fields = line.split(separator: " ")
+                guard fields.count == 4, let count = Int(fields[1]), count >= 0 else {
+                    throw StartupFailure("Invalid binding count")
+                }
+                let paused = fields[3] == "paused"
+                if readySince != nil, let prior = paused ? pausedBindings : bindings, prior != count {
+                    throw StartupFailure(paused ? "Paused binding count changed" : "Binding count changed")
+                }
+                if paused { pausedBindings = count } else { bindings = count }
             } else if line == "[device] no multitouch device found" || line == "[device] listener stopped" {
                 hasDevice = false
                 if readySince != nil { throw StartupFailure("Candidate lost its last touch device") }
@@ -322,12 +341,13 @@ struct StartupAcceptance {
                                      unregister: { try retireRegistration(candidate, executable: executable, originalID: originalID) })
         })
         guard try Data(contentsOf: config) == configBefore else { throw StartupFailure("Configuration changed") }
-        guard let pid = state.pid, let bindings = state.bindings, let start = state.readySince,
+        guard let pid = state.pid, state.bindings != nil, let start = state.readySince,
               let stoppedAt else { throw StartupFailure("No startup observations") }
-        var receipt: [String: Any] = ["pid": pid, "candidate": candidate.path, "bindingsLoaded": bindings,
+        var receipt: [String: Any] = ["pid": pid, "candidate": candidate.path,
             "touchDevice": state.hasDevice, "enabledSessionTap": true, "observationSeconds": stoppedAt - start,
             "candidateExited": true, "configurationUnchanged": true, "launchChoiceUnchanged": true,
             "duration": ProcessInfo.processInfo.systemUptime - began]
+        for (field, count) in state.bindingCounts { receipt[field] = count }
         if let restoredPID {
             receipt["dailyPID"] = restoredPID
             receipt["resumedInBackground"] = wasBackground

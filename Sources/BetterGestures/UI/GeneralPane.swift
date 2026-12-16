@@ -6,11 +6,6 @@ struct GeneralPane: View {
     @EnvironmentObject private var hotKeys: ApplicationHotKeys
     @AppStorage(MenuBarPreference.showIconKey) private var showsMenuBarIcon = true
 
-    // Show the effective state without changing the preferences used when hover focus is off.
-    private func gestureFocus(_ saved: Binding<Bool>) -> Binding<Bool> {
-        state.hoverFocus.enabled ? .constant(false) : saved
-    }
-
     var body: some View {
         Form {
             Section("Status") {
@@ -62,34 +57,30 @@ struct GeneralPane: View {
                 }
             } footer: {
                 if state.hoverMonitorUnavailable {
-                    Label("Pointer monitoring failed. BetterGestures will retry automatically. Turn off Focus Follows Mouse to resume gesture focus.",
+                    Label("Pointer monitoring failed. BetterGestures will retry automatically. Gesture focus is still available.",
                           systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if state.hoverFocus.enabled {
-                    Text("Turn off Focus Follows Mouse to resume your saved focus settings for gestures and ⌘W.")
+                    Text("Gestures with Focus enabled target the window under the pointer without waiting for this delay on Mac.")
                 }
             }
 
             Section {
-                Toggle("App Exposé", isOn: gestureFocus($state.overviewFocus.appExpose))
-                Toggle("Mission Control", isOn: gestureFocus($state.overviewFocus.missionControl))
+                Toggle("App Exposé", isOn: $state.overviewFocus.appExpose)
+                Toggle("Mission Control", isOn: $state.overviewFocus.missionControl)
             } header: {
                 Text("Focus Window Under Pointer")
             } footer: {
-                if !state.hoverFocus.enabled {
-                    Text("Uses your gestures from System Settings → Trackpad. With both on, four or five fingers can focus a window on contact, even before a sideways swipe or pinch.")
-                }
+                Text("Uses your gestures from System Settings → Trackpad. With both on, four or five fingers can focus a window on contact, even before a sideways swipe or pinch.")
             }
             .toggleStyle(.switch)
-            .disabled(state.hoverFocus.enabled)
 
             Section("Window Shortcuts") {
-                Toggle(isOn: gestureFocus($state.restoreFocusAfterClose)) {
+                Toggle(isOn: $state.restoreFocusAfterClose) {
                     Text("Restore focus after ⌘W")
-                    Text("Return to the previous window when a gesture closes the entire window under the pointer.")
+                    Text("Return only if the gesture switched to a different window and closed it. Closing a tab keeps focus in that window.")
                 }
                 .toggleStyle(.switch)
                 .accessibilityLabel("Restore focus after ⌘W")
-                .disabled(state.hoverFocus.enabled)
             }
 
             Section {
@@ -158,6 +149,17 @@ struct GeneralPane: View {
                      ? "With the helper enabled, keyboard focus follows the pointer in both directions after the Focus delay. This uses virtual mouse button 8 only if the keyboard is still on the previous device."
                      : "Shortcuts follow the keyboard. With Focus on, a gesture can move keyboard focus to the other device using virtual mouse button 8. If the transfer fails, the shortcut is skipped.")
                     .font(.callout).foregroundStyle(.secondary)
+                if state.hoverFocus.enabled && state.keyboardStatus == .enabled {
+                    switch state.mouseStatus {
+                    case .permissionRequired:
+                        Text("External mouse movement on another device requires Input Monitoring access.")
+                    case .unavailable:
+                        Text("An external mouse could not start reporting movement. BetterGestures will retry automatically.")
+                    case .unsupported:
+                        Text("An external mouse cannot report relative movement for cross-device focus.")
+                    default: EmptyView()
+                    }
+                }
             }
 
             Section("Startup") {

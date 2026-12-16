@@ -1,8 +1,6 @@
 import Foundation
-import GestureCore
 
-/// Persist hundredths as seconds. Never rewrite the saved per-gesture choices
-/// when hover temporarily owns pointer focus.
+/// Persist hundredths as seconds, independently of the gesture bindings.
 struct HoverFocusPreferences: Equatable, Sendable {
     static let delayRange = 0.01...1.0
     static let step = 0.01
@@ -30,18 +28,5 @@ struct HoverFocusPreferences: Equatable, Sendable {
     func saveChanges(from old: Self, to defaults: UserDefaults) {
         if enabled != old.enabled { defaults.set(enabled, forKey: Self.enabledKey) }
         if delay != old.delay { defaults.set(delay, forKey: Self.delayKey) }
-    }
-
-    /// Apply to a fresh snapshot of the saved settings. Keep ordinary keys
-    /// distinct from focused bindings that temporarily use keyboard routing.
-    func apply(to settings: inout TouchPipeline.Settings) {
-        guard enabled else { return }
-        settings.overview = .init()
-        settings.restoreFocusAfterClose = false
-        for (gesture, action) in settings.bindings {
-            guard case .focusedShortcut(let key) = action else { continue }
-            settings.pausedFocusGestures.insert(gesture)
-            settings.bindings[gesture] = .shortcut(key)
-        }
     }
 }

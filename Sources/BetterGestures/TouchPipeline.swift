@@ -22,12 +22,26 @@ final class TouchPipeline: @unchecked Sendable {
         var nativeThreeFingerDragEnabled = false
         var overview = OverviewBindings()
         var restoreFocusAfterClose = true
-        var pausedFocusGestures: Set<Gesture> = []
+        var hoverEnabled = false
 
         var gesturesEnabled: Bool { enabled && !frontmostExcluded }
         var needsTouchFrames: Bool { gesturesEnabled || debug }
         var capturesClicks: Bool { gesturesEnabled && accessibilityTrusted }
         var canOptimizeDrag: Bool { capturesClicks && optimizeThreeFingerDrag }
+
+        /// Changing where the same keys go doesn't change the touch or button policy.
+        func hasSameInputBindings(as other: Self) -> Bool {
+            guard bindings.count == other.bindings.count else { return false }
+            return bindings.allSatisfy { gesture, action in
+                guard let otherAction = other.bindings[gesture] else { return false }
+                switch (action, otherAction) {
+                case (.shortcut(let key), .focusedShortcut(let otherKey)),
+                     (.focusedShortcut(let key), .shortcut(let otherKey)):
+                    return key.sameKeys(as: otherKey)
+                default: return action == otherAction
+                }
+            }
+        }
     }
 
     typealias Event = GestureEvent
@@ -75,6 +89,7 @@ final class TouchPipeline: @unchecked Sendable {
     private let logger: DebugLogger
     private var debugFrames: DebugLogger.FrameSession?
     private let dispatcher: GestureActionDispatcher
+    var hoverPriority: HoverPriority { dispatcher.hoverPriority }
     private var palmFilter = CornerPalmFilter()
     private var recognizer = GestureRecognizer(enabledGestures: [])
     private let focusOverview: GestureActionDispatcher.CaptureOverview?
@@ -86,6 +101,7 @@ final class TouchPipeline: @unchecked Sendable {
         var tracker = OverviewSwipeTracker()
         var preparation: GestureActionDispatcher.OverviewPreparation?
         var contact: OverviewSwipeTracker.Entry?
+        var requiresDirection = false
 
         mutating func blockUntilLift() {
             contact?.cancel()
@@ -137,7 +153,8 @@ final class TouchPipeline: @unchecked Sendable {
         let previewChanged = settings.previewing != newValue.previewing
         if settings.debug != newValue.debug { debugFrames = newValue.debug ? .init() : nil }
         let settingsBindingsChanged = settings.bindings != newValue.bindings
-        let inputPolicyChanged = settings.gesturesEnabled != newValue.gesturesEnabled || settingsBindingsChanged ||
+        let inputBindingsChanged = settingsBindingsChanged && !settings.hasSameInputBindings(as: newValue)
+        let inputPolicyChanged = settings.gesturesEnabled != newValue.gesturesEnabled || inputBindingsChanged ||
             settings.frontmostExcluded != newValue.frontmostExcluded ||
             settings.excludedBundleIDs != newValue.excludedBundleIDs ||
             settings.accessibilityTrusted != newValue.accessibilityTrusted
@@ -152,9 +169,11 @@ final class TouchPipeline: @unchecked Sendable {
             resetOverview(whileTouching: newValue.overview.enabled)
         }
         if inputPolicyChanged || dragChanged { finishRedrag = resetDragPolicyLocked(enabled: nextDrag) }
+        if inputPolicyChanged || previewChanged || settingsBindingsChanged || settings.hoverEnabled != newValue.hoverEnabled {
+            dispatcher.invalidateActions()
+        }
         if inputPolicyChanged || previewChanged {
             if !keepNativeDrag { retireHeldButtons() }
-            dispatcher.invalidateActions()
             // Frames from a still-held contact must not start a fresh gesture in the new mode.
             let touching = Set(frames.compactMap { device, frame in frame.pressedTouches.isEmpty ? nil : device })
             if keepNativeDrag {
@@ -172,7 +191,7 @@ final class TouchPipeline: @unchecked Sendable {
         }
         tracksStationaryPress = allowStationary
         settings = newValue
-        if settingsBindingsChanged {
+        if inputBindingsChanged {
             recognizer.enabledGestures = Set(newValue.bindings.keys)
             // A potential tap, hold, press or three-anchor TipTap retains its
             // full recognition window, including when a fifth contact joins.
@@ -506,13 +525,13 @@ final class TouchPipeline: @unchecked Sendable {
     /// The bridge orders this short state transition by frame arrival. It invokes returned work
     /// immediately on the same callback after dropping its ordering lock.
     func prepare(_ rawFrame: TouchFrame) -> Work? {
+        prepare(rawFrame) { _ in }
+    }
+
+    func prepare(_ rawFrame: TouchFrame, observeMotion: (TouchFrame) -> Void) -> Work? {
         let started = DispatchTime.now()
         lock.lock()
-        defer {
-            refreshLiveLocked(on: rawFrame.deviceID)
-            lock.unlock()
-        }
-        guard !drainingDevices else { return nil }
+        guard !drainingDevices else { lock.unlock(); return nil }
         if !drainedFrames.isEmpty, let prior = drainedFrames.removeValue(forKey: rawFrame.deviceID),
            prior.builtIn == rawFrame.builtIn, rawFrame.timestamp >= prior.timestamp,
            rawFrame.pressedTouches.contains(where: { $0.phase == .touching && prior.pressedIDs.contains($0.id) }) {
@@ -521,6 +540,13 @@ final class TouchPipeline: @unchecked Sendable {
         let unverifiedDown = unverifiedButtonHeld() || stillHeldAfterReset(rawFrame)
         let buttonHeld = physicalButtonHeld(in: rawFrame) || unverifiedDown
         let (frame, transition) = palmFilter.process(rawFrame)
+        defer {
+            refreshLiveLocked(on: frame.deviceID)
+            lock.unlock()
+            // Still in bridge order, outside the touch lock. Only a confirmed
+            // palm can turn a raw multi-contact frame into pointer movement.
+            observeMotion(frame)
+        }
         let previous = settings.overview.enabled ? frames[frame.deviceID] : nil
         frames[frame.deviceID] = frame
         let pressed = frame.pressedTouches.count
@@ -593,15 +619,24 @@ final class TouchPipeline: @unchecked Sendable {
            pressed >= 3 || swipes[frame.deviceID] != nil {
             let id = frame.deviceID
             var session = swipes[id] ?? SwipeSession()
+            // A staggered landing can end an unfinished TipTap. Only a
+            // subsequent full vertical swipe may win this ambiguous sequence.
+            // A recognized gesture or any other rejection still vetoes it.
+            let extraFingers = !results.isEmpty && results.allSatisfy {
+                if case .rejected(_, .extraFingerLanded) = $0 { return true }
+                return false
+            } && (!frame.builtIn || CornerPalmFilter.isolatedEdgeContact(in: frame.pressedTouches) == nil)
+            if extraFingers { session.requiresDirection = true }
+            let allowEarly = allowsEarlyOverview && !session.requiresDirection
             let landing = OverviewSwipe(destination: .onContact, fingers: pressed, builtIn: frame.builtIn)
-            let onContact = focusAtContact && allowsEarlyOverview && settings.overview.permits(landing)
+            let onContact = focusAtContact && allowEarly && settings.overview.permits(landing)
             // The recognizer can prove a fourth contact is the palm for this
             // TipTap before it is safe to change physical click counting.
             let tipTapPalm = pressed == 4 && frame.builtIn && !session.tracker.interrupted && frame.ignoredPalmID == nil &&
                 recognizer.tipTapFrame(for: frame).ignoredPalmID != nil
             if let entry = session.tracker.process(frame, previous: previous, bindings: settings.overview,
-                                                   blocked: buttonHeld || !results.isEmpty || tipTapPalm,
-                                                   allowEarly: allowsEarlyOverview && !onContact) {
+                                                   blocked: buttonHeld || (!results.isEmpty && !extraFingers) || tipTapPalm,
+                                                   allowEarly: allowEarly && !onContact) {
                 recognizer.consumeSwipe(deviceID: id)
                 let prepared = session.preparation?.take()
                 session.preparation = nil
@@ -733,7 +768,7 @@ final class TouchPipeline: @unchecked Sendable {
                 return (nil, false)
             }
             let results = recognizer.click(deviceID: device)
-            let work = prepare(results, started: started)
+            let work = prepare(results, started: started, replacing: press)
             guard case .recognized(let gesture)? = results.last, case .click = gesture.kind else {
                 if tracksStationaryPress && freshLeft && !retiredHolds.contains(where: { $0.device == device }) &&
                     buttonContinuity == .live && resumeTracker.activePress?.device != device {
@@ -800,8 +835,25 @@ final class TouchPipeline: @unchecked Sendable {
         reloadLiveLocked()
     }
 
+    /// Called only from capture and delivery, after the recognizer unlocks.
+    /// A rapid re-drag has a logical down even after the HID button is up.
+    private func permitsCommandClick(replacing press: TrackpadPress?) -> Bool {
+        let left = hardwareButtonDown(.left)
+        let right = hardwareButtonDown(.right)
+        return lock.withLock {
+            guard resumeTracker.activePress == nil,
+                  !heldButtons.values.contains(where: { $0.awaitingReleaseConfirmation != nil }) else { return false }
+            guard left || right else { return true }
+            // A mapped physical click replaces its own swallowed down only.
+            guard let press, press.generation == deviceGeneration,
+                  heldButtons[press.device]?.tokens[press.button] == press.id,
+                  heldButtons.count == 1, heldButtons[press.device]?.tokens.count == 1 else { return false }
+            return press.button == .left ? !right : !left
+        }
+    }
+
     /// Called under the recognizer lock. Only scheduling and immutable decision data belong here.
-    private func prepare(_ results: [RecognitionEvent], started: DispatchTime) -> Work? {
+    private func prepare(_ results: [RecognitionEvent], started: DispatchTime, replacing press: TrackpadPress? = nil) -> Work? {
         guard !results.isEmpty else { return nil }
         let recognizedAt = DispatchTime.now()
         let date = Date()
@@ -823,12 +875,15 @@ final class TouchPipeline: @unchecked Sendable {
                 else { outcome = .pending }
             }
             let event = Event(id: nextID, date: date, gesture: gesture, action: settings.bindings[gesture],
-                              outcome: outcome, timing: GestureTiming(recognition: GestureTiming.elapsed(started, recognizedAt)),
-                              focusPausedByHover: settings.pausedFocusGestures.contains(gesture))
+                              outcome: outcome, timing: GestureTiming(recognition: GestureTiming.elapsed(started, recognizedAt)))
             dispatcher.publish(event, debug: settings.debug)
             if outcome == .pending, let action = event.action {
+                let canClick: (@Sendable () -> Bool)? = if action == .commandClick {
+                    { [weak self] in self?.permitsCommandClick(replacing: press) == true }
+                } else { nil }
                 captures.append(dispatcher.reserve(event, action: action, recognizedAt: recognizedAt,
-                                                   excludedBundleIDs: settings.excludedBundleIDs, debug: settings.debug))
+                                                   excludedBundleIDs: settings.excludedBundleIDs, debug: settings.debug,
+                                                   canCommandClick: canClick))
             }
         }
         if captures.count <= 1 { return captures.first }

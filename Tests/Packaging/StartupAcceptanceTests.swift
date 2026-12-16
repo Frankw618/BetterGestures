@@ -68,6 +68,33 @@ struct StartupAcceptanceTests {
         }
     }
 
+    static func bindingCounts() throws {
+        let active = "[config] 1 gestures loaded"
+        let paused = "[config] 2 gestures paused"
+        for (count, line) in [(2, paused), (0, "[config] 0 gestures paused")] {
+            var split = StartupReadiness()
+            check(try !split.observe(ready, at: 0, output: active + "\n" + device), "Initial active count")
+            check(split.bindingCounts == ["bindingsLoaded": 1], "Legacy logs cannot prove the active count")
+            check(try !split.observe(ready, at: 1, output: line), "Retain a separately buffered paused count")
+            check(try split.observe(ready, at: 3, output: active + "\n" + line), "Stable counts")
+            check(split.bindingCounts == ["bindingsLoaded": 1, "bindingsActive": 1, "bindingsPaused": count],
+                  "Record active and paused mappings separately")
+        }
+        for malformed in ["[config] -1 gestures paused", "[config] invalid gestures loaded"] {
+            var bad = StartupReadiness()
+            do {
+                _ = try bad.observe(ready, at: 0, output: malformed)
+                check(false, "Invalid binding count accepted")
+            } catch is StartupFailure {}
+        }
+        var state = StartupReadiness()
+        check(try !state.observe(ready, at: 0, output: active + "\n" + paused + "\n" + device), "Initial counts")
+        do {
+            _ = try state.observe(ready, at: 3, output: active + "\n[config] 1 gestures paused\n" + paused)
+            check(false, "A paused mapping disappeared during the observation")
+        } catch is StartupFailure {}
+    }
+
     static func sessions() throws {
         for restart in [false, true] {
             let steps = restart ? ["stopDaily", "runCandidate", "stopCandidate", "resumeDaily", "restoreRegistration"]
@@ -179,6 +206,7 @@ struct StartupAcceptanceTests {
     static func main() {
         do {
             try readiness()
+            try bindingCounts()
             try sessions()
             try interruptedDailyQuit()
             try registrations()

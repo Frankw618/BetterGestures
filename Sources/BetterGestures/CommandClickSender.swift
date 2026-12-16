@@ -17,6 +17,9 @@ struct CommandClickSender: Sendable {
 
     func prepare(point readPoint: () -> CGPoint?, check: DispatchCheck) -> ShortcutSender.Prepared {
         let input = inputStamp()
+        // A drag can predate the input counters captured above. Do not
+        // queue a click to be replayed once that other button is released.
+        guard check.context.canCommandClick?() != false else { return { .targetChanged } }
         guard let point = readPoint(), check.current() else {
             check.context.trace?.mark("pointer.unavailable")
             return { check.outcome(false, otherwise: .targetUnavailable) }
@@ -66,7 +69,8 @@ struct CommandClickSender: Sendable {
               let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
             return check.outcome(false, otherwise: .eventCreationFailed)
         }
-        guard canClick(), check.permitsPointerWrite(since: capturedInput, read: inputStamp) else {
+        guard canClick(), check.context.canCommandClick?() != false,
+              check.permitsPointerWrite(since: capturedInput, read: inputStamp) else {
             return check.outcome(false, otherwise: .targetChanged)
         }
         // Command belongs to this mouse pair only. Once down is posted, always send its up.

@@ -207,7 +207,6 @@ struct GestureActionEditor: View {
     let gesture: Gesture
     let action: GestureAction?
     var isInactive = false
-    var focusPaused = false
     var conflict: String? = nil
     let onChange: (GestureAction?) -> Void
 
@@ -232,7 +231,7 @@ struct GestureActionEditor: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 8) {
-                if savedFocus && !focusPaused {
+                if savedFocus {
                     Image(systemName: "scope")
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("Window under pointer")
@@ -257,8 +256,7 @@ struct GestureActionEditor: View {
     }
 
     private func focusSetting(for shortcut: KeyShortcut) -> Binding<Bool> {
-        guard !focusPaused else { return .constant(false) }
-        return Binding(get: { savedFocus }, set: {
+        Binding(get: { savedFocus }, set: {
             onChange($0 ? .focusedShortcut(shortcut) : .shortcut(shortcut))
         })
     }
@@ -267,9 +265,7 @@ struct GestureActionEditor: View {
         Menu {
             Button("⌘ + Click") { onChange(.commandClick) }
             if let shortcut {
-                Toggle(focusPaused ? "Focus window under pointer first (paused)" : "Focus window under pointer first",
-                       isOn: focusSetting(for: shortcut))
-                    .disabled(focusPaused)
+                Toggle("Focus window under pointer first", isOn: focusSetting(for: shortcut))
             }
         } label: {
             Image(systemName: "list.bullet")

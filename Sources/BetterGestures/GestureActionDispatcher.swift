@@ -2,6 +2,28 @@ import Foundation
 import GestureCore
 import os
 
+/// A gesture retires the dwell that preceded it at recognition, before
+/// either the main thread or a window lookup can delay the request.
+final class HoverPriority: Sendable {
+    private let revision = OSAllocatedUnfairLock(initialState: UInt64(0))
+    private let actions = DispatchGroup()
+
+    var current: UInt64 { revision.withLock { $0 } }
+
+    func beginAction() {
+        actions.enter()
+        revision.withLock { $0 &+= 1 }
+    }
+
+    func endAction() { actions.leave() }
+
+    // Only a fresh movement during an explicit action may wait for it.
+    // Never block the main actor, touch delivery or the focus coordinator.
+    func ready(_ check: DispatchCheck) -> Bool {
+        waitForAction(actions, until: check.deadline, while: check.current) == nil && check.current()
+    }
+}
+
 /// Reserves actions in recognition order. Window capture may overlap across devices;
 /// only the sender waits for its own capture and deadline.
 final class GestureActionDispatcher: Sendable {
@@ -32,6 +54,7 @@ final class GestureActionDispatcher: Sendable {
     // Workers can check a queued action without acquiring the recognizer lock.
     private struct ActionState {
         var modeGeneration: UInt64 = 0
+        var focusedGeneration: UInt64 = 0
         var directGeneration: UInt64 = 0
         var foregroundGeneration: UInt64 = 0
         var frontmostPID: pid_t?
@@ -40,6 +63,7 @@ final class GestureActionDispatcher: Sendable {
         var closeGeneration: UInt64 = 0
     }
     private let actionState = OSAllocatedUnfairLock(initialState: ActionState())
+    let hoverPriority = HoverPriority()
     private let overviewSlots = DispatchSemaphore(value: 2)
     private let logger: DebugLogger
 
@@ -56,6 +80,9 @@ final class GestureActionDispatcher: Sendable {
     func invalidateActions(_ reason: ShortcutSender.Invalidation = .all) {
         actionState.withLock {
             $0.modeGeneration &+= 1
+            // A focused shortcut can await the same device transfer as Hover.
+            // Clicks and native overview entries still expire on either change.
+            if reason != .hoverTransfer { $0.focusedGeneration &+= 1 }
             // A pointer-only crossing invalidates window targets and pending
             // focus returns, but a plain chord still has the same keyboard.
             if reason != .pointerOnly && reason != .hoverTransfer { $0.directGeneration &+= 1 }
@@ -156,6 +183,7 @@ final class GestureActionDispatcher: Sendable {
     /// its one focus request with shortcuts, but never replay a late entry.
     func reserveOverview(_ entry: OverviewSwipeTracker.Entry, started: DispatchTime, excluded: Set<String>,
                          capture: @escaping CaptureOverview) -> @Sendable () -> Void {
+        hoverPriority.beginAction()
         let original = actionState.withLock { $0 }
         // Input can change while the touch bridge hands off the capture.
         let input = CloseWindowEnvironment.inputStamp()
@@ -167,7 +195,8 @@ final class GestureActionDispatcher: Sendable {
         // overview check and the finger lift can each end it earlier.
         let check = DispatchCheck(context, started + Self.overviewLifetime)
         let slot = ActionSlot()
-        actionQueue.async { [actionState] in
+        actionQueue.async { [actionState, hoverPriority] in
+            defer { hoverPriority.endAction() }
             guard waitForAction(slot.ready, until: check.deadline, while: context.isCurrent) == nil,
                   actionState.withLock({ $0.foregroundGeneration == original.foregroundGeneration }),
                   check.current(), let execute = slot.state.withLock({ $0.execute }) else { return }
@@ -182,9 +211,11 @@ final class GestureActionDispatcher: Sendable {
     }
 
     func reserve(_ event: GestureEvent, action: GestureAction, recognizedAt: DispatchTime,
-                 excludedBundleIDs: Set<String>, debug: Bool) -> @Sendable () -> Void {
+                 excludedBundleIDs: Set<String>, debug: Bool,
+                 canCommandClick: (@Sendable () -> Bool)? = nil) -> @Sendable () -> Void {
         // Keep chords in recognition order. Only pointer actions have a target that expires.
         let direct = if case .shortcut = action { true } else { false }
+        if !direct { hoverPriority.beginAction() }
         let deadline = direct ? DispatchTime.distantFuture : recognizedAt + actionLifetime
         let requiresOriginalForeground = action == .commandClick
         let original = actionState.withLock { $0 }
@@ -219,18 +250,22 @@ final class GestureActionDispatcher: Sendable {
         let context = ActionContext(excludedBundleIDs: direct ? [] : excludedBundleIDs,
                                     frontmostPID: direct ? nil : original.frontmostPID,
                                     requiresOriginalForeground: requiresOriginalForeground, recognizedAt: recognizedAt,
-                                    trace: trace, returnEnabled: { [actionState] in
+                                    trace: trace, canCommandClick: canCommandClick, returnEnabled: { [actionState] in
                                         closeID != nil && actionState.withLock { $0.closeGeneration == original.closeGeneration }
                                     },
                                     closeCompletion: completion) { [actionState] in
             actionState.withLock { live in
                 if direct { return live.directGeneration == original.directGeneration }
                 if let closeID, let directID = live.lastDirectEventID, closeID < directID { return false }
-                return live.modeGeneration == original.modeGeneration &&
-                    (!requiresOriginalForeground || live.foregroundGeneration == original.foregroundGeneration)
+                if requiresOriginalForeground {
+                    return live.modeGeneration == original.modeGeneration &&
+                        live.foregroundGeneration == original.foregroundGeneration
+                }
+                return live.focusedGeneration == original.focusedGeneration
             }
         }
         actionQueue.async { [self] in
+            defer { if !direct { hoverPriority.endAction() } }
             var completed = event
             let stopped = waitForAction(slot.ready, until: deadline, while: context.isCurrent)
             let captured = slot.state.withLock { $0 }

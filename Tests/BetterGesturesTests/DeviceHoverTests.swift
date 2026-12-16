@@ -17,6 +17,8 @@ struct DeviceHoverTests {
         let replies = OSAllocatedUnfairLock(initialState: [@Sendable (Bool) -> Void]())
         let cancelled = OSAllocatedUnfairLock(initialState: [UInt64]())
         let destinations = OSAllocatedUnfairLock(initialState: [String]())
+        let pointerWindow = OSAllocatedUnfairLock(initialState: 11)
+        let captures = OSAllocatedUnfairLock(initialState: [Int]())
         let start = DispatchTime.now()
         let simulatesMotion: Bool
         let hover: DeviceHover
@@ -26,7 +28,7 @@ struct DeviceHoverTests {
         let done = DispatchSemaphore(value: 0)
         let results = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
 
-        init(delay: Int = 9, initially: DeviceFocus? = [], physical: Bool = true) {
+        init(delay: Int = 9, initially: DeviceFocus? = [], physical: Bool = true, focused: Bool = false) {
             simulatesMotion = physical
             live.withLock { $0 = initially }
             let read: @Sendable () -> DeviceFocus? = { [live] in live.withLock { $0 } }
@@ -44,17 +46,30 @@ struct DeviceHoverTests {
                 destinations.withLock { $0.append("remote.\(target)") }
                 return .posted
             }, hover: hover)
-            sender = keyboard.route(.init(prepare: { [destinations] _,_,_ in {
-                destinations.withLock { $0.append("local") }
-                return .sent
-            } }, invalidate: {}))
+            sender = keyboard.route(.init(prepare: { [destinations, pointerWindow, captures] action, context, _ in
+                let recipient: String
+                if case .focusedShortcut = action {
+                    let window = pointerWindow.withLock { $0 }
+                    captures.withLock { $0.append(window) }
+                    recipient = "local.\(window)"
+                } else {
+                    recipient = "local"
+                }
+                return {
+                    guard context.localDeviceIsCurrent() else { return .cancelled }
+                    destinations.withLock { $0.append(recipient) }
+                    return .sent
+                }
+            }, invalidate: {}))
             pipeline = TouchPipeline(sender: sender, hardwareButtonDown: { _ in false })
             pipeline.setEventHandler { [results, done] event in
                 if event.outcome == .pending { return }
                 results.withLock { $0.append(event.outcome) }
                 done.signal()
             }
-            pipeline.apply(.init(enabled: true, bindings: [.twoAnchorTipTapRight: .shortcut(try! .init(parsing: "cmd+t"))]))
+            let key = try! KeyShortcut(parsing: "cmd+t")
+            pipeline.apply(.init(enabled: true, bindings: [.twoAnchorTipTapRight: focused ? .focusedShortcut(key) : .shortcut(key)],
+                                 hoverEnabled: true))
             observe = DeviceFocusMonitor.observer(for: pipeline, hover: hover, read: read)
             observe()
         }
@@ -87,9 +102,11 @@ struct DeviceHoverTests {
             pipeline.handle(.init(timestamp: t+0.5, touches: []))
         }
 
-        func prepared() throws -> ShortcutSender.Prepared {
-            let context = ActionContext(excludedBundleIDs: [], frontmostPID: nil, requiresOriginalForeground: false) { true }
-            return sender.prepare(.shortcut(try .init(parsing: "cmd+t")), context, .distantFuture)
+        func prepared(focused: Bool = false, recognizedAt: DispatchTime = .now()) throws -> ShortcutSender.Prepared {
+            let context = ActionContext(excludedBundleIDs: [], frontmostPID: nil, requiresOriginalForeground: false,
+                                        recognizedAt: recognizedAt) { true }
+            let key = try KeyShortcut(parsing: "cmd+t")
+            return sender.prepare(focused ? .focusedShortcut(key) : .shortcut(key), context, .distantFuture)
         }
     }
 
@@ -187,6 +204,132 @@ struct DeviceHoverTests {
         #expect(f.results.withLock { $0 } == [.remotePosted])
         #expect(f.destinations.withLock { $0 } == ["remote.focused"])
         #expect(f.cancelled.withLock { $0.isEmpty })
+    }
+
+    @Test(arguments: [true, false])
+    func focusedTipTapUsesTheSameRemoteVisitBeforeAndAfterSubmission(alreadySubmitted: Bool) throws {
+        let f = Fixture(focused: true)
+        f.move(.pointer)
+        if alreadySubmitted { try f.fire() }
+        f.tap()
+        if !alreadySubmitted { try f.fire() }
+        f.move(Self.both)
+        try f.respond(true)
+        try #require(f.done.wait(timeout: .now() + 1) == .success)
+        #expect(f.results.withLock { $0 } == [.remotePosted])
+        #expect(f.destinations.withLock { $0 } == ["remote.focused"])
+        #expect(f.captures.withLock { $0.isEmpty })
+        #expect(f.targets.withLock { $0 } == [true])
+    }
+
+    @Test func focusedTipTapFreezesTheMacWindowBeforeKeyboardReturn() throws {
+        let f = Fixture(initially: Self.both, focused: true)
+        f.move(.keyboard)
+        f.tap()
+        #expect(f.captures.withLock { $0 } == [11])
+        f.pointerWindow.withLock { $0 = 22 }
+        try f.fire()
+        f.move([])
+        try f.respond(true)
+        try #require(f.done.wait(timeout: .now() + 1) == .success)
+        #expect(f.results.withLock { $0 } == [.sent])
+        #expect(f.destinations.withLock { $0 } == ["local.11"])
+        #expect(f.targets.withLock { $0 } == [false])
+        #expect(try f.prepared()() == .sent)
+        #expect(f.captures.withLock { $0 } == [11])
+    }
+
+    @Test(arguments: [true, false])
+    func failedSettleRetiresFocusedActionsEvenAfterOwnershipChanged(remote: Bool) throws {
+        let f = Fixture(initially: remote ? [] : Self.both)
+        f.move(remote ? .pointer : .keyboard)
+        let before = try f.prepared(focused: true)
+        try f.fire()
+        f.move(remote ? Self.both : [])
+        let after = try f.prepared(focused: true)
+        try f.respond(false)
+        #expect(before() == .cancelled)
+        #expect(after() == .cancelled)
+        #expect(f.destinations.withLock { $0.isEmpty })
+        #expect(f.targets.withLock { $0 } == [remote])
+    }
+
+    @Test func splitOwnershipWithoutAVisitCannotStartAnExtraHandoff() throws {
+        for focus in [DeviceFocus.pointer, .keyboard] {
+            let f = Fixture(initially: focus)
+            #expect(try f.prepared(focused: true)() == (focus == .pointer ? .remoteHandoffFailed : .cancelled))
+            #expect(f.destinations.withLock { $0.isEmpty })
+            #expect(f.targets.withLock { $0.isEmpty })
+            #expect(f.captures.withLock { $0.isEmpty })
+        }
+    }
+
+    @Test func continuedMotionCannotBeBypassedByAnExpiredFocusedShortcut() throws {
+        let f = Fixture(delay: 10)
+        f.move(.pointer)
+        let early = try f.prepared(focused: true, recognizedAt: .now() - .seconds(1))
+        let late = try f.prepared(focused: true)
+        f.hover.pointerMoved(at: f.start + .milliseconds(80))
+        try f.fire()
+        #expect(early() == .timedOut)
+        #expect(f.targets.withLock { $0.isEmpty })
+        f.move([])
+        try f.fire(1)
+        #expect(late() == .cancelled)
+        #expect(f.destinations.withLock { $0.isEmpty })
+        #expect(f.targets.withLock { $0.isEmpty })
+    }
+
+    @Test func focusedMacShortcutRequiresBothInputsAtTheLastLiveCheck() throws {
+        let f = Fixture()
+        let prepared = try f.prepared(focused: true)
+        f.live.withLock { $0 = .keyboard } // change before the monitor's notification
+        #expect(prepared() == .cancelled)
+        #expect(f.destinations.withLock { $0.isEmpty })
+    }
+
+    @Test(arguments: [true, false])
+    func longDwellOnlyAppliesDuringTheCrossingAndCannotReplayAnExpiredKey(remote: Bool) throws {
+        let f = Fixture(delay: 100, initially: remote ? [] : Self.both)
+        f.move(remote ? .pointer : .keyboard)
+        let expired = try f.prepared(focused: true, recognizedAt: .now() - .milliseconds(501))
+        #expect(expired() == .timedOut)
+        #expect(f.hover.pending != nil)
+        #expect(f.targets.withLock { $0.isEmpty })
+        try f.fire()
+        f.move(remote ? Self.both : [])
+        try f.respond(true)
+        #expect(f.destinations.withLock { $0.isEmpty })
+
+        // No second delay or pulse once both inputs belong to the destination.
+        #expect(try f.prepared(focused: true)() == (remote ? .remotePosted : .sent))
+        #expect(f.destinations.withLock { $0 } == [remote ? "remote.focused" : "local.11"])
+        #expect(f.targets.withLock { $0 } == [remote])
+    }
+
+    @Test(arguments: [true, false])
+    func focusedTipTapCannotFollowASecondCrossingAfterARoundTrip(remote: Bool) throws {
+        let origin: DeviceFocus = remote ? [] : Self.both
+        let split: DeviceFocus = remote ? .pointer : .keyboard
+        let f = Fixture(initially: origin, focused: true)
+        f.move(split)
+        f.tap()
+        try f.fire()
+        f.move(origin)
+        f.move(split)
+        try f.respond(true) // late reply belongs to the retired visit
+        try #require(f.done.wait(timeout: .now() + 1) == .success)
+        #expect(f.results.withLock { $0 } == [.cancelled])
+        #expect(f.destinations.withLock { $0.isEmpty })
+
+        f.pointerWindow.withLock { $0 = 22 }
+        f.tap(2)
+        try f.fire(2) // the first visit's timeout owns the intervening slot
+        f.move(remote ? Self.both : [])
+        try f.respond(true, at: 1)
+        try #require(f.done.wait(timeout: .now() + 1) == .success)
+        #expect(f.targets.withLock { $0 } == [remote, remote])
+        #expect(f.destinations.withLock { $0 } == [remote ? "remote.focused" : "local.22"])
     }
 
     @Test func aFailedHandoffNeverSendsToTheMacOrRetries() throws {
@@ -298,6 +441,48 @@ struct DeviceHoverTests {
         #expect(dwell.move(to: point, at: after, delay: .milliseconds(90)) == nil)
         #expect(dwell.move(to: .zero, at: after, delay: .milliseconds(90)) != nil)
         #expect(dwell.resume(at: .zero, now: after) == after + .milliseconds(90))
+    }
+
+    @Test func onlyOneVerifiedVirtualButtonPairCanExplainTheReturnCounter() throws {
+        typealias Stamp = CloseWindowEnvironment.InputStamp
+        let initial = Stamp(leftDown: 1, rightDown: 2, otherDown: 3, keyDown: 4)
+        let edge = Stamp(leftDown: 1, rightDown: 2, otherDown: 4, keyDown: 4)
+        let second = Stamp(leftDown: 1, rightDown: 2, otherDown: 5, keyDown: 4)
+        let left = Stamp(leftDown: 2, rightDown: 2, otherDown: 4, keyDown: 4)
+        let right = Stamp(leftDown: 1, rightDown: 3, otherDown: 4, keyDown: 4)
+        let key = Stamp(leftDown: 1, rightDown: 2, otherDown: 4, keyDown: 5)
+        typealias Edge = (down: Bool, sender: UInt64, stamp: Stamp)
+        let down: Edge = (true, 42, edge)
+        let up: Edge = (false, 42, edge)
+        func result(_ events: [Edge], current: Stamp = edge, confirmed: Bool = true) throws -> Stamp {
+            let f = Fixture(initially: Self.both)
+            f.move(.keyboard)
+            guard let visit = f.hover.pending else {
+                Issue.record("Missing return visit")
+                return initial
+            }
+            try f.fire()
+            for event in events {
+                f.hover.returnButton(isDown: event.down, stamp: event.stamp, sender: event.sender)
+            }
+            #expect(visit.completedDeviceInput(initial, current: { current }, isVirtual: { _ in true }) == initial)
+            f.move([])
+            try f.respond(confirmed)
+            return visit.completedDeviceInput(initial, current: { current }, isVirtual: { $0 == 42 })
+        }
+
+        #expect(try result([down, up]) == edge)
+        #expect(try result([down, up], confirmed: false) == initial)
+        #expect(try result([down]) == initial)
+        #expect(try result([up]) == initial)
+        #expect(try result([down, up, down, up]) == initial)
+        #expect(try result([down, (false, 43, edge)]) == initial)
+        #expect(try result([(true, 43, edge), (false, 43, edge)]) == initial)
+        for changed in [left, right, key, second] {
+            #expect(try result([down, up], current: changed) == initial)
+            #expect(try result([down, (false, 42, changed)], current: changed) == initial)
+            #expect(try result([(true, 42, changed), (false, 42, changed)], current: changed) == initial)
+        }
     }
 
     @Test func unrelatedGestureNeverSurvivesAPointerRoundTrip() throws {

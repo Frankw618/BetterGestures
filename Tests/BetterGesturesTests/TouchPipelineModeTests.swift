@@ -21,6 +21,33 @@ struct TouchPipelineModeTests {
         case freshForegroundDiffers, freshPermissionDenied, freshForegroundExcluded, deadlineExpired
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func routeChangesCancelQueuedKeysButKeepSettledAnchors(initialFocus: Bool, changeHover: Bool) throws {
+        let posted = OSAllocatedUnfairLock(initialState: [GestureAction]())
+        let finished = DispatchSemaphore(value: 0)
+        let pipeline = TouchPipeline(captureAction: { action, _, _ in
+            { posted.withLock { $0.append(action) }; return .sent }
+        })
+        pipeline.setEventHandler { event in if event.outcome != .pending { finished.signal() } }
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [
+            .twoAnchorTipTapRight: initialFocus ? .focusedShortcut(.commandW) : .shortcut(.commandW)
+        ])
+        pipeline.apply(settings)
+        pipeline.handle(frame(1.00, device: 1, fingers: 2))
+        pipeline.handle(frame(1.20, device: 1, fingers: 3))
+        let old = try #require(pipeline.prepare(frame(1.25, device: 1, fingers: 2)))
+        if changeHover { settings.hoverEnabled = true }
+        else { settings.bindings[.twoAnchorTipTapRight] = initialFocus ? .shortcut(.commandW) : .focusedShortcut(.commandW) }
+        pipeline.apply(settings)
+        old()
+        try #require(finished.wait(timeout: .now() + 1) == .success)
+        #expect(posted.withLock { $0.isEmpty })
+        pipeline.handle(frame(1.26, device: 1, fingers: 3))
+        pipeline.handle(frame(1.30, device: 1, fingers: 2))
+        try #require(finished.wait(timeout: .now() + 1) == .success)
+        #expect(posted.withLock { $0 } == Array(settings.bindings.values))
+    }
+
     @Test @MainActor func closeReturnDefaultsOnAndKeepsAnExplicitChoiceAcrossLaunches() throws {
         let name = "BetterGesturesTests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -161,6 +188,44 @@ struct TouchPipelineModeTests {
         }
         #expect(outcomes.withLock { $0 } == [expected])
         #expect(clicks.withLock { $0 } == (change == .none ? [.leftMouseDown, .leftMouseUp] : []))
+    }
+
+    enum ButtonOrigin: CaseIterable { case external, duringHit, mappedPress }
+
+    @Test(arguments: ButtonOrigin.allCases, [CGMouseButton.left, .right])
+    func commandClickOnlyReplacesItsOwnCapturedButton(origin: ButtonOrigin, button: CGMouseButton) throws {
+        let held = OSAllocatedUnfairLock(initialState: origin != .duringHit)
+        let clicks = OSAllocatedUnfairLock(initialState: [CGEventType]())
+        let result = OSAllocatedUnfairLock<GestureOutcome?>(initialState: nil)
+        let done = DispatchSemaphore(value: 0)
+        let click = CommandClickSender(stack: { _ in [.init(id: 11, pid: 10)] }, capture: { _, _ in {
+            if origin == .duringHit { held.withLock { $0 = true } }
+            return .init(window: 11, foregroundPID: 10, foregroundBundleID: "allowed")
+        } }, trusted: { true }, foreground: { (10, "allowed") },
+        inputStamp: { .init(leftDown: 1, rightDown: 1, otherDown: 0, keyDown: 0) },
+        post: { event in
+            let type = event.type
+            clicks.withLock { $0.append(type) }
+        })
+        let router = ShortcutRouter(coordinator: .init(), click: click, point: { .zero })
+        let pipeline = TouchPipeline(sender: .init(router: router),
+                                     hardwareButtonDown: { $0 == button && held.withLock { $0 } })
+        pipeline.setEventHandler { event in
+            guard event.outcome != .pending else { return }
+            result.withLock { $0 = event.outcome }
+            done.signal()
+        }
+        pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: .commandClick, .threeFingerClick: .commandClick],
+                             frontmostPID: 10))
+        pipeline.handle(frame(1, device: 1, fingers: 3))
+        if origin == .mappedPress {
+            #expect(pipeline.handlePress(.init(device: 1, button: button, id: 1, generation: 0), .down))
+        } else {
+            pipeline.handle(frame(1.05, device: 1, fingers: 0))
+        }
+        try #require(done.wait(timeout: .now() + 1) == .success)
+        #expect(result.withLock { $0 } == (origin == .mappedPress ? .sent : .targetChanged))
+        #expect(clicks.withLock { $0 } == (origin == .mappedPress ? [.leftMouseDown, .leftMouseUp] : []))
     }
 
     @Test(arguments: [GestureCore.Gesture.tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft, .twoAnchorTipTapRight])

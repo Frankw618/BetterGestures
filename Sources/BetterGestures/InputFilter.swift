@@ -140,6 +140,7 @@ final class InputFilter: @unchecked Sendable {
         var interrupted = false
     }
     private var redrag: Redrag?
+    private var suppressCommandClickUp = false
     private var redragProbe: CFRunLoopTimer?
     private var terminating: DispatchSemaphore?
     private var policyRevision: UInt64 = 0
@@ -353,7 +354,8 @@ final class InputFilter: @unchecked Sendable {
         // Even a release with no attributed token can end a down missed during an outage.
         // Our own generated releases are not independent native button observations.
         let policy = dragPolicy.withLock { $0 }
-        let idle = !policy.captureClicks && !policy.enabled && presses.isEmpty && ownership.isIdle && redrag == nil
+        let idle = !policy.captureClicks && !policy.enabled && presses.isEmpty && ownership.isIdle && redrag == nil &&
+            !suppressCommandClickUp
         let released = type == .leftMouseUp || type == .rightMouseUp
         if idle && !released { return false }
         let tag = event.getIntegerValueField(.eventSourceUserData)
@@ -369,11 +371,23 @@ final class InputFilter: @unchecked Sendable {
         if type == .leftMouseUp, isReleaseTag(tag) {
             return handleTaggedRelease(sample)
         }
+        // A re-drag can start between the sender's final check and Quartz
+        // delivery. Suppress both click edges even if the drag ends between
+        // them. A timed-out release still uses the normal cleanup below.
+        if tag == CommandClickSender.eventTag {
+            if type == .leftMouseDown {
+                suppressCommandClickUp = redrag?.unconfirmed == false
+                if suppressCommandClickUp { return true }
+            } else if type == .leftMouseUp && suppressCommandClickUp {
+                suppressCommandClickUp = false
+                return true
+            }
+        }
         if let pending = ownership.pending {
             accountForNativeEdge(type, sample, pending: pending, insertBefore: insertBefore)
         }
         if redrag != nil, let drop = routeRedrag(type, sample, insertBefore: insertBefore) { return drop }
-        // Generated Command-clicks pass to their original target. They cannot supply a native drag.
+        // Generated Command-clicks cannot supply a native drag.
         if tag == CommandClickSender.eventTag {
             if type == .leftMouseDown {
                 ownership.generatedDown(strictEnabled: policy.enabled)

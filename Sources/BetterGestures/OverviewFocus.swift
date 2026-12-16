@@ -123,7 +123,7 @@ struct OverviewFocus: Sendable {
                   ActionContext.windowOwnerDenial(target, excluded: check.context.excludedBundleIDs) == nil,
                   entering() == true, check.current() else { return .targetUnavailable }
 
-            return coordinator.performWindowAction(check: check, endsCloseSequence: true) {
+            return coordinator.performWindowAction(check: check, cancelReturn: false) {
                 var started = false
                 lazy var overview = OverviewReader()
                 guard ActionContext.foreground().0 == original else { return .targetChanged }
@@ -154,7 +154,10 @@ struct OverviewFocus: Sendable {
                             !CGEventSource.buttonState(.hidSystemState, button: .left) &&
                             !CGEventSource.buttonState(.hidSystemState, button: .right) &&
                             CloseWindowEnvironment.inputStamp() == input && check.current()
-                    }, beforeRetry: { _ in false }, willWrite: { _ in started = true }, missingSurface: { missing = true })
+                    }, beforeRetry: { _ in false }, willWrite: { _ in
+                        if !started { coordinator.willChangeFocus() }
+                        started = true
+                    }, missingSurface: { missing = true })
                 }
                 if focus(target) { return .sent }
                 guard missing, !started, check.current(),
