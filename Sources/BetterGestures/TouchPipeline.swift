@@ -21,6 +21,7 @@ final class TouchPipeline: @unchecked Sendable {
         var optimizeThreeFingerDrag = false
         var nativeThreeFingerDragEnabled = false
         var overview = OverviewBindings()
+        var restoreFocusAfterClose = true
 
         var gesturesEnabled: Bool { enabled && !frontmostExcluded }
         var needsTouchFrames: Bool { gesturesEnabled || debug }
@@ -76,7 +77,24 @@ final class TouchPipeline: @unchecked Sendable {
     private var palmFilter = CornerPalmFilter()
     private var recognizer = GestureRecognizer(enabledGestures: [])
     private let focusOverview: GestureActionDispatcher.CaptureOverview?
-    private var swipes: [UInt64: OverviewSwipeTracker] = [:]
+    private let preflightOverview: GestureActionDispatcher.PreflightOverview?
+    private let overviewQueue: DispatchQueue
+    private let focusAtContact: Bool
+    private var allowsEarlyOverview = true
+    private struct SwipeSession {
+        var tracker = OverviewSwipeTracker()
+        var preparation: GestureActionDispatcher.OverviewPreparation?
+        var contact: OverviewSwipeTracker.Entry?
+
+        mutating func blockUntilLift() {
+            contact?.cancel()
+            contact = nil
+            preparation?.cancel()
+            preparation = nil
+            tracker.blockUntilLift()
+        }
+    }
+    private var swipes: [UInt64: SwipeSession] = [:]
     private var awaitingLift: Set<UInt64> = []
     // Switching the key Settings window cancels shortcuts, but an already-started
     // native drag can cross that focus change, including on its very first mouse down.
@@ -84,10 +102,16 @@ final class TouchPipeline: @unchecked Sendable {
     init(actionLifetime: DispatchTimeInterval = .milliseconds(500), logger: DebugLogger = DebugLogger(),
          sender: ShortcutSender = .production,
          focusOverview: GestureActionDispatcher.CaptureOverview? = nil,
+         preflightOverview: GestureActionDispatcher.PreflightOverview? = nil,
+         overviewQueue: DispatchQueue = .global(qos: .userInteractive),
+         focusAtContact: Bool = true,
          hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) },
          uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.hardwareButtonDown = hardwareButtonDown
         self.focusOverview = focusOverview
+        self.preflightOverview = preflightOverview
+        self.overviewQueue = overviewQueue
+        self.focusAtContact = focusAtContact
         self.uptime = uptime
         self.logger = logger
         dispatcher = GestureActionDispatcher(lifetime: actionLifetime, sender: sender, logger: logger)
@@ -116,6 +140,9 @@ final class TouchPipeline: @unchecked Sendable {
         let dragChanged = canOptimizeDrag != nextDrag
         let keepNativeDrag = canOptimizeDrag && nextDrag && !inputPolicyChanged
         dispatcher.updateForeground(newValue.frontmostPID)
+        if settings.restoreFocusAfterClose != newValue.restoreFocusAfterClose {
+            dispatcher.updateCloseReturn(newValue.restoreFocusAfterClose)
+        }
         if settings.overview != newValue.overview || inputPolicyChanged || previewChanged {
             resetOverview(whileTouching: newValue.overview.enabled)
         }
@@ -142,6 +169,14 @@ final class TouchPipeline: @unchecked Sendable {
         settings = newValue
         if settingsBindingsChanged {
             recognizer.enabledGestures = Set(newValue.bindings.keys)
+            // A potential tap, hold, press or three-anchor TipTap retains its
+            // full recognition window, including when a fifth contact joins.
+            allowsEarlyOverview = !newValue.bindings.keys.contains { gesture in
+                switch gesture.kind {
+                case .tap(let n), .hold(let n), .click(let n): n >= 4
+                case .tipTap(let layout, _): layout == .threeAnchors
+                }
+            }
         }
         recognizer.tuning = newValue.tuning
         if inputPolicyChanged || previewChanged { reloadLiveLocked() }
@@ -518,12 +553,46 @@ final class TouchPipeline: @unchecked Sendable {
            !settings.previewing, !pointerIsRemote,
            pressed >= 3 || swipes[frame.deviceID] != nil {
             let id = frame.deviceID
-            if let entry = swipes[id, default: .init()].process(frame, previous: previous, bindings: settings.overview,
-                                                               blocked: buttonHeld || !results.isEmpty) {
+            var session = swipes[id] ?? SwipeSession()
+            let landing = OverviewSwipe(destination: .onContact, fingers: pressed, builtIn: frame.builtIn)
+            let onContact = focusAtContact && allowsEarlyOverview && settings.overview.permits(landing)
+            if let entry = session.tracker.process(frame, previous: previous, bindings: settings.overview,
+                                                   blocked: buttonHeld || !results.isEmpty, allowEarly: allowsEarlyOverview && !onContact) {
                 recognizer.consumeSwipe(deviceID: id)
+                let prepared = session.preparation?.take()
+                session.preparation = nil
+                if session.contact != nil {
+                    // Direction now belongs to macOS. The landing already
+                    // made the only focus request for this touch sequence.
+                    entry.cancel()
+                } else if case .exit = prepared {
+                    entry.cancel()
+                } else {
+                    let capture = if case .ready(let ready) = prepared { ready } else { focusOverview }
+                    work = dispatcher.reserveOverview(entry, started: started, excluded: settings.excludedBundleIDs,
+                                                      capture: capture)
+                }
+            } else if !session.tracker.awaitingDirection {
+                if session.tracker.interrupted { session.contact?.cancel() }
+                session.preparation?.cancel()
+                session.preparation = nil
+            } else if onContact, session.contact == nil {
+                // Both directions have the same target. Capture it immediately,
+                // without consuming the touch, posting a key or moving the pointer.
+                session.preparation?.cancel()
+                session.preparation = nil
+                let entry = OverviewSwipeTracker.Entry(landing)
+                session.contact = entry
                 work = dispatcher.reserveOverview(entry, started: started, excluded: settings.excludedBundleIDs,
                                                   capture: focusOverview)
+            } else if session.contact == nil, session.preparation == nil, let preflightOverview {
+                let preparation = dispatcher.prepareOverview(started: started, excluded: settings.excludedBundleIDs)
+                session.preparation = preparation
+                work = { [overviewQueue] in
+                    overviewQueue.async { preparation.read(preflightOverview) }
+                }
             }
+            swipes[id] = session
         }
         if let release, let dragReleaseHandler {
             return { [work] in dragReleaseHandler(release); work?() }

@@ -87,6 +87,76 @@ struct OverviewSwipeTests {
     }
 
     @Test(arguments: [3, 4, 5], [false, true])
+    func onlyFourOrFiveContactsCanUseEarlyEntry(fingers: Int, up: Bool) {
+        let sign = up ? 1.0 : -1.0
+        let start = frame(1, fingers)
+        let move = frame(2, fingers, y: sign * 0.0027)
+        var tracker = OverviewSwipeTracker()
+        _ = tracker.process(start, previous: nil, bindings: all, blocked: false, allowEarly: true)
+        let entry = tracker.process(move, previous: start, bindings: all, blocked: false, allowEarly: true)
+        #expect((entry != nil) == (fingers >= 4))
+        let normal = frame(3, fingers, y: sign * 0.014)
+        let later = tracker.process(normal, previous: move, bindings: all, blocked: false, allowEarly: true)
+        #expect((later != nil) == (fingers == 3))
+        #expect((entry ?? later)?.swipe.destination == (up ? .missionControl : .appExpose))
+    }
+
+    @Test(arguments: [4, 5], [false, true])
+    func threeVerticalContactsCanLeadButCannotOverrideOpposingMotion(fingers: Int, up: Bool) {
+        let sign = up ? 1.0 : -1.0
+        let start = frame(1, fingers)
+        for lag in [0.0, -0.001, -0.003] {
+            let move = frame(2, fingers, y: sign * 0.007) { points in
+                for i in 3..<fingers { points[i].y = 0.5 + sign * lag }
+            }
+            var tracker = OverviewSwipeTracker()
+            _ = tracker.process(start, previous: nil, bindings: all, blocked: false, allowEarly: true)
+            let entry = tracker.process(move, previous: start, bindings: all, blocked: false, allowEarly: true)
+            #expect((entry != nil) == (lag >= -0.0015))
+            if let entry { #expect(entry.swipe.destination == (up ? .missionControl : .appExpose)) }
+        }
+    }
+
+    @Test func earlyEntryRejectsDriftTwoFingerScrollingPinchAndDiagonalMovement() {
+        let start = frame(1)
+        for next in [frame(2, y: 0.0013), frame(2, y: 0.005, x: 0.003),
+                     frame(2, y: 0.007) { $0[0].y = 0.5; $0[1].y = 0.5 },
+                     frame(2, y: 0.005) { $0[0].y = 0.498 },
+                     frame(2, y: 0.005) { $0[0].x += 0.005; $0[1].x += 0.005 },
+                     frame(2, y: 0.0035) { $0[0].y = 0.518 },
+                     frame(2, y: 0.004) { $0[0].x -= 0.02; $0[3].x += 0.02 }] {
+            var tracker = OverviewSwipeTracker()
+            _ = tracker.process(start, previous: nil, bindings: all, blocked: false, allowEarly: true)
+            #expect(tracker.process(next, previous: start, bindings: all, blocked: false, allowEarly: true) == nil)
+        }
+    }
+
+    @Test(arguments: [4, 5], [true, false])
+    func velocityCanConfirmDirectionOnArrivalButStillNeedsThreeCoherentFingers(count: Int, up: Bool) {
+        let sign = up ? 1.0 : -1.0
+        let moving = frame(1, count) { points in
+            for i in 0..<3 { points[i].vy = sign * 0.22 }
+        }
+        var tracker = OverviewSwipeTracker()
+        let result = tracker.process(moving, previous: nil, bindings: all, blocked: false, allowEarly: true)
+        #expect(result?.swipe.destination == (up ? .missionControl : .appExpose))
+        #expect(tracker.process(frame(2, count, y: sign * 0.02), previous: moving,
+                                bindings: all, blocked: false, allowEarly: true) == nil)
+        for i in 0..<6 {
+            var sample = moving, test = OverviewSwipeTracker()
+            switch i {
+            case 0: sample.touches[0].vy = 0
+            case 1: sample.touches[3].vy = -sign * 0.2
+            case 2: sample.touches[2].vx = 0.3
+            case 3: sample.touches[1].vy = .nan
+            case 4: sample.touches[1].vy = sign * 4
+            default: break
+            }
+            #expect(test.process(sample, previous: nil, bindings: all, blocked: false, allowEarly: i != 5) == nil)
+        }
+    }
+
+    @Test(arguments: [3, 4, 5], [false, true])
     func aSingleEntrySurvivesAnExtraFingerAndCannotReverseOnReturn(fingers: Int, up: Bool) throws {
         var tracker = OverviewSwipeTracker()
         let sign = up ? 1.0 : -1.0

@@ -1,80 +1,197 @@
 import AppKit
 import ApplicationServices
 
-/// Capture the original window and ask for focus once. macOS owns the entire
-/// gesture, including cancellation, selection and exit. No keys or pointer events.
+/// Shared focus-only route for native swipes and a stationary pointer. macOS
+/// owns cancellation, selection and exit. No keys or pointer events.
 struct OverviewFocus: Sendable {
     let coordinator: CloseWindowCoordinator
     let pointerIsLocal: @Sendable () -> Bool
+
+    private enum Trigger: Sendable {
+        case swipe(OverviewSwipe)
+        case hover(CGPoint)
+
+        func permits(at point: CGPoint) -> Bool {
+            switch self {
+            case .swipe(let swipe): OverviewFocusPreferences(defaults: .standard).bindings().permits(swipe)
+            case .hover(let stopped): point == stopped
+            }
+        }
+    }
+
+    /// One-way transfer from the read worker to the activation queue. The
+    /// worker never touches the element after publishing it. Both the live
+    /// AppKit hit and its AX identity are checked again before use.
+    private struct WindowHint: @unchecked Sendable {
+        let target: PendingWindowShortcut.Window
+        let element: AXUIElement
+    }
+
+    struct Snapshot: Sendable {
+        let point: CGPoint
+        let inventory: PendingWindowShortcut.Inventory
+        var covering: [PendingWindowShortcut.Window] { inventory.covering }
+
+        func matchesHint(_ hint: PendingWindowShortcut.Window, hit: PendingWindowShortcut.Window, at livePoint: CGPoint) -> Bool {
+            point == livePoint && hit == hint && covering.contains(hit)
+        }
+
+        init?(at point: CGPoint, records: [NSDictionary]) {
+            self.point = point
+            inventory = .init(at: point, records: records)
+            guard !inventory.covering.isEmpty else { return nil }
+        }
+
+        static func read(at point: CGPoint) -> Self? {
+            guard let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [NSDictionary]
+            else { return nil }
+            return Self(at: point, records: rows)
+        }
+    }
+
+    private func windowHint(_ snapshot: Snapshot, hit: CGWindowID?, check: DispatchCheck) -> WindowHint? {
+        guard let hit, let target = snapshot.covering.first(where: { $0.id == hit }),
+              target.pid != check.context.frontmostPID, ShortcutRoutingPlatform.permits(target),
+              ActionContext.windowOwnerDenial(target, excluded: check.context.excludedBundleIDs) == nil,
+              check.current(), pointerIsLocal() else { return nil }
+        let lookup = WindowLookup(until: check.deadline, canContinue: check.current)
+        let app = AXUIElementCreateApplication(target.pid)
+        // Only warm the numbered cross-app case. Don't traverse document
+        // controls, sheets or toolbar hierarchies for a potential swipe.
+        guard case .value(let windows) = lookup.elements(app, kAXWindowsAttribute) else { return nil }
+        for window in windows {
+            guard check.current() else { return nil }
+            if case .value(hit) = lookup.readWindowNumber(of: window), lookup.owner(of: window) == target.pid {
+                return WindowHint(target: target, element: window)
+            }
+        }
+        return nil
+    }
+
+    func preflight(_ check: DispatchCheck) -> GestureActionDispatcher.OverviewRead? {
+        guard pointerIsLocal(), check.allowed(), let point = ShortcutRoutingPlatform.point else { return nil }
+        let initial = CloseWindowEnvironment.inputStamp()
+        // Cold WindowManager, AppKit and WindowServer reads need not wait
+        // for one another. Only this speculative worker waits for its result.
+        let mode = captureBeforeDeadline(on: .global(qos: .userInteractive), until: check.deadline,
+                                         while: check.current) { Self.overviewIsOpen(check) }
+        let hit = PendingWindowShortcut.captureOnMain(until: check.deadline, while: check.current) {
+            PendingWindowShortcut.interactiveWindow(at: point)
+        }
+        let stack = Snapshot.read(at: point)
+        // An observed exit cannot become a new entry if the overview closes
+        // during the same touch. An unavailable read can be tried at recognition.
+        guard let open = mode() else { return nil }
+        if open { return .exit }
+        guard check.current(), let snapshot = stack else { return nil }
+        let hint = windowHint(snapshot, hit: hit(), check: check)
+        return .ready { swipe, current, input in
+            guard input == initial else { return nil }
+            return capture(.swipe(swipe), check: current, input: input, prepared: snapshot, hint: hint)
+        }
+    }
 
     /// Capture on the originating touch callback, outside the recognition lock.
     /// Never retarget if a previous shortcut keeps the sender busy.
     func capture(_ swipe: OverviewSwipe, check: DispatchCheck,
                  input: CloseWindowEnvironment.InputStamp) -> ShortcutSender.Prepared? {
+        capture(.swipe(swipe), check: check, input: input, prepared: nil)
+    }
+
+    func hover(at point: CGPoint, check: DispatchCheck, input: CloseWindowEnvironment.InputStamp) {
+        guard let perform = capture(.hover(point), check: check, input: input, prepared: nil) else { return }
+        _ = perform()
+    }
+
+    private func capture(_ trigger: Trigger, check: DispatchCheck,
+                         input: CloseWindowEnvironment.InputStamp, prepared: Snapshot?, hint: WindowHint? = nil) -> ShortcutSender.Prepared? {
         guard let original = check.context.frontmostPID, pointerIsLocal(), check.current(),
               CloseWindowEnvironment.inputStamp() == input,
               let point = ShortcutRoutingPlatform.point else { return nil }
-        // The first WindowManager AX connection can take tens of milliseconds.
-        // Overlap that read with target resolution. No activation until it completes.
-        let entering = captureBeforeDeadline(on: .global(qos: .userInteractive), until: check.deadline,
-                                             while: check.current) { Self.outsideOverview(check) }
-        guard let records = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [NSDictionary],
-              check.current() else { return nil }
-        let covering = PendingWindowShortcut.windows(at: point, in: records)
-        guard !covering.isEmpty else { return nil }
-        let hit = PendingWindowShortcut.captureTarget(at: point, original: covering,
+        let snapshot: Snapshot
+        let entering: @Sendable () -> Bool?
+        if let prepared, prepared.point == point {
+            snapshot = prepared
+            entering = { true }
+        } else {
+            // No ready snapshot for this position. Use the original parallel
+            // lookup with the full recognition budget, never wait for preflight.
+            entering = captureBeforeDeadline(on: .global(qos: .userInteractive), until: check.deadline,
+                                              while: check.current) { Self.overviewIsOpen(check).map { !$0 } }
+            guard let fresh = Snapshot.read(at: point), check.current() else { return nil }
+            snapshot = fresh
+        }
+        // AppKit decides which window receives a click, including floating
+        // panels. A click-through overlay can precede the hit in the stack.
+        let hit = PendingWindowShortcut.captureTarget(at: point, original: snapshot.covering,
                                                      until: check.deadline, while: check.current)
-        let ordinary = Set(records.compactMap { row -> CGWindowID? in
-            guard row[kCGWindowLayer as String] as? Int == 0 else { return nil }
-            return row[kCGWindowNumber as String] as? CGWindowID
-        })
         return {
             // An opposite swipe while either overview is visible is an exit.
             guard check.allowed(), pointerIsLocal(),
-                  OverviewFocusPreferences(defaults: .standard).bindings().permits(swipe),
+                  trigger.permits(at: point),
                   case .success(let target) = hit(),
-                  ordinary.contains(target.id), ShortcutRoutingPlatform.permits(target),
+                  ShortcutRoutingPlatform.permits(target),
                   ActionContext.windowOwnerDenial(target, excluded: check.context.excludedBundleIDs) == nil,
-                  NSRunningApplication(processIdentifier: target.pid)?.activationPolicy == .regular,
                   entering() == true, check.current() else { return .targetUnavailable }
 
             return coordinator.performWindowAction(check: check, endsCloseSequence: true) {
-                let window = PointerWindow(target: target, until: check.deadline, canContinue: check.current)
                 var started = false
-                let focused = window.focus(while: check.current, permitsActivation: {
-                    // The original sample rules out swiping out of an overview.
-                    // A fresh one prevents a slow lookup from focusing a thumbnail.
-                    guard started || Self.outsideOverview(check) else { return false }
+                guard ActionContext.foreground().0 == original else { return .targetChanged }
+                func permitsActivation() -> Bool {
+                    // Stop even a partially completed activation when macOS
+                    // opens the overview. Never raise a thumbnail on exit.
+                    guard Self.overviewIsOpen(check) == false else { return false }
                     let front = ActionContext.foreground().0
                     guard front == original || (started && front == target.pid),
-                          pointerIsLocal(), check.allowed(),
+                          pointerIsLocal(), ShortcutRoutingPlatform.point == point, check.allowed(),
                           !CGEventSource.buttonState(.hidSystemState, button: .left),
                           !CGEventSource.buttonState(.hidSystemState, button: .right),
                           CloseWindowEnvironment.inputStamp() == input else { return false }
                     return check.current()
-                }, beforeRetry: { _ in false }, willWrite: { _ in started = true })
-                return check.outcome(focused, otherwise: .focusFailed)
+                }
+                // A detached toolbar may have a WindowServer ID but no AX
+                // surface of its own. Resolve a host only in this case, never
+                // by trying the window behind a real panel or a failed write.
+                var missing = false
+                func focus(_ recipient: PendingWindowShortcut.Window, toolbar: ToolbarWindowBinding? = nil) -> Bool {
+                    let window = PointerWindow(target: recipient, until: check.deadline, canContinue: check.current)
+                    let warm = hint.flatMap {
+                        prepared?.matchesHint($0.target, hit: recipient, at: point) == true ? $0.element : nil
+                    }
+                    return window.focus(while: check.current, overviewForeground: original, preparedWindow: warm, permitsActivation: {
+                        if !started, let toolbar,
+                           !toolbar.isCurrent(until: check.deadline, while: check.current) { return false }
+                        return permitsActivation()
+                    }, beforeRetry: { _ in false }, willWrite: { _ in started = true }, missingSurface: { missing = true })
+                }
+                if focus(target) { return .sent }
+                guard missing, !started, check.current(),
+                      let binding = ToolbarWindowBinding.capture(hit: target, at: point, original: snapshot.covering,
+                                                                 until: check.deadline, while: check.current),
+                      snapshot.inventory.visible.contains(binding.host), ShortcutRoutingPlatform.permits(binding.host)
+                else { return check.outcome(false, otherwise: .focusFailed) }
+                return check.outcome(focus(binding.host, toolbar: binding), otherwise: .focusFailed)
             }
         }
     }
 
-    static func outsideOverview(_ check: DispatchCheck) -> Bool {
+    static func overviewIsOpen(_ check: DispatchCheck) -> Bool? {
         let owner: String
         if #available(macOS 27, *) { owner = "com.apple.WindowManager" }
         else { owner = "com.apple.dock" }
         guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: owner).first?.processIdentifier,
-              check.current() else { return false }
+              check.current() else { return nil }
         let lookup = WindowLookup(until: check.deadline, canContinue: check.current)
         guard case .value(let children) = lookup.elements(AXUIElementCreateApplication(pid), kAXChildrenAttribute)
-        else { return false }
+        else { return nil }
         for child in children {
-            guard case .value(let role) = lookup.readRole(child) else { return false }
+            guard case .value(let role) = lookup.readRole(child) else { return nil }
             if role == kAXGroupRole {
-                guard case .value(let identifier) = lookup.readString(child, kAXIdentifierAttribute),
-                      !isOverview(identifier) else { return false }
+                guard case .value(let identifier) = lookup.readString(child, kAXIdentifierAttribute) else { return nil }
+                if isOverview(identifier) { return true }
             }
         }
-        return check.current()
+        return check.current() ? false : nil
     }
 
     static func isOverview(_ identifier: String) -> Bool {

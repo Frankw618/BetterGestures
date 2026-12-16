@@ -224,6 +224,13 @@ struct ToolbarWindowBinding: Sendable {
         current?.starts(with: original) == true
     }
 
+    func allowsFocus(key: Window?, originalKey: Window?, unchanged: Bool, requireHost: Bool) -> Bool {
+        if key == host { return true }
+        guard !requireHost, key == originalKey else { return false }
+        // An app without a key window can still be the source of a gesture.
+        return key != nil || unchanged
+    }
+
     func stillBound(hitNumber: CGWindowID?, readHost: () -> Window?, readStack: () -> [Window]?) -> Bool {
         let reason: String
         if hitNumber != hit.id { reason = "pointerHitChanged" }
@@ -464,11 +471,28 @@ final class PointerWindow {
         }
     }
 
-    func focus(while isCurrent: () -> Bool, permitsActivation: () -> Bool,
+    /// Recheck the live number and owner, even when the original hit still
+    /// covers the pointer. A changed or unnumbered element is never reused.
+    private func activationSurface(_ prepared: AXUIElement?) -> WindowSurface<AXUIElement>? {
+        if let prepared, lookup.owner(of: prepared) == target.pid,
+           case .value(target.id) = lookup.readWindowNumber(of: prepared),
+           case .value(kAXWindowRole) = lookup.readRole(prepared), lookup.isCurrent {
+            return WindowSurface(element: prepared, kind: .window)
+        }
+        return lookup.surface(in: app, matching: target)
+    }
+
+    func focus(while isCurrent: () -> Bool, overviewForeground: pid_t? = nil,
+               preparedWindow: AXUIElement? = nil, permitsActivation: () -> Bool,
                beforeRetry: (WindowFocusResult) -> Bool = { _ in true },
-               willWrite: (ActivationWrite) -> Void = { _ in }) -> Bool {
-        WindowFocus.ensure(isCurrent: isCurrent, readFocus: focusResult, activate: {
-            guard let surface = lookup.surface(in: app, matching: target), let window = containingWindow(for: surface) else { return false }
+               willWrite: (ActivationWrite) -> Void = { _ in },
+               missingSurface: () -> Void = {}) -> Bool {
+        // A native overview needs the target app itself in front. The keyboard
+        // responder of another foreground app cannot establish that condition.
+        WindowFocus.ensure(isCurrent: isCurrent, initiallyDifferent: overviewForeground.map { $0 != target.pid } ?? false,
+                           readFocus: focusResult, activate: {
+            guard let surface = activationSurface(preparedWindow) else { missingSurface(); return false }
+            guard let window = containingWindow(for: surface) else { return false }
             let activated = ActivationWrite.perform(permits: { step in
                 lookup.isCurrent && (step != .makeMain || target.isOnScreen()) && permitsActivation()
             }, prepare: { step in

@@ -100,9 +100,12 @@ struct ShortcutRouter: Sendable {
                       CloseWindowEnvironment.inputStamp() == before else { return check.reject(.targetChanged) }
             case .toolbar(let binding, let originalKey):
                 guard let front = env.foregroundPID(), front == check.context.frontmostPID || front == binding.host.pid,
-                      binding.isCurrent(until: check.deadline, while: check.current),
-                      let key = env.focusedWindow(), key == binding.host || (!requireHostFocus && key == originalKey),
-                      !CloseWindowEnvironment.inputStamp().hasMouseChange(since: input)
+                      binding.isCurrent(until: check.deadline, while: check.current) else { return check.reject(.targetChanged) }
+                let key = env.focusedWindow()
+                let after = CloseWindowEnvironment.inputStamp()
+                let unchanged = front == check.context.frontmostPID && before == input && after == input
+                guard binding.allowsFocus(key: key, originalKey: originalKey, unchanged: unchanged, requireHost: requireHostFocus),
+                      !after.hasMouseChange(since: input)
                 else { return check.reject(.targetChanged) }
             }
             return check.current()
@@ -204,7 +207,7 @@ struct ShortcutRouter: Sendable {
             check.context.trace?.mark("owner.denied")
             return check.outcome(false, otherwise: reason)
         }
-        if GestureAction.focusedShortcut(shortcut).isPointerClose {
+        if GestureAction.focusedShortcut(shortcut).isPointerClose && check.context.returnIsCurrent() {
             check.context.enter(.coordinator)
             return coordinator.close(target, capturedInput: input, check: check) {
                 route.permitsRoute(check, coordinator: coordinator, input: input)

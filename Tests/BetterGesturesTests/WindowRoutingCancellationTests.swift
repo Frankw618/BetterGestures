@@ -70,6 +70,28 @@ struct WindowRoutingCancellationTests {
               timing: .init(recognition: 0))
     }
 
+    @Test func turningReturnOffThenOnDoesNotSwallowAnAlreadyQueuedClose() throws {
+        let action = GestureAction.focusedShortcut(.commandW)
+        let sent = OSAllocatedUnfairLock(initialState: 0)
+        let done = DispatchSemaphore(value: 0)
+        let dispatcher = GestureActionDispatcher(lifetime: .seconds(1), captureAction: { original, context, _ in
+            #expect(original == action && context.isCurrent())
+            #expect(!context.returnIsCurrent())
+            return { sent.withLock { $0 += 1 }; return .sent }
+        }, logger: DebugLogger())
+        dispatcher.setEventHandler { event in
+            #expect(event.outcome == .sent && event.timing.focusReturn == nil)
+            done.signal()
+        }
+        let work = dispatcher.reserve(event(1, action: action), action: action, recognizedAt: .now(),
+                                      excludedBundleIDs: [], debug: false)
+        dispatcher.updateCloseReturn(false)
+        dispatcher.updateCloseReturn(true)
+        work()
+        try #require(done.wait(timeout: .now() + 1) == .success)
+        #expect(sent.withLock { $0 } == 1)
+    }
+
     @Test func aReturnBetweenReservationAndCaptureUsesTheOriginalRecognitionTime() throws {
         let action = GestureAction.focusedShortcut(.commandW)
         let recognized = DispatchTime.now()

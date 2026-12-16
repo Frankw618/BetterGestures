@@ -1,5 +1,6 @@
 import Dispatch
 import CoreGraphics
+import Foundation
 import GestureCore
 import Testing
 import os
@@ -18,6 +19,87 @@ struct TouchPipelineModeTests {
         case none, disableAndEnable, enterAndLeavePreview, enterAndLeaveExcludedApp, removeAndRestoreBinding
         case changeForeground, changeForegroundAndReturn, revokeAndRestorePermission, resetDevices
         case freshForegroundDiffers, freshPermissionDenied, freshForegroundExcluded, deadlineExpired
+    }
+
+    @Test @MainActor func closeReturnDefaultsOnAndKeepsAnExplicitChoiceAcrossLaunches() throws {
+        let name = "BetterGesturesTests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        func read() -> Bool {
+            AppState.launchSettings(defaults: defaults, arguments: ["BetterGestures"]).restoreFocusAfterClose
+        }
+        #expect(read())
+        #expect(defaults.persistentDomain(forName: name)?["restoreFocusAfterClose"] == nil)
+        defaults.set(true, forKey: "focusOnMissionControl")
+        defaults.set(false, forKey: "focusOnAppExpose")
+        for enabled in [false, true] {
+            defaults.set(enabled, forKey: "restoreFocusAfterClose")
+            #expect(read() == enabled)
+            #expect(defaults.bool(forKey: "focusOnMissionControl"))
+            #expect(!defaults.bool(forKey: "focusOnAppExpose"))
+        }
+    }
+
+    @Test func togglingReturnOnlyRetiresTheEarlierFocusedClose() throws {
+        let contexts = OSAllocatedUnfairLock(initialState: [ActionContext]())
+        let sends = OSAllocatedUnfairLock(initialState: [GestureAction]())
+        let events = OSAllocatedUnfairLock(initialState: [GestureEvent]())
+        let done = DispatchSemaphore(value: 0)
+        let pipeline = TouchPipeline(captureAction: { action, context, _ in
+            contexts.withLock { $0.append(context) }
+            return {
+                sends.withLock { $0.append(action) }
+                guard let finish = context.closeCompletion else { return .sent }
+                finish(.close(.targetStillVisible))
+                return .pending
+            }
+        }, hardwareButtonDown: { _ in false })
+        pipeline.setEventHandler { event in
+            if event.outcome != .pending { events.withLock { $0.append(event) }; done.signal() }
+        }
+        let close = GestureAction.focusedShortcut(.commandW)
+        var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: close], frontmostPID: 11)
+        pipeline.apply(settings)
+        for i in 0..<3 {
+            let t = 1.0 + Double(i)
+            pipeline.handle(frame(t, device: 1, fingers: 3))
+            // A preference-only change must not reset contacts already down.
+            settings.restoreFocusAfterClose = i != 1
+            pipeline.apply(settings)
+            pipeline.handle(frame(t + 0.05, device: 1, fingers: 0))
+            try #require(done.wait(timeout: .now() + 1) == .success)
+        }
+        let saved = contexts.withLock { $0 }
+        try #require(saved.count == 3)
+        #expect(saved.map { $0.returnIsCurrent() } == [false, false, true])
+        #expect(saved.map { $0.closeCompletion != nil } == [true, false, true])
+        #expect(saved.allSatisfy { $0.isCurrent() })
+        #expect(sends.withLock { $0 } == [close, close, close])
+        #expect(events.withLock { $0.map(\.outcome) } == [.close(.targetStillVisible), .sent, .close(.targetStillVisible)])
+        #expect(events.withLock { $0.map { $0.timing.focusReturn != nil } } == [true, false, true])
+    }
+
+    @Test func changingCloseReturnPreservesUnrelatedQueuedActions() throws {
+        let actions: [GestureAction] = [.shortcut(.commandW), try .init(parsing: "focus+cmd+t"),
+                                       try .init(parsing: "focus+cmd+shift+w"), .commandClick]
+        for action in actions {
+            let done = DispatchSemaphore(value: 0)
+            let pipeline = TouchPipeline(captureAction: { received, context, _ in
+                #expect(action == received && context.closeCompletion == nil)
+                return { #expect(context.isCurrent()); return .sent }
+            }, hardwareButtonDown: { _ in false })
+            pipeline.setEventHandler { event in
+                if event.outcome != .pending { #expect(event.outcome == .sent); done.signal() }
+            }
+            var settings = TouchPipeline.Settings(enabled: true, bindings: [.threeFingerTap: action], frontmostPID: 11)
+            pipeline.apply(settings)
+            pipeline.handle(frame(1, device: 1, fingers: 3))
+            let work = try #require(pipeline.prepare(frame(1.05, device: 1, fingers: 0)))
+            settings.restoreFocusAfterClose = false
+            pipeline.apply(settings)
+            work()
+            try #require(done.wait(timeout: .now() + 1) == .success)
+        }
     }
 
     @Test(arguments: QueuedChange.allCases)

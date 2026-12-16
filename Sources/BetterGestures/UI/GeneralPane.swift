@@ -6,6 +6,11 @@ struct GeneralPane: View {
     @EnvironmentObject private var hotKeys: ApplicationHotKeys
     @AppStorage(MenuBarPreference.showIconKey) private var showsMenuBarIcon = true
 
+    // Show the effective state without changing the preferences used when hover focus is off.
+    private func gestureFocus(_ saved: Binding<Bool>) -> Binding<Bool> {
+        state.hoverFocus.enabled ? .constant(false) : saved
+    }
+
     var body: some View {
         Form {
             Section("Status") {
@@ -42,14 +47,50 @@ struct GeneralPane: View {
             }
 
             Section {
-                Toggle("App Exposé", isOn: $state.overviewFocus.appExpose)
-                Toggle("Mission Control", isOn: $state.overviewFocus.missionControl)
+                Toggle(isOn: $state.hoverFocus.enabled) {
+                    Text("Focus Follows Mouse")
+                    Text("Focus the window after the pointer stops moving. Moving the pointer restarts the delay.")
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("Focus Follows Mouse")
+                HStack {
+                    let delay = String(format: "%.2f s", state.hoverFocus.delay)
+                    Text("Focus delay")
+                    Slider(value: $state.hoverFocus.delay, in: HoverFocusPreferences.delayRange,
+                           step: HoverFocusPreferences.step)
+                        .accessibilityLabel("Focus delay")
+                        .accessibilityValue(Text(verbatim: delay))
+                        .disabled(!state.hoverFocus.enabled)
+                    Text(verbatim: delay).monospacedDigit()
+                }
+            } footer: {
+                if state.hoverFocus.enabled {
+                    Text("Turn off Focus Follows Mouse to resume your saved focus settings for gestures and ⌘W.")
+                }
+            }
+
+            Section {
+                Toggle("App Exposé", isOn: gestureFocus($state.overviewFocus.appExpose))
+                Toggle("Mission Control", isOn: gestureFocus($state.overviewFocus.missionControl))
             } header: {
                 Text("Focus Window Under Pointer")
             } footer: {
-                Text("Focus the window once as you swipe into the overview. Uses your gestures from System Settings → Trackpad.")
+                if !state.hoverFocus.enabled {
+                    Text("Uses your gestures from System Settings → Trackpad. With both on, four or five fingers can focus a window on contact, even before a sideways swipe or pinch.")
+                }
             }
             .toggleStyle(.switch)
+            .disabled(state.hoverFocus.enabled)
+
+            Section("Window Shortcuts") {
+                Toggle(isOn: gestureFocus($state.restoreFocusAfterClose)) {
+                    Text("Restore focus after ⌘W")
+                    Text("Return to the previous window when a gesture closes the entire window under the pointer.")
+                }
+                .toggleStyle(.switch)
+                .accessibilityLabel("Restore focus after ⌘W")
+                .disabled(state.hoverFocus.enabled)
+            }
 
             Section {
                 Toggle(isOn: $state.dragPreferences.optimizeOnMac) {

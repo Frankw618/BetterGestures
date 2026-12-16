@@ -207,6 +207,7 @@ struct GestureActionEditor: View {
     let gesture: Gesture
     let action: GestureAction?
     var isInactive = false
+    var focusPaused = false
     var conflict: String? = nil
     let onChange: (GestureAction?) -> Void
 
@@ -222,7 +223,8 @@ struct GestureActionEditor: View {
         }
     }
 
-    private var focusesWindow: Bool {
+    // Re-recording a shortcut preserves its saved mode even while Focus Follows Mouse is on.
+    private var savedFocus: Bool {
         if case .focusedShortcut = action { return true }
         return false
     }
@@ -230,7 +232,7 @@ struct GestureActionEditor: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 8) {
-                if focusesWindow {
+                if savedFocus && !focusPaused {
                     Image(systemName: "scope")
                         .foregroundStyle(.secondary)
                         .accessibilityLabel("Window under pointer")
@@ -251,17 +253,23 @@ struct GestureActionEditor: View {
     }
 
     private func setShortcut(_ shortcut: KeyShortcut?) {
-        onChange(shortcut.map { focusesWindow ? .focusedShortcut($0) : .shortcut($0) })
+        onChange(shortcut.map { savedFocus ? .focusedShortcut($0) : .shortcut($0) })
+    }
+
+    private func focusSetting(for shortcut: KeyShortcut) -> Binding<Bool> {
+        guard !focusPaused else { return .constant(false) }
+        return Binding(get: { savedFocus }, set: {
+            onChange($0 ? .focusedShortcut(shortcut) : .shortcut(shortcut))
+        })
     }
 
     private var menu: some View {
         Menu {
             Button("⌘ + Click") { onChange(.commandClick) }
             if let shortcut {
-                Toggle("Focus window under pointer first", isOn: Binding(
-                    get: { focusesWindow },
-                    set: { onChange($0 ? .focusedShortcut(shortcut) : .shortcut(shortcut)) }
-                ))
+                Toggle(focusPaused ? "Focus window under pointer first (paused)" : "Focus window under pointer first",
+                       isOn: focusSetting(for: shortcut))
+                    .disabled(focusPaused)
             }
         } label: {
             Image(systemName: "list.bullet")

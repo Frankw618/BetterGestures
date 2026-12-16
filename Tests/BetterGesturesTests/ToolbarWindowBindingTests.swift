@@ -8,6 +8,15 @@ struct ToolbarWindowBindingTests {
     private let host = Window(id: 9, pid: 10)
     private let sibling = Window(id: 11, pid: 10)
 
+    @Test func toolbarCanStartFromAKeylessAppButCannotPostUntilItsHostOwnsFocus() throws {
+        let binding = try #require(ToolbarWindowBinding(hit: hit, host: host, point: .zero, original: [hit, host]))
+        #expect(binding.allowsFocus(key: nil, originalKey: nil, unchanged: true, requireHost: false))
+        #expect(!binding.allowsFocus(key: nil, originalKey: nil, unchanged: false, requireHost: false))
+        #expect(!binding.allowsFocus(key: sibling, originalKey: nil, unchanged: true, requireHost: false))
+        #expect(!binding.allowsFocus(key: nil, originalKey: nil, unchanged: true, requireHost: true))
+        #expect(binding.allowsFocus(key: host, originalKey: nil, unchanged: true, requireHost: true))
+    }
+
     @Test func inventoryKeepsThePointOrderAndHostsOutsideThePoint() {
         let point = CGPoint(x: 30, y: 30)
         let atPoint = CGRect(x: 10, y: 10, width: 50, height: 50)

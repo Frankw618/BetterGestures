@@ -121,10 +121,14 @@ struct ActionContext: Sendable {
     var cancellation: GestureOutcome {
         revocations.generation == permissionGeneration ? .cancelled : .permissionDenied
     }
+    /// A preference change may retire the return without cancelling a chord
+    /// that is already being delivered.
+    let returnIsCurrent: @Sendable () -> Bool
     let closeCompletion: (@Sendable (GestureOutcome) -> Void)?
 
     init(excludedBundleIDs: Set<String>, frontmostPID: pid_t?, requiresOriginalForeground: Bool,
          recognizedAt: DispatchTime = .now(), trace: RouteTrace? = nil,
+         returnEnabled: @escaping @Sendable () -> Bool = { true },
          closeCompletion: (@Sendable (GestureOutcome) -> Void)? = nil,
          revocations: AccessibilityRevocations = .shared,
          isCurrent: @escaping @Sendable () -> Bool) {
@@ -140,6 +144,7 @@ struct ActionContext: Sendable {
         // A retained tab association needs only these checks. Capturing the
         // context itself would also keep its completion and dispatcher alive.
         self.isCurrent = { isCurrent() && revocations.generation == generation }
+        self.returnIsCurrent = { [current = self.isCurrent] in returnEnabled() && current() }
     }
 
     static func windowOwnerDenial(_ listed: PendingWindowShortcut.Window?, excluded: Set<String>,

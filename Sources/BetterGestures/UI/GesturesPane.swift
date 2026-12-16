@@ -111,6 +111,7 @@ private struct GestureRow: View {
             Spacer(minLength: 12)
             GestureActionEditor(gesture: gesture, action: state.bindings[gesture],
                                 isInactive: state.inactiveBindings.contains(gesture),
+                                focusPaused: state.hoverFocus.enabled,
                                 conflict: state.bindingConflict.flatMap { $0.gesture == gesture ? $0.message : nil }) {
                 state.setAction($0, for: gesture)
             }

@@ -33,8 +33,11 @@ final class GestureActionDispatcher: Sendable {
         var foregroundGeneration: UInt64 = 0
         var frontmostPID: pid_t?
         var lastDirectEventID: UInt64?
+        var restoreFocusAfterClose = true
+        var closeGeneration: UInt64 = 0
     }
     private let actionState = OSAllocatedUnfairLock(initialState: ActionState())
+    private let overviewSlots = DispatchSemaphore(value: 2)
     private let logger: DebugLogger
 
     convenience init(lifetime: DispatchTimeInterval, captureAction: @escaping CaptureAction, logger: DebugLogger) {
@@ -66,11 +69,85 @@ final class GestureActionDispatcher: Sendable {
         }
     }
 
+    /// Turning off automatic return retires an in-flight return and any
+    /// inherited tab sequence, without resetting unrelated gestures.
+    func updateCloseReturn(_ enabled: Bool) {
+        let retired = actionState.withLock { state in
+            guard enabled != state.restoreFocusAfterClose else { return false }
+            state.restoreFocusAfterClose = enabled
+            if !enabled { state.closeGeneration &+= 1 }
+            return !enabled
+        }
+        if retired { sender.invalidate() }
+    }
+
     func setEventHandler(_ handler: @escaping @Sendable (GestureEvent) -> Void) {
         eventHandler.withLock { $0 = handler }
     }
 
     typealias CaptureOverview = @Sendable (OverviewSwipe, DispatchCheck, CloseWindowEnvironment.InputStamp) -> ShortcutSender.Prepared?
+    enum OverviewRead: Sendable {
+        case exit
+        case ready(CaptureOverview)
+    }
+    typealias PreflightOverview = @Sendable (DispatchCheck) -> OverviewRead?
+
+    /// One read-only opportunity per device/contact sequence. The bridge can
+    /// finish a later frame first. Never wait for this work on the action queue.
+    final class OverviewPreparation: Sendable {
+        private struct State {
+            var open = true
+            var result: OverviewRead?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        private let check: DispatchCheck
+        private let slots: DispatchSemaphore
+
+        init(started: DispatchTime, excluded: Set<String>, foreground: pid_t?, slots: DispatchSemaphore,
+             current: @escaping @Sendable () -> Bool) {
+            self.slots = slots
+            let context = ActionContext(excludedBundleIDs: excluded, frontmostPID: foreground,
+                                        requiresOriginalForeground: true, recognizedAt: started) { [state] in
+                state.withLock { $0.open } && current()
+            }
+            check = DispatchCheck(context, started + .milliseconds(85))
+        }
+
+        func read(_ preflight: PreflightOverview) {
+            // Saturation costs a missed optimization, never a queued or delayed gesture.
+            guard slots.wait(timeout: .now()) == .success else { return }
+            defer { slots.signal() }
+            guard check.current(), let result = preflight(check), check.current() else { return }
+            state.withLock { if $0.open { $0.result = result } }
+        }
+
+        func take(at time: DispatchTime = .now()) -> OverviewRead? {
+            // I/O still expires after 85 ms. A completed stack can help a
+            // slower start because the live hit and covering prefix are
+            // checked again and no activation authority is carried forward.
+            let current = check.context.isCurrent() && time < check.context.recognizedAt + .milliseconds(500)
+            return state.withLock { state in
+                state.open = false
+                defer { state.result = nil }
+                // Only window snapshots expire. Seeing an open overview rules
+                // out activation until lift, even if the fingers pause first.
+                if case .exit = state.result { return .exit }
+                return current ? state.result : nil
+            }
+        }
+
+        func cancel() { state.withLock { $0 = State(open: false) } }
+    }
+
+    func prepareOverview(started: DispatchTime, excluded: Set<String>) -> OverviewPreparation {
+        let original = actionState.withLock { $0 }
+        return OverviewPreparation(started: started, excluded: excluded, foreground: original.frontmostPID,
+                                   slots: overviewSlots) { [actionState] in
+            actionState.withLock {
+                $0.modeGeneration == original.modeGeneration && $0.foregroundGeneration == original.foregroundGeneration
+            }
+        }
+    }
 
     /// A native overview has no key to send, haptic or return job. Serialize
     /// its one focus request with shortcuts, but never replay a late entry.
@@ -112,7 +189,7 @@ final class GestureActionDispatcher: Sendable {
         let trace = debug ? RouteTrace(start: recognizedAt) : nil
         let awaitingReturn: OSAllocatedUnfairLock<(GestureEvent, DispatchTime)?>?
         let completion: (@Sendable (GestureOutcome) -> Void)?
-        let closeID = action.isPointerClose ? event.id : nil
+        let closeID = original.restoreFocusAfterClose && action.isPointerClose ? event.id : nil
         if closeID != nil {
             let pending = OSAllocatedUnfairLock<(GestureEvent, DispatchTime)?>(initialState: nil)
             awaitingReturn = pending
@@ -139,7 +216,10 @@ final class GestureActionDispatcher: Sendable {
         let context = ActionContext(excludedBundleIDs: direct ? [] : excludedBundleIDs,
                                     frontmostPID: direct ? nil : original.frontmostPID,
                                     requiresOriginalForeground: requiresOriginalForeground, recognizedAt: recognizedAt,
-                                    trace: trace, closeCompletion: completion) { [actionState] in
+                                    trace: trace, returnEnabled: { [actionState] in
+                                        closeID != nil && actionState.withLock { $0.closeGeneration == original.closeGeneration }
+                                    },
+                                    closeCompletion: completion) { [actionState] in
             actionState.withLock { live in
                 if direct { return live.directGeneration == original.directGeneration }
                 if let closeID, let directID = live.lastDirectEventID, closeID < directID { return false }

@@ -151,19 +151,10 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                                                                  input: input, context: check.context))
         }
         guard ready else { return failed(.focusFailed) }
-        let requiresFront = attempted && NSRunningApplication(processIdentifier: target.pid)?.activationPolicy == .regular
-        if requiresFront {
-            // AX can identify a regular app's new key window before activation reaches
-            // NSWorkspace. A real foreground shortcut should wait for both observations.
-            while check.current(), env.foregroundPID() != target.pid {
-                guard permitsInput() else { return failed(.targetChanged) }
-                Thread.sleep(forTimeInterval: 0.005)
-            }
-        }
-
         // Snapshot only for a focus change we may need to undo. An already-focused close
         // finishes as soon as the chord is posted.
-        let needsReturn = (attempted || inherited != nil) && origin != nil && origin?.window != target
+        let needsReturn = (attempted || inherited != nil) && origin != nil && origin?.window != target &&
+            check.context.returnIsCurrent()
         let snapshot: Environment.TargetSnapshot?
         if needsReturn {
             check.context.enter(.snapshot)
@@ -178,7 +169,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             check.context.trace?.mark("observer.begin")
             defer { check.context.trace?.mark("observer.end") }
             return CloseFocusContinuity.arm(target: target, element: $0.observedElement, windows: $0.observedWindows,
-                                            until: check.deadline, while: check.context.isCurrent)
+                                            until: check.deadline, while: check.context.returnIsCurrent)
         }
         let flags = ShortcutRoutingPlatform.closeModifierFlags
         var verifiedInput = input
@@ -190,8 +181,9 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                                                              while: check.context.isCurrent) {
                 return check.reject(.targetChanged)
             }
+            // A floating panel can already own the keyboard while another app
+            // still owns the menu bar. Verify the same recipient as other keys.
             guard permitsInput(), permitsRoute(), pointer.isFocused(), target.isOnScreen(), check.current(),
-                  !requiresFront || env.foregroundPID() == target.pid,
                   inherited?.observation.stillPermitsCompletedClose(current: target) != false,
                   Environment.inputStamp() == before else { return check.reject(.targetChanged) }
             verifiedInput = before
@@ -213,6 +205,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         if check.context.trace != nil { Self.log.notice("posted Command-W pid=\(target.pid) window=\(target.id) activated=\(attempted)") }
         if let previous { finish(previous, inherited == nil ? .userChanged : .unconfirmed) }
         clearContinuation()
+        guard check.context.returnIsCurrent() else { observation?.stop(); return .sent }
         guard attempted || inherited != nil else { return .close(.alreadyFocused) }
         guard let origin else { return .close(.originUnavailable) }
         guard let snapshot else { return .close(.alreadyFocused) }
@@ -220,7 +213,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                          input: verifiedInput, context: check.context, postedAt: .now(), finish: completion)
         if let observation {
             continuation = Continuation(jobID: job.id, origin: origin, target: target, snapshot: snapshot,
-                                        observation: observation, isCurrent: check.context.isCurrent)
+                                        observation: observation, isCurrent: check.context.returnIsCurrent)
         }
         active = job
         schedulePoll(job)
@@ -268,20 +261,20 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     }
 
     private func inspect(_ job: Return) {
-        guard job.context.isCurrent(), Accessibility.isTrusted else { finish(job, .userChanged); return }
+        guard job.context.returnIsCurrent(), Accessibility.isTrusted else { finish(job, .userChanged); return }
         let limit = job.deadline + .milliseconds(200)
         guard .now() < limit else { finish(job, .unconfirmed); return }
-        let observer = environment(job.target, until: min(limit, .now() + .milliseconds(80)), while: job.context.isCurrent)
+        let observer = environment(job.target, until: min(limit, .now() + .milliseconds(80)), while: job.context.returnIsCurrent)
         let effect = observer.effect(since: job.snapshot,
             allowRetainedExit: job.origin.window.pid != job.target.pid)
-        guard job.context.isCurrent() else { finish(job, .userChanged); return }
+        guard job.context.returnIsCurrent() else { finish(job, .userChanged); return }
         if effect == .dialog { finish(job, .prompt); return }
         if effect == .unavailable && observer.dialogFailure == .visibleWithoutAXMatch
             && !job.awaitingDialogRead {
             active?.awaitingDialogRead = true
             ShortcutRoutingPlatform.recordReturnRetry()
         }
-        let readback = environment(job.target, until: min(limit, .now() + .milliseconds(80)), while: job.context.isCurrent)
+        let readback = environment(job.target, until: min(limit, .now() + .milliseconds(80)), while: job.context.returnIsCurrent)
         let current = readback.focusedWindow()
         let front = readback.foregroundPID()
         if job.observation?.hasExternalInterruption == true && !(front == job.origin.window.pid && current == job.origin.window) {
@@ -290,7 +283,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         let input = Environment.inputStamp()
         let expired = DispatchTime.now() >= job.deadline
         let noKey = effect == .closed && current == nil && front == job.target.pid && readback.hasNoKeyWindow()
-        guard job.context.isCurrent() else { finish(job, .userChanged); return }
+        guard job.context.returnIsCurrent() else { finish(job, .userChanged); return }
         let decision = CloseReturnPolicy.decide(target: job.target, origin: job.origin.window, current: current,
             front: front, effect: effect, clicked: input.hasMouseChange(since: job.input),
             pressedKey: input.hasKeyChange(since: job.input), confirmedKeyless: noKey, expired: expired)
@@ -302,8 +295,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             let keepOrigin: Bool
             if let current, continuation?.jobID == job.id {
                 let deadline = min(limit, .now() + .milliseconds(90))
-                let live = environment(job.target, until: deadline, while: job.context.isCurrent)
-                keepOrigin = matchingContinuation(target: current, env: live, until: deadline, while: job.context.isCurrent) != nil
+                let live = environment(job.target, until: deadline, while: job.context.returnIsCurrent)
+                keepOrigin = matchingContinuation(target: current, env: live, until: deadline, while: job.context.returnIsCurrent) != nil
             } else {
                 keepOrigin = false
             }
@@ -326,10 +319,10 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                          input: Environment.InputStamp, context: ActionContext,
                          retryJob: Return? = nil) -> CloseFocusResult? {
         let restoreDeadline = DispatchTime.now() + .milliseconds(150)
-        let env = environment(target, until: restoreDeadline, while: context.isCurrent)
+        let env = environment(target, until: restoreDeadline, while: context.returnIsCurrent)
         guard env.canRestore(origin) else { return .originalUnavailable }
         guard env.focusedWindow() == current else {
-            return Environment.inputStamp() == input && context.isCurrent() ? nil : .userChanged
+            return Environment.inputStamp() == input && context.returnIsCurrent() ? nil : .userChanged
         }
         if current == nil && !env.hasNoKeyWindow() { return nil }
         var stoppedBeforeWrite: CloseFocusResult?
@@ -341,13 +334,13 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                     return false
                 }
             }
-            return Environment.inputStamp() == input && context.isCurrent()
+            return Environment.inputStamp() == input && context.returnIsCurrent()
         }
         let outcome = env.restore(origin, beforeFirstWrite: {
             guard let job = retryJob else { return true }
             guard let observation = job.observation,
                   observation.permitsCompletedClose(current: current, until: min(job.deadline, restoreDeadline),
-                                                      while: context.isCurrent),
+                                                      while: context.returnIsCurrent),
                   env.effect(since: job.snapshot,
                              allowRetainedExit: job.origin.window.pid != job.target.pid) == .closed,
                   env.keyboardPermitsReturn(from: current) else { return false }
@@ -362,7 +355,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                 return pid == target.pid || pid == origin.window.pid
             }
         }
-        guard context.isCurrent() else { return .userChanged }
+        guard context.returnIsCurrent() else { return .userChanged }
         if let stoppedBeforeWrite { return stoppedBeforeWrite }
         if outcome == .unconfirmed || outcome == .restoreFailed {
             let reason = [env.dialogFailure?.description ?? env.observationDetail, retryJob?.observation?.diagnostic ?? "noObserver"].joined(separator: " ")
@@ -387,8 +380,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     private func recoverFailedActivation(_ target: Window, before front: pid_t?, origin: Environment.Origin?,
                                          input: Environment.InputStamp, context: ActionContext) -> CloseFocusResult {
         guard let origin else { return .originUnavailable }
-        let env = environment(target, until: .now() + .milliseconds(150), while: context.isCurrent)
-        guard context.isCurrent(), Environment.inputStamp() == input else { return .userChanged }
+        let env = environment(target, until: .now() + .milliseconds(150), while: context.returnIsCurrent)
+        guard context.returnIsCurrent(), Environment.inputStamp() == input else { return .userChanged }
         let current = env.focusedWindow()
         if current == origin.window && env.foregroundPID() == origin.window.pid { return .restored }
         switch env.activeDialog() {

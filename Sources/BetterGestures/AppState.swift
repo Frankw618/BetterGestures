@@ -12,6 +12,14 @@ final class AppState {
         didSet { UserDefaults.standard.set(isEnabled, forKey: "enabled"); sync() }
     }
     private let isDebug: Bool
+    private static let restoreFocusKey = "restoreFocusAfterClose"
+    var restoreFocusAfterClose: Bool {
+        didSet {
+            guard restoreFocusAfterClose != oldValue else { return }
+            UserDefaults.standard.set(restoreFocusAfterClose, forKey: Self.restoreFocusKey)
+            sync()
+        }
+    }
     var overviewFocus = OverviewFocusPreferences(defaults: .standard) {
         didSet {
             guard overviewFocus != oldValue else { return }
@@ -19,6 +27,19 @@ final class AppState {
             refreshOverviewBindings()
         }
     }
+    var hoverFocus = HoverFocusPreferences(defaults: .standard) {
+        didSet {
+            guard hoverFocus != oldValue else { return }
+            hoverFocus.saveChanges(from: oldValue, to: .standard)
+            if hoverFocus.enabled != oldValue.enabled {
+                overviewBindings = effectiveOverview
+                sync()
+            } else {
+                syncHover()
+            }
+        }
+    }
+    @ObservationIgnored private let hoverController: HoverFocusController
     @ObservationIgnored private var overviewBindings = OverviewBindings()
     var dragPreferences = ThreeFingerDragPreferences(defaults: .standard) {
         didSet {
@@ -89,9 +110,10 @@ final class AppState {
     @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
     static func launchSettings(defaults: UserDefaults, arguments: [String]) -> TouchPipeline.Settings {
-        defaults.register(defaults: ["enabled": true])
+        defaults.register(defaults: ["enabled": true, restoreFocusKey: true])
         // Raw logging belongs only to this process, even if an earlier build saved a preference.
-        return .init(enabled: defaults.bool(forKey: "enabled"), debug: arguments.dropFirst().contains("--debug"))
+        return .init(enabled: defaults.bool(forKey: "enabled"), debug: arguments.dropFirst().contains("--debug"),
+                     restoreFocusAfterClose: defaults.bool(forKey: restoreFocusKey))
     }
 
     init() {
@@ -103,17 +125,19 @@ final class AppState {
         let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel)
         let coordinator = CloseWindowCoordinator()
         let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: { monitor.current()?.contains(.pointer) == false })
+        hoverController = HoverFocusController(focus: overview)
         pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
-                                 focusOverview: overview.capture)
+                                 focusOverview: overview.capture, preflightOverview: overview.preflight)
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
         isEnabled = initial.enabled
         isDebug = initial.debug
+        restoreFocusAfterClose = initial.restoreFocusAfterClose
         setvbuf(stdout, nil, _IOLBF, 0)
         pipeline.setDragPolicyHandler { [weak filter = inputFilter] enabled in filter?.setStrictDragEnabled(enabled) }
         pipeline.setDragReleaseHandler { [weak filter = inputFilter] press in filter?.requestDragRelease(press) }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                                object: nil, queue: .main) { [weak filter = inputFilter, weak connection, weak nativeDrag] _ in
-            MainActor.assumeIsolated { nativeDrag?.shutdown() }
+                                                object: nil, queue: .main) { [weak filter = inputFilter, weak connection, weak nativeDrag, weak hoverController] _ in
+            MainActor.assumeIsolated { hoverController?.stop(); nativeDrag?.shutdown() }
             filter?.finishRedragBeforeTermination()
             connection?.stop()
         }
@@ -136,7 +160,12 @@ final class AppState {
                 MainActor.assumeIsolated { self?.refreshOverviewBindings() }
             }
         }
-        overviewBindings = overviewFocus.bindings()
+        overviewBindings = effectiveOverview
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak hoverController] _ in
+            MainActor.assumeIsolated { hoverController?.cancel() }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] notification in
@@ -144,6 +173,7 @@ final class AppState {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // Process each activation in order, including a brief trip through an excluded app.
+                self.hoverController.foregroundChanged()
                 let wasExcluded = self.isFrontmostExcluded
                 self.frontmostApp = activated ?? NSWorkspace.shared.frontmostApplication
                 if self.isFrontmostExcluded != wasExcluded {
@@ -159,6 +189,7 @@ final class AppState {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.sleeping = true
+                self.hoverController.stop()
                 self.syncNativeDrag()
                 self.monitoring.willSleep()
             }
@@ -187,7 +218,11 @@ final class AppState {
         nativeDrag.didRestoreWhileInactive = { [weak self] in self?.refreshStatus() }
         deviceFocus.observe(pipeline: pipeline) { [weak self] focus in
             // Deliver both edges of a quick return in the monitor's order.
-            DispatchQueue.main.async { self?.syncNativeDrag(focus: focus) }
+            DispatchQueue.main.async {
+                self?.syncNativeDrag(focus: focus)
+                self?.hoverController.cancel()
+                self?.syncHover()
+            }
         }
         reloadConfig()
         if !isAccessibilityTrusted { Accessibility.request() }
@@ -330,8 +365,12 @@ final class AppState {
         if afterWake { keyboardConnection.refreshAfterWake() }
     }
 
+    private var effectiveOverview: OverviewBindings {
+        hoverFocus.enabled ? .init() : overviewFocus.bindings()
+    }
+
     private func refreshOverviewBindings() {
-        let updated = overviewFocus.bindings()
+        let updated = effectiveOverview
         guard updated != overviewBindings else { return }
         overviewBindings = updated
         pipeline.updateOverviewBindings(updated)
@@ -367,16 +406,24 @@ final class AppState {
         return editor.excludedBundleIDs.contains(frontmostBundleID)
     }
 
+    private func syncHover() {
+        let enabled = hoverFocus.enabled && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
+            !sleeping && !isFrontmostExcluded && deviceFocus.current()?.contains(.pointer) == false
+        hoverController.configure(enabled: enabled, hundredths: hoverFocus.hundredths, excluded: editor.excludedBundleIDs)
+    }
+
     /// Pass the same effective click and drag policy to the recognizer and the event filter.
     private func sync() {
         let settings = TouchPipeline.Settings(
             enabled: isEnabled && hasUsableConfig, debug: isDebug, previewing: isSettingsKey,
-            bindings: activeBindings, excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
+            bindings: hoverFocus.effectiveBindings(activeBindings), excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
             frontmostExcluded: isFrontmostExcluded,
             optimizeThreeFingerDrag: dragPreferences.optimizeOnMac && nativeThreeFingerDragEnabled,
-            nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled, overview: overviewBindings)
+            nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled, overview: overviewBindings,
+            restoreFocusAfterClose: restoreFocusAfterClose && !hoverFocus.enabled)
         pipeline.apply(settings)
+        syncHover()
         let hasFocusedShortcut = settings.bindings.values.contains { action in
             if case .focusedShortcut = action { return true }
             return false
