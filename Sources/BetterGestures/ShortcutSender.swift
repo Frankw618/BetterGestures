@@ -4,7 +4,7 @@ import GestureCore
 /// Capture and invalidation always belong to one routing session.
 struct ShortcutSender: Sendable {
     enum Invalidation: Sendable {
-        case all, pointerOnly, keyboardFollowedPointer
+        case all, pointerOnly, keyboardFollowedPointer, hoverTransfer
     }
 
     typealias Prepared = @Sendable () -> GestureOutcome

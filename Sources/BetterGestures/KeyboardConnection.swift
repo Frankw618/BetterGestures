@@ -19,6 +19,8 @@ final class KeyboardConnection: @unchecked Sendable {
     private var connection: NSXPCConnection?
     private var generation: UInt64 = 0
     private var probing = false
+    private var preparedHandoff = false
+    private var pendingHover: (@Sendable () -> Void)?
     private var ready = false
     private var readinessChanged: (@Sendable (Bool) -> Void)?
     private var retryDelay = 250
@@ -80,12 +82,13 @@ final class KeyboardConnection: @unchecked Sendable {
         }
     }
 
-    /// Prewarm the virtual pointer only for a configured Focus shortcut.
+    /// Hover and per-gesture Focus share one virtual pointing device.
     /// Configuration changes never submit a report or repeat an old chord.
     func setHandoffEnabled(_ value: Bool) {
         queue.async { [self] in
             guard allowHandoff != value else { return }
             allowHandoff = value
+            if !value { preparedHandoff = false }
             if enabled { prepare() }
         }
     }
@@ -101,6 +104,8 @@ final class KeyboardConnection: @unchecked Sendable {
     private func retire() {
         updateReadiness(false)
         generation &+= 1
+        preparedHandoff = false
+        finishPendingHover()
         probing = false
         scheduled?.cancel()
         scheduled = nil
@@ -166,12 +171,14 @@ final class KeyboardConnection: @unchecked Sendable {
             self?.queue.async { [weak self] in
                 guard let self, enabled, generation == id else { return }
                 probing = false
+                preparedHandoff = requestedHandoff && allowHandoff
                 scheduled?.cancel()
                 scheduled = nil
                 if requestedHandoff != allowHandoff {
                     prepare()
                     return
                 }
+                finishPendingHover()
                 updateReadiness(ready)
                 if ready {
                     retryDelay = 250
@@ -181,6 +188,49 @@ final class KeyboardConnection: @unchecked Sendable {
                     retry()
                 }
             }
+        }
+    }
+
+    private func finishPendingHover() {
+        let resume = pendingHover
+        pendingHover = nil
+        resume?()
+    }
+
+    /// Never block the main thread or replay a crossing on a new connection.
+    func focusPointer(timestamp: UInt64, current: @escaping @Sendable () -> Bool,
+                      reply: @escaping @Sendable (Bool) -> Void) {
+        queue.async { [self] in
+            finishPendingHover()
+            let id = generation
+            let submit: @Sendable () -> Void = { [weak self] in
+                guard let self, generation == id, enabled, allowHandoff, preparedHandoff,
+                      let connection, KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime,
+                      current() else { reply(false); return }
+                let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
+                    self?.disconnected(id)
+                    reply(false)
+                }
+                guard let remote = proxy as? VirtualKeyboardProtocol else { reply(false); return }
+                remote.focusPointer(timestamp: timestamp, reply: reply)
+            }
+            // A prior prepare(false) may still be in flight when Hover turns on.
+            if enabled && allowHandoff && probing && !preparedHandoff {
+                pendingHover = submit
+            } else {
+                submit()
+            }
+        }
+    }
+
+    func cancelFocus(timestamp: UInt64) {
+        queue.async { [weak self] in
+            guard let self, enabled, let connection else { return }
+            let id = generation
+            let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
+                self?.disconnected(id)
+            }
+            (proxy as? VirtualKeyboardProtocol)?.cancelFocus(timestamp: timestamp)
         }
     }
 

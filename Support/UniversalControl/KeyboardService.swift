@@ -10,6 +10,7 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
     private let closed = Atomic(false)
     private let handoffEnabled = Atomic(false)
     private let cancelledTimestamp = Atomic<UInt64>(0)
+    private let hover = HoverTransfers()
 
     private let uid: uid_t
     private let token: Int32
@@ -33,6 +34,7 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
 
     func prepare(allowHandoff: Bool, reply: @escaping @Sendable (Bool) -> Void) {
         handoffEnabled.store(allowHandoff, ordering: .releasing)
+        if !allowHandoff { hover.cancel(through: KeyboardBridge.now) }
         Self.queue.async { [self] in
             // Initialization does not post input. The keyboard remains usable
             // independently of virtual pointing device readiness.
@@ -47,6 +49,20 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
         cancelledTimestamp.store(timestamp, ordering: .releasing)
     }
 
+    func cancelFocus(timestamp: UInt64) {
+        guard timestamp <= KeyboardBridge.now else { return }
+        hover.cancel(through: timestamp)
+    }
+
+    func focusPointer(timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void) {
+        guard handoffEnabled.load(ordering: .acquiring), hover.begin(timestamp, now: KeyboardBridge.now)
+        else { reply(false); return }
+        Self.queue.async { [self] in
+            let action = delivery(for: .handoff) { !self.hover.current(timestamp) }
+            reply(action.focusPointer(timestamp: timestamp))
+        }
+    }
+
     func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
               reply: @escaping @Sendable (Int32) -> Void) {
         guard let destination = KeyboardBridge.Target(rawValue: target) else {
@@ -54,25 +70,28 @@ final class KeyboardSession: NSObject, VirtualKeyboardProtocol, @unchecked Senda
             return
         }
         Self.queue.async { [self] in
-            let delivery = KeyboardDelivery(
-                currentUser: { Self.isCurrentUser(self.uid) },
-                sessionOpen: { !self.closed.load(ordering: .acquiring) &&
-                    self.cancelledTimestamp.load(ordering: .acquiring) != timestamp },
-                permitsHandoff: { self.handoffEnabled.load(ordering: .acquiring) },
-                focus: { DeviceFocus.read(token: self.token) },
-                start: {
-                    if destination == .handoff && self.handoffEnabled.load(ordering: .acquiring) && !focusPointerReady() {
-                        enableFocusPointer(true)
-                    }
-                    return keyboardStart()
-                },
-                keyboardReady: keyboardReady, pointerReady: focusPointerReady,
-                requestFocus: requestRemoteFocus,
-                postChord: { chord, afterFn in
-                    keyboardPost(chord.usage, chord.usbModifiers, chord.function, afterFn)
-                })
-            reply(delivery.post(key: key, modifiers: modifiers, timestamp: timestamp, target: destination).rawValue)
+            let action = delivery(for: destination) { self.cancelledTimestamp.load(ordering: .acquiring) == timestamp }
+            reply(action.post(key: key, modifiers: modifiers, timestamp: timestamp, target: destination).rawValue)
         }
+    }
+
+    private func delivery(for destination: KeyboardBridge.Target, cancelled: @escaping () -> Bool) -> KeyboardDelivery {
+        KeyboardDelivery(
+            currentUser: { Self.isCurrentUser(self.uid) },
+            sessionOpen: { !self.closed.load(ordering: .acquiring) && !cancelled() },
+            permitsHandoff: { self.handoffEnabled.load(ordering: .acquiring) },
+            focus: { DeviceFocus.read(token: self.token) },
+            start: {
+                if destination == .handoff && self.handoffEnabled.load(ordering: .acquiring) && !focusPointerReady() {
+                    enableFocusPointer(true)
+                }
+                return keyboardStart()
+            },
+            keyboardReady: keyboardReady, pointerReady: focusPointerReady,
+            requestFocus: requestRemoteFocus,
+            postChord: { chord, afterFn in
+                keyboardPost(chord.usage, chord.usbModifiers, chord.function, afterFn)
+            })
     }
 }
 

@@ -23,6 +23,9 @@ struct KeyboardConnectionTests {
         private var heldReply: (@Sendable (Bool) -> Void)?
         private var heldSend: (UInt64, @Sendable (Int32) -> Void)?
         let received = DispatchSemaphore(value: 0)
+        let focusReceived = DispatchSemaphore(value: 0)
+        let focusCancelled = DispatchSemaphore(value: 0)
+        let focusRequests = OSAllocatedUnfairLock(initialState: [UInt64]())
         let cancelled = DispatchSemaphore(value: 0)
         let holdFirstSend: Bool
         let unavailableAttempts: Int
@@ -66,6 +69,16 @@ struct KeyboardConnectionTests {
                 reply(index > coldProbes && driverReady.withLock { $0 })
             }
             prepared.signal()
+        }
+
+        func focusPointer(timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void) {
+            focusRequests.withLock { $0.append(timestamp) }
+            focusReceived.signal()
+            reply(true)
+        }
+
+        func cancelFocus(timestamp: UInt64) {
+            if focusRequests.withLock({ $0.last == timestamp }) { focusCancelled.signal() }
         }
 
         func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
@@ -150,6 +163,55 @@ struct KeyboardConnectionTests {
         try #require(wait(changed))
         #expect(states.withLock { $0 } == [false, true, false, true, false])
         #expect(service.connections == 1 && service.sent.isEmpty)
+    }
+
+    @Test func focusOnlyCrossingWaitsForPreparationAndUsesIndependentCancellation() throws {
+        let service = Service(stall: true)
+        let link = KeyboardConnection(makeConnection: service.make)
+        defer { link.stop(); service.end() }
+        link.start()
+        try #require(wait(service.prepared))
+        link.setHandoffEnabled(true)
+        let stamp = KeyboardBridge.now
+        let done = DispatchSemaphore(value: 0)
+        link.focusPointer(timestamp: stamp, current: { true }) { ok in
+            #expect(ok)
+            done.signal()
+        }
+        #expect(service.focusReceived.wait(timeout: .now() + .milliseconds(15)) == .timedOut)
+        service.finishFirstProbe()
+        try #require(wait(service.focusReceived) && wait(done))
+        link.cancelFocus(timestamp: stamp)
+        try #require(wait(service.focusCancelled))
+        #expect(service.focusRequests.withLock { $0 } == [stamp])
+        #expect(service.allowed == [false, true])
+        #expect(service.sent.isEmpty && service.targets.isEmpty)
+    }
+
+    @Test func cancelledVisitCannotResumeOnAnotherHelper() throws {
+        let service = Service(stall: true)
+        let link = KeyboardConnection(makeConnection: service.make)
+        defer { link.stop(); service.end() }
+        link.setHandoffEnabled(true)
+        link.start()
+        try #require(wait(service.prepared))
+        let done = DispatchSemaphore(value: 0)
+        link.focusPointer(timestamp: KeyboardBridge.now, current: { true }) { ok in
+            #expect(!ok)
+            done.signal()
+        }
+        link.stop()
+        try #require(wait(done))
+        link.start()
+        try #require(wait(service.prepared))
+        service.finishFirstProbe()
+        link.focusPointer(timestamp: KeyboardBridge.now, current: { false }) { ok in
+            #expect(!ok)
+            done.signal()
+        }
+        try #require(wait(done))
+        #expect(service.focusRequests.withLock { $0.isEmpty })
+        #expect(service.sent.isEmpty && service.targets.isEmpty)
     }
 
     @Test func successfulDeliveryDuringColdRetryPublishesReadinessWithoutReplaying() throws {

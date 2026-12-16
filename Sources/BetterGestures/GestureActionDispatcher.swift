@@ -55,7 +55,7 @@ final class GestureActionDispatcher: Sendable {
             $0.modeGeneration &+= 1
             // A pointer-only crossing invalidates window targets and pending
             // focus returns, but a plain chord still has the same keyboard.
-            if reason != .pointerOnly { $0.directGeneration &+= 1 }
+            if reason != .pointerOnly && reason != .hoverTransfer { $0.directGeneration &+= 1 }
         }
         sender.cancelRemote?(reason)
         sender.invalidate()

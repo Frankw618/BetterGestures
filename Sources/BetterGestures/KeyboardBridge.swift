@@ -2,11 +2,13 @@ import Foundation
 import Security
 import notify
 
-/// This protocol is compiled into both signed executables. A request describes
-/// one physical key and modifiers. Clients cannot supply raw reports or key-up events.
+/// A client can request a device focus transfer or one physical key and
+/// modifiers. Clients cannot supply raw reports or key-up events.
 @objc(BGVirtualKeyboardProtocol)
 protocol VirtualKeyboardProtocol {
     func prepare(allowHandoff: Bool, reply: @escaping @Sendable (Bool) -> Void)
+    func focusPointer(timestamp: UInt64, reply: @escaping @Sendable (Bool) -> Void)
+    func cancelFocus(timestamp: UInt64)
     func cancel(timestamp: UInt64)
     func send(key: UInt16, modifiers: UInt8, timestamp: UInt64, target: Int32,
               reply: @escaping @Sendable (Int32) -> Void)

@@ -124,10 +124,22 @@ final class HoverFocusController {
         timer = nil
     }
 
+    func pointerReturned() {
+        // The first movement on Mac can precede reinstallation of the
+        // monitors. Start the same dwell even if the user stops at the edge.
+        guard timer != nil, NSEvent.pressedMouseButtons == 0,
+              let point = ShortcutRoutingPlatform.point else { return }
+        move(to: point)
+    }
+
     private func receive(_ event: NSEvent) {
-        guard let timer else { return }
-        guard event.type == .mouseMoved, let point = event.cgEvent?.location ?? ShortcutRoutingPlatform.point,
-              point.x.isFinite, point.y.isFinite else { cancel(); return }
+        guard event.type == .mouseMoved, let point = event.cgEvent?.location ?? ShortcutRoutingPlatform.point
+        else { cancel(); return }
+        move(to: point)
+    }
+
+    private func move(to point: CGPoint) {
+        guard let timer, point.x.isFinite, point.y.isFinite else { cancel(); return }
         let now = DispatchTime.now()
         guard dwell.move(to: point, at: now, delay: delay) else { return }
         generation.withLock { $0 &+= 1 }

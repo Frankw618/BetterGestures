@@ -17,21 +17,23 @@ struct KeyboardDeliveryTests {
         var pulses = 0
         var posts: [VirtualChord] = []
         var advance: (Trial) -> Void = { _ in }
+        var read: (Trial) -> DeviceFocus? = { $0.state }
+        var cancelled: () -> Bool = { false }
 
-        func run(_ expected: KeyboardBridge.Result, target: KeyboardBridge.Target = .handoff,
-                 key: UInt16 = 17, modifiers: UInt8 = 8, pulses expectedPulses: Int = 0, posts expectedPosts: Int = 0,
-                 line: UInt = #line) {
-            let delivery = KeyboardDelivery(
-                currentUser: { self.console }, sessionOpen: { self.connected },
-                permitsHandoff: { self.allowed }, focus: { self.state }, start: { true },
+        func delivery(_ target: KeyboardBridge.Target?) -> KeyboardDelivery {
+            KeyboardDelivery(
+                currentUser: { self.console }, sessionOpen: { self.connected && !self.cancelled() },
+                permitsHandoff: { self.allowed }, focus: { self.read(self) }, start: { true },
                 keyboardReady: { self.keyboard }, pointerReady: { self.pointer },
                 requestFocus: {
                     precondition(self.state == .pointer && self.keyboard && self.pointer && self.allowed)
+                    precondition(self.console && self.connected && !self.cancelled())
                     self.pulses += 1
                     self.time += 12_000_000
                     return self.pulseSucceeds
                 },
                 postChord: { chord, afterFn in
+                    precondition(target != nil, "Hover tried to post a chord")
                     if chord.function {
                         self.time += 8_000_000
                         self.advance(self)
@@ -47,14 +49,92 @@ struct KeyboardDeliveryTests {
                     self.time += 4_000_000
                     self.advance(self)
                 })
-            let result = delivery.post(key: key, modifiers: modifiers, timestamp: 0, target: target)
+        }
+
+        func focus(_ expected: Bool, pulses expectedPulses: Int = 0, timestamp: UInt64 = 0, line: UInt = #line) {
+            let success = delivery(nil).focusPointer(timestamp: timestamp)
+            precondition(success == expected && pulses == expectedPulses && posts.isEmpty,
+                         "Unexpected focus at line \(line): \(success), \(pulses) pulses")
+        }
+
+        func run(_ expected: KeyboardBridge.Result, target: KeyboardBridge.Target = .handoff,
+                 key: UInt16 = 17, modifiers: UInt8 = 8, pulses expectedPulses: Int = 0, posts expectedPosts: Int = 0,
+                 line: UInt = #line) {
+            let result = delivery(target).post(key: key, modifiers: modifiers, timestamp: 0, target: target)
             precondition(result == expected && pulses == expectedPulses && posts.count == expectedPosts,
                          "Unexpected delivery at line \(line): \(result), \(pulses) pulses, \(posts.count) chords")
             precondition(posts.allSatisfy { $0 == VirtualChord(key: key, modifiers: modifiers) })
         }
     }
 
+    private static func hover() {
+        let crossings = HoverTransfers()
+        precondition(!crossings.begin(200, now: 100))
+        precondition(!crossings.begin(10, now: KeyboardBridge.lifetime + 10))
+        precondition(crossings.begin(30, now: 30))
+        precondition(!crossings.begin(30, now: 31))
+        precondition(crossings.begin(40, now: 40))
+        precondition(!crossings.current(30))
+        crossings.cancel(through: 50)
+        crossings.cancel(through: 30)
+        precondition(!crossings.current(40) && !crossings.begin(50, now: 55))
+        precondition(crossings.begin(60, now: 60))
+        crossings.cancel(through: 40)
+        precondition(crossings.current(60))
+
+        let success = Trial()
+        success.advance = { if $0.time >= 32_000_000 { $0.state = [.pointer, .keyboard] } }
+        success.focus(true, pulses: 1)
+        precondition(success.time == 32_000_000 + KeyboardDelivery.settle)
+        success.focus(false, pulses: 1) // Already remote, no second pulse.
+        for ownership: DeviceFocus? in [nil, [], .keyboard, [.pointer, .keyboard]] {
+            let t = Trial()
+            t.state = ownership
+            t.focus(false)
+            let cold = Trial()
+            cold.keyboard = false
+            cold.advance = { $0.state = ownership; $0.keyboard = true }
+            cold.focus(false)
+        }
+        for flag in [\Trial.console, \.allowed, \.connected, \.keyboard, \.pointer] {
+            let denied = Trial()
+            denied[keyPath: flag] = false
+            denied.focus(false)
+            let lost = Trial()
+            lost.advance = { t in
+                t.state = [.pointer, .keyboard]
+                if t.time >= 100_000_000 { t[keyPath: flag] = false }
+            }
+            lost.focus(false, pulses: 1)
+        }
+        let cold = Trial()
+        cold.pointer = false
+        cold.advance = { if $0.time >= 40_000_000 { $0.pointer = true } }
+        cold.read = { t in
+            if t.pointer { crossings.cancel(through: 60) }
+            return t.state
+        }
+        cold.cancelled = { !crossings.current(60) }
+        cold.time = 60
+        cold.focus(false, timestamp: 60)
+        let interrupted = Trial()
+        interrupted.advance = { t in t.state = t.time < 100_000_000 ? [.pointer, .keyboard] : [] }
+        interrupted.focus(false, pulses: 1)
+        let refused = Trial()
+        refused.pulseSucceeds = false
+        refused.focus(false, pulses: 1)
+        Trial().focus(false, pulses: 1) // No transfer confirmation.
+        let late = Trial()
+        late.time = KeyboardBridge.lifetime
+        late.focus(false)
+        let noSettleBudget = Trial()
+        noSettleBudget.time = KeyboardBridge.lifetime - KeyboardDelivery.settle
+        noSettleBudget.focus(false)
+        print("Verified independent Hover cancellation, one pulse, stable focus and zero keyboard reports")
+    }
+
     static func main() {
+        hover()
         // No side button for local, unknown, keyboard-only or already-focused input.
         for ownership: DeviceFocus? in [nil, [], .keyboard, [.pointer, .keyboard]] {
             let test = Trial()

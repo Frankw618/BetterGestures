@@ -97,6 +97,8 @@ final class AppState {
     var lastRecognized: GestureHistory.Recognition? { gestureHistory.lastRecognized }
 
     @ObservationIgnored private let deviceFocus: DeviceFocusMonitor
+    @ObservationIgnored private let deviceHover: DeviceHover
+    @ObservationIgnored private var lastPointerRemote: Bool?
     @ObservationIgnored private let nativeDrag: NativeDragController
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private let keyboardConnection: KeyboardConnection
@@ -124,7 +126,10 @@ final class AppState {
         nativeDrag = NativeDragController(currentFocus: monitor.current)
         let connection = KeyboardConnection()
         keyboardConnection = connection
-        let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel)
+        let handoff = DeviceHover(read: monitor.current, request: connection.focusPointer, cancel: connection.cancelFocus)
+        deviceHover = handoff
+        let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel,
+                                         hover: handoff)
         let coordinator = CloseWindowCoordinator()
         let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: { monitor.current()?.contains(.pointer) == false })
         hoverController = HoverFocusController(focus: overview)
@@ -191,6 +196,8 @@ final class AppState {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.sleeping = true
+                self.deviceHover.configure(enabled: false, hundredths: 0)
+                self.lastPointerRemote = nil
                 self.hoverController.stop()
                 self.syncNativeDrag()
                 self.monitoring.willSleep()
@@ -221,12 +228,17 @@ final class AppState {
             refreshKeyboardService()
         }
         nativeDrag.didRestoreWhileInactive = { [weak self] in self?.refreshStatus() }
-        deviceFocus.observe(pipeline: pipeline) { [weak self] focus in
+        deviceFocus.observe(pipeline: pipeline, hover: handoff) { [weak self] focus in
             // Deliver both edges of a quick return in the monitor's order.
             DispatchQueue.main.async {
-                self?.syncNativeDrag(focus: focus)
-                self?.hoverController.cancel()
-                self?.syncHover()
+                guard let self else { return }
+                let remote = focus?.contains(.pointer)
+                let returned = self.lastPointerRemote == true && remote == false
+                self.lastPointerRemote = remote
+                self.syncNativeDrag(focus: focus)
+                if remote != false { self.hoverController.cancel() }
+                self.syncHover()
+                if returned && !self.sleeping { self.hoverController.pointerReturned() }
             }
         }
         reloadConfig()
@@ -349,6 +361,7 @@ final class AppState {
         keyboardStatus = status
         if status == .enabled { keyboardConnection.start() }
         else { keyboardConnection.stop() }
+        syncHover()
     }
 
     private func refreshStatus(afterWake: Bool = false) {
@@ -420,8 +433,10 @@ final class AppState {
 
     private func syncHover() {
         let enabled = hoverFocus.enabled && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
-            !sleeping && !isFrontmostExcluded && deviceFocus.current()?.contains(.pointer) == false
-        let failed = !hoverController.configure(enabled: enabled, hundredths: hoverFocus.hundredths,
+            !sleeping && !isFrontmostExcluded
+        deviceHover.configure(enabled: enabled, hundredths: hoverFocus.hundredths)
+        let local = enabled && deviceFocus.current()?.contains(.pointer) == false
+        let failed = !hoverController.configure(enabled: local, hundredths: hoverFocus.hundredths,
                                                  excluded: editor.excludedBundleIDs)
         if hoverMonitorUnavailable != failed { hoverMonitorUnavailable = failed }
     }
@@ -443,7 +458,8 @@ final class AppState {
             if case .focusedShortcut = action { return true }
             return false
         }
-        keyboardConnection.setHandoffEnabled(settings.enabled && isAccessibilityTrusted && hasFocusedShortcut)
+        keyboardConnection.setHandoffEnabled(settings.enabled && isAccessibilityTrusted &&
+                                               (hoverFocus.enabled || hasFocusedShortcut))
         syncNativeDrag()
         syncInputFilter(enabled: settings.capturesClicks)
         monitoring.setListening(settings.needsTouchFrames || isSettingsOpen)
