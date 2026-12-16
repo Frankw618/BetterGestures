@@ -18,6 +18,7 @@ struct DeviceHoverTests {
         let cancelled = OSAllocatedUnfairLock(initialState: [UInt64]())
         let destinations = OSAllocatedUnfairLock(initialState: [String]())
         let start = DispatchTime.now()
+        let simulatesMotion: Bool
         let hover: DeviceHover
         let pipeline: TouchPipeline
         let observe: Work
@@ -25,7 +26,8 @@ struct DeviceHoverTests {
         let done = DispatchSemaphore(value: 0)
         let results = OSAllocatedUnfairLock(initialState: [GestureOutcome]())
 
-        init(delay: Int = 9, initially: DeviceFocus? = []) {
+        init(delay: Int = 9, initially: DeviceFocus? = [], physical: Bool = true) {
+            simulatesMotion = physical
             live.withLock { $0 = initially }
             let read: @Sendable () -> DeviceFocus? = { [live] in live.withLock { $0 } }
             hover = DeviceHover(read: read, request: { [requests, replies, targets] remote, stamp, current, reply in
@@ -36,6 +38,7 @@ struct DeviceHoverTests {
             }, cancel: { [cancelled] stamp in cancelled.withLock { $0.append(stamp) } },
             schedule: { [timers] when, action in timers.withLock { $0.append((when, { action(when) })) } })
             hover.configure(enabled: true, delay: .milliseconds(delay * 10))
+            if physical { hover.physicalPointerMoved(at: start) }
             let keyboard = UniversalKeyboard(focus: read, send: { [destinations] key, flags, _, target in
                 #expect(key == 17 && flags == 8)
                 destinations.withLock { $0.append("remote.\(target)") }
@@ -57,6 +60,9 @@ struct DeviceHoverTests {
         }
 
         func move(_ state: DeviceFocus?) {
+            if state == .pointer && live.withLock({ $0?.pointerIsRemote == false }) && simulatesMotion {
+                hover.physicalPointerMoved(at: .now())
+            }
             live.withLock { $0 = state }
             observe()
         }
@@ -303,5 +309,187 @@ struct DeviceHoverTests {
         try #require(f.done.wait(timeout: .now()+1) == .success)
         #expect(f.results.withLock { $0 } == [.cancelled])
         #expect(f.destinations.withLock { $0.isEmpty })
+    }
+}
+
+extension DeviceHoverTests {
+    private func sample(_ x: Double, y: Double = 0.4, device: UInt64 = 1, id: Int = 1,
+                        fingers: Int = 1, builtIn: Bool = true) -> TouchFrame {
+        .init(timestamp: 1, deviceID: device, builtIn: builtIn, touches: (0..<fingers).map {
+            .init(id: id + $0, phase: .touching, x: x + Double($0) * 0.1, y: y)
+        })
+    }
+
+    @Test(arguments: [true, false])
+    func continuingThroughTheDeviceBoundaryRestartsDwellUntilTheFingerStops(remote: Bool) throws {
+        let f = Fixture(delay: 10, initially: remote ? [] : Self.both)
+        let split: DeviceFocus = remote ? .pointer : .keyboard
+        f.hover.track(sample(0.20), at: f.start)
+        f.live.withLock { $0 = split }
+        f.hover.observe(split, at: f.start)
+        var next = 0
+        for i in 1...250 {
+            let now = f.start + .milliseconds(8*i)
+            f.hover.track(sample(0.20 + Double(i)*0.002), at: now)
+            if let due = f.timers.withLock({ [next] in $0.indices.contains(next) ? $0[next].0 : nil }), due <= now {
+                try f.fire(next)
+                next += 1
+            }
+            #expect(f.requests.withLock { $0.isEmpty })
+        }
+        let expected = f.start + .milliseconds(2100)
+        if f.timers.withLock({ [next] in $0[next].0 }) < expected {
+            try f.fire(next)
+            next += 1
+        }
+        #expect(f.requests.withLock { $0.isEmpty })
+        let finalDeadline = f.timers.withLock { [next] in $0[next].0 }
+        #expect(finalDeadline == expected)
+        f.hover.track(sample(0.7), at: expected - .milliseconds(2))
+        try f.fire(next)
+        #expect(f.targets.withLock { $0 } == [remote])
+        #expect(f.destinations.withLock { $0.isEmpty })
+        #expect(next < 25)
+    }
+
+    @Test func slowMotionAccumulatesWithoutCountingReplacedFingersOrOtherGestures() {
+        let motion = PointerMotion()
+        #expect(motion.activity(in: sample(0.5)) != .pointer)
+        motion.configure(enabled: true)
+        #expect(motion.activity(in: sample(0.3)) != .pointer)
+        #expect(motion.activity(in: sample(0.3001)) != .pointer)
+        #expect(motion.activity(in: sample(0.3002)) != .pointer)
+        #expect(motion.activity(in: sample(0.3003)) == .pointer)
+        #expect(motion.activity(in: sample(0.6, device: 2, builtIn: false)) != .pointer)
+        #expect(motion.activity(in: sample(0.6, y: 0.6, device: 2, builtIn: false)) == .pointer)
+        #expect(motion.activity(in: sample(0.3003)) != .pointer)
+        #expect(motion.activity(in: sample(0.8, id: 2)) != .pointer)
+        #expect(motion.activity(in: sample(0.7, fingers: 2)) != .pointer)
+        #expect(motion.activity(in: sample(0.4, fingers: 3)) != .pointer)
+        #expect(motion.activity(in: sample(.nan)) != .pointer)
+        #expect(motion.activity(in: sample(0.1)) != .pointer)
+        #expect(motion.activity(in: sample(0.1, fingers: 0)) != .pointer)
+        #expect(motion.activity(in: sample(0.8)) != .pointer)
+        motion.configure(enabled: false)
+        #expect(motion.activity(in: sample(0.9)) != .pointer)
+    }
+
+    @Test func aSwipeCanPostponeButCannotInitiateAPulse() throws {
+        for physical in [true, false] {
+            let f = Fixture(delay: 10, physical: physical)
+            f.live.withLock { $0 = .pointer }
+            f.hover.observe(.pointer, at: f.start)
+            f.hover.track(sample(0.3, fingers: 2), at: f.start + .milliseconds(30))
+            f.hover.track(sample(0.4, fingers: 2), at: f.start + .milliseconds(80))
+            try f.fire()
+            #expect(f.requests.withLock { $0.isEmpty })
+            try f.fire(1)
+            #expect(f.requests.withLock { $0.count } == (physical ? 1 : 0))
+        }
+    }
+
+    @Test func rapidReentryCannotReusePhysicalMotionFromTheFirstVisit() throws {
+        let f = Fixture(physical: false)
+        f.hover.physicalPointerMoved(at: f.start)
+        f.move(.pointer)
+        f.move([])
+        f.move(.pointer)
+        try f.fire(0)
+        try f.fire(1)
+        #expect(f.requests.withLock { $0.isEmpty })
+    }
+
+    @Test func samePhysicalMotionPostponesMacWindowAndDeviceWithIndependentTargets() throws {
+        let f = Fixture(delay: 10)
+        let point = CGPoint(x: 12, y: 14)
+        var window = PointerDwell<CGPoint>()
+        let start = f.start
+        let delay = DispatchTimeInterval.milliseconds(100)
+        _ = window.move(to: point, at: start, delay: delay)
+        f.live.withLock { $0 = .pointer }
+        f.hover.observe(.pointer, at: start)
+        f.hover.track(sample(0.1), at: start)
+        f.hover.track(sample(0.2), at: start + .milliseconds(99))
+        f.hover.track(sample(0.2, fingers: 0), at: start + .milliseconds(100))
+        let due = start + .milliseconds(199)
+        #expect(window.wake(at: start + delay, lastMotion: f.hover.motion.latest) == .wait(due))
+        try f.fire()
+        #expect(f.requests.withLock { $0.isEmpty })
+        #expect(f.timers.withLock { $0.last?.0 } == due)
+        #expect(window.wake(at: due, lastMotion: f.hover.motion.latest) == .focus(point))
+        try f.fire(1)
+        #expect(f.requests.withLock { $0.count } == 1)
+    }
+
+    @Test func motionCancelsAnAlreadyClaimedRequestWithoutRepeatingThePulse() throws {
+        let f = Fixture()
+        f.move(.pointer)
+        try f.fire()
+        f.hover.pointerMoved(at: f.start + .milliseconds(120))
+        try f.respond(false)
+        #expect(f.hover.pending == nil)
+        #expect(f.cancelled.withLock { $0 } == f.requests.withLock { $0 })
+        #expect(f.targets.withLock { $0 } == [true])
+    }
+
+    @Test func movementDuringColdPreparationRetiresOnlyTheOldTimestamp() throws {
+        let f = Fixture()
+        let requests = OSAllocatedUnfairLock(initialState: [(@Sendable () -> Bool, @Sendable (Bool) -> Void)]())
+        let timers = OSAllocatedUnfairLock(initialState: [Fixture.Work]())
+        let hover = DeviceHover(read: { f.live.withLock { $0 } }, request: { _,_,current,reply in
+            requests.withLock { $0.append((current,reply)) }
+        }, cancel: { _ in }, schedule: { due, action in timers.withLock { $0.append({ action(due) }) } })
+        hover.configure(enabled: true, delay: .milliseconds(100))
+        hover.physicalPointerMoved(at: f.start)
+        f.live.withLock { $0 = .pointer }
+        hover.observe(.pointer, at: f.start)
+        timers.withLock { $0[0] }()
+        let first = try #require(requests.withLock { $0.first })
+        hover.pointerMoved(at: f.start + .milliseconds(112))
+        #expect(!first.0())
+        first.1(false)
+        try #require(timers.withLock { $0.count } == 3)
+        timers.withLock { $0[2] }()
+        timers.withLock { $0[1] }()
+        try #require(requests.withLock { $0.count } == 2)
+        let latest = requests.withLock { $0[1] }
+        #expect(latest.0())
+        latest.1(true)
+        #expect(hover.pending == nil)
+    }
+
+    @Test func quickReturnWhileMovingNeverSubmitsEvenAfterOldDeadline() throws {
+        let f = Fixture()
+        f.move(.pointer)
+        f.hover.pointerMoved(at: f.start + .milliseconds(80))
+        try f.fire()
+        f.move([])
+        try f.fire(1)
+        #expect(f.requests.withLock { $0.isEmpty })
+    }
+
+    @Test func frozenMacCoordinatesAreNotEvidenceOfAnIdleExternalMouse() throws {
+        for stale in [false, true] {
+            let f = Fixture(physical: false)
+            if stale { f.hover.physicalPointerMoved(at: f.start - .seconds(2)) }
+            f.hover.pointerMoved(at: f.start)
+            f.move(.pointer)
+            try f.fire()
+            #expect(f.requests.withLock { $0.isEmpty })
+            #expect(f.hover.pending == nil)
+        }
+    }
+
+    @Test func aRelativeMouseMovementAfterEntryUsesTheSameDeadline() throws {
+        let f = Fixture(delay: 10, physical: false)
+        f.live.withLock { $0 = .pointer }
+        f.hover.observe(.pointer, at: f.start)
+        f.hover.physicalPointerMoved(at: f.start + .milliseconds(75))
+        try f.fire()
+        #expect(f.requests.withLock { $0.isEmpty })
+        let due = f.timers.withLock { $0.last?.0 }
+        #expect(due == f.start + .milliseconds(175))
+        try f.fire(1)
+        #expect(f.targets.withLock { $0 } == [true])
     }
 }

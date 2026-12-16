@@ -98,6 +98,8 @@ final class AppState {
 
     @ObservationIgnored private let deviceFocus: DeviceFocusMonitor
     @ObservationIgnored private let deviceHover: DeviceHover
+    @ObservationIgnored private let mouseMotion: MouseMotionMonitor
+    @ObservationIgnored private var mouseStatus: MouseMotionMonitor.Status = .disabled
     @ObservationIgnored private let nativeDrag: NativeDragController
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private let keyboardConnection: KeyboardConnection
@@ -108,7 +110,13 @@ final class AppState {
         claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive,
         dragPointerIsLocal: deviceFocus.pointerIsLocal)
     @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
-        source: TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset),
+        source: TouchSource(prepare: { [pipeline, deviceHover] frame in
+            deviceHover.track(frame)
+            return pipeline.prepare(frame)
+        }, beginDrain: pipeline.beginDeviceDrain, reset: { [pipeline, deviceHover] in
+            deviceHover.resetTracking()
+            pipeline.reset()
+        }),
         pipeline: pipeline, publishSenders: inputFilter.setClickDevices)
     @ObservationIgnored private var frontmostApp = NSWorkspace.shared.frontmostApplication
 
@@ -127,12 +135,12 @@ final class AppState {
         keyboardConnection = connection
         let handoff = DeviceHover(read: monitor.current, request: connection.focusPointer, cancel: connection.cancelFocus)
         deviceHover = handoff
+        mouseMotion = MouseMotionMonitor(moved: handoff.physicalPointerMoved)
         let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel,
                                          hover: handoff)
         let coordinator = CloseWindowCoordinator()
         let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: monitor.pointerIsLocal)
-        hoverController = HoverFocusController(focus: overview)
-        hoverController.returningKeyboard = { handoff.returningToMac }
+        hoverController = HoverFocusController(focus: overview, deviceHover: handoff)
         pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
                                  focusOverview: overview.capture, preflightOverview: overview.preflight)
         let initial = Self.launchSettings(defaults: .standard, arguments: ProcessInfo.processInfo.arguments)
@@ -143,8 +151,8 @@ final class AppState {
         pipeline.setDragPolicyHandler { [weak filter = inputFilter] enabled in filter?.setStrictDragEnabled(enabled) }
         pipeline.setDragReleaseHandler { [weak filter = inputFilter] press in filter?.requestDragRelease(press) }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                                object: nil, queue: .main) { [weak filter = inputFilter, weak connection, weak nativeDrag, weak hoverController] _ in
-            MainActor.assumeIsolated { hoverController?.stop(); nativeDrag?.shutdown() }
+                                                object: nil, queue: .main) { [weak filter = inputFilter, weak connection, weak nativeDrag, weak self] _ in
+            MainActor.assumeIsolated { self?.stopHover(); nativeDrag?.shutdown() }
             filter?.finishRedragBeforeTermination()
             connection?.stop()
         }
@@ -409,8 +417,7 @@ final class AppState {
     private func suspendInput() {
         guard !sleeping else { return }
         sleeping = true
-        deviceHover.configure(enabled: false, delay: .never)
-        hoverController.stop()
+        stopHover()
         syncNativeDrag()
         monitoring.willSleep()
     }
@@ -440,10 +447,21 @@ final class AppState {
     private var gesturesEnabled: Bool { isEnabled && hasUsableConfig }
     private var inputActive: Bool { gesturesEnabled && isAccessibilityTrusted && !sleeping }
 
+    private func stopHover() {
+        deviceHover.configure(enabled: false, delay: .never)
+        mouseMotion.configure(enabled: false)
+        hoverController.stop()
+    }
+
     private func syncHover() {
         let enabled = hoverFocus.enabled && inputActive && !isFrontmostExcluded
         let delay = hoverFocus.interval
         deviceHover.configure(enabled: enabled, delay: delay)
+        mouseMotion.configure(enabled: enabled)
+        if mouseStatus != mouseMotion.status {
+            mouseStatus = mouseMotion.status
+            Self.log.notice("Hover mouse motion: \(String(describing: self.mouseStatus), privacy: .public)")
+        }
         let local = enabled && deviceFocus.pointerIsLocal()
         let failed = !hoverController.configure(enabled: local, delay: delay,
                                                  excluded: editor.excludedBundleIDs)

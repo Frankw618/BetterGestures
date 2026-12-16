@@ -6,15 +6,59 @@ Record a keyboard shortcut for each gesture or choose the ⌘ + Click preset. Se
 
 ## Current personal build
 
-**BetterGestures 1.1.16 build 70** replaced build 69 at `~/Applications/BetterGestures.app` on December 13, 2026. The installation check matched the complete app to the signed candidate. The running app and keyboard service both match build 70. The [rollback slot](#roll-back) holds the previous daily version, build 69.
 
 Local shortcuts with Focus off still use the macOS event stream. [Universal Control](#universal-control) adds an optional Karabiner keyboard path for the other device.
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
 
-### Build 70 verification and installation
+### Build 77 stationary hover on both devices
 
-**Settings → General → Focus Window Under Pointer** adds separate switches for App Exposé and Mission Control. Both start off. See [native overview swipes](#native-overview-swipes) for how they follow Trackpad settings.
+
+Validation covered 673 Swift tests, three rounds of 86 selected checks, six Mac window transitions and 13,736 replayed frames. Two Mac trials used ten successive movements within a window before stopping. The previous build could request a device change while the pointer was still moving.
+
+### Build 76 consistency and recovery
+
+Ten physical round trips confirmed all 20 keyboard transfers with a 100 ms delay. The median observed ownership change took 114 ms toward iPad and 104 ms back to Mac. These timings include the configured dwell. iPadOS chooses its own window.
+
+Touch recognition, Live and drag handling share checks for invalid samples. Continuous contacts on the same trackpad survive repeated rescans and partial device recovery without creating a second gesture. Window routing shares hit and identity checks, and a click during the last device query cancels a pending Command-click. The app and helper share the same keyboard ownership rules. A cancelled transfer stays cancelled even while the helper is preparing.
+
+The settings editor keeps the original bytes when restoring the last valid configuration without edits. It also accepts a matching edit already made by another editor. Hotkey status follows the actual registration.
+
+Verification includes 659 Swift tests, three additional runs of 282 selected tests, isolated Settings editing, 40 window cases, five ⌘W settings cases and six Mac Hover transitions with the user's 0.10 second delay. Offline replay matched all 101 binding events across 13,736 frames. Device interruptions and invalid sensor samples were simulated.
+
+### Build 75 bidirectional device focus
+
+Six physical round trips confirmed all 12 keyboard transfers with a 90 ms delay. Median pointer-to-keyboard transitions were 103 ms to iPad and 96 ms back to Mac, including the delay. Live sampling could not verify individual window numbers on return. The separate controlled Mac trials checked actual window identity.
+
+[PointerDwell](Sources/BetterGestures/PointerDwell.swift) tracks elapsed time, movement intervals, deadlines, cancellation and resumption for both Mac window focus and Universal Control. The existing Focus delay applies to both directions. A short crossing cancels the device request. If the keyboard is already on the destination device, no virtual button is needed. Returning to Mac still uses the native window hit test.
+
+Verification includes 641 Swift tests, three more passes of the 68 focused tests, six signed Mac Hover transitions and isolated helper tests in both directions. Replay matched the same 101 binding events on 13,736 frames.
+
+### Build 74 device transfer to iPad
+
+Device testing measured keyboard ownership changes 131 ms and 100 ms after entering iPad with a 90 ms delay. Returning to a Mac window could leave the keyboard on iPad even after window activation. A TipTap timed out during that interval.
+
+### Build 73 input and focus reliability
+
+The listener now preserves one-anchor TipTap feedback under Hover and handles interrupted device scans, missing click paths and unnumbered releases during rapid re-drag. A final device ownership check protects local input when a Universal Control notification arrives late. Window activation stops if the target disappears. The ⌘W observer can start while macOS is still updating the frontmost app. An intervening click still cancels focus return.
+
+Verification covered 624 Swift tests, 40 controlled window scenarios, five close-setting cases, ordinary and floating windows in the listener process and six Hover transitions involving Settings at 0.09 seconds. Offline replay matched all 101 binding events across 13,736 saved frames. This round simulated device transfers and touch input. Physical iPad, Bluetooth and haptic behavior need separate observation.
+
+### Build 72 window focus fix
+
+Build 71 could crash when Focus Follows Mouse tried to bring its own Settings window forward. Accessibility writes to the same process can run AppKit on the calling thread. BetterGestures now resolves and activates its own window by number on the main thread. Other apps retain their existing Accessibility route.
+
+Regression checks reproduced the unsafe request in isolated build 71 code by intercepting it before the write. The replacement focused ordinary and floating windows on the main thread. The signed app also completed three round trips between General and a test app with a 0.09 second delay.
+
+### Build 71 verification and installation
+
+**Settings → General → [Focus Follows Mouse](#focus-follows-mouse)** focuses a window after the pointer stops. It starts off and defaults to a 0.05 second delay. **Focus Window Under Pointer** has separate switches for App Exposé and Mission Control. Both start off. See [native overview swipes](#native-overview-swipes) for how they follow Trackpad settings.
+
+Hover trials covered six window transitions after initial positioning, including a floating window and a click-through overlay. At the initial build 71 installation, the preferences had **Focus Follows Mouse** off, both native overview options on and **Restore focus after ⌘W** on. Background checks included 596 Swift tests and a replay of 13,736 frames with 101 matching binding events.
+
+In the real desktop trials, both directions met the entry timing target for the first 20 cross-app entries each. App Exposé showed the expected app in all 36 observed entries. Of 49 cross-app Mission Control entries, one additional entry started 26.9 ms before the Space finished updating focus. The log cannot establish which thumbnail was highlighted.
+
+### Build 70 verification and installation
 
 In the built-in trackpad trials, the signed candidate focused B1 on a four-finger swipe down and a five-finger swipe up. When the pointer moved to B2 or A before swiping out, macOS selected that window. The same exits on build 69 produced the same selections. The automated checks covered 17 focus scenarios with synthetic touches and real windows, plus 40 existing window-routing cases.
 
@@ -129,15 +173,17 @@ With two resting fingers, one can lift in the same frame as the tapping finger i
 
 ### Window routing and focus
 
-With **Focus window under pointer first** off, ordinary shortcuts follow the keyboard. If the keyboard is on this Mac, BetterGestures sends the shortcut directly to the macOS keyboard event stream even when the pointer is hovering over iPad. macOS chooses the recipient at posting time. Switching between allowed apps or moving just the pointer does not cancel a queued key. Direct keys have no window deadline, foreground PID check or second recipient check between Command and the main key. The serial sender keeps successive chords in order.
+With both **Focus Follows Mouse** and **Focus window under pointer first** off, ordinary shortcuts follow the keyboard. If the keyboard is on this Mac, BetterGestures sends the shortcut directly to the macOS keyboard event stream even when the pointer is hovering over iPad. macOS chooses the recipient at posting time. Switching between allowed apps or moving just the pointer does not cancel a queued key. Direct keys have no window deadline, foreground PID check or second recipient check between Command and the main key. The serial sender keeps successive chords in order.
 
-With Focus on, a pointer on this Mac selects the window under it. A Command-click uses the captured pointer location. With the pointer on another device, [Universal Control](#universal-control) can transfer keyboard focus to that device. Its operating system chooses the receiving window.
+With Focus on, BetterGestures uses the window that would receive a click at the pointer, including floating panels. A click-through overlay lets the underlying window receive the gesture. Focusing a window does not click its controls. BetterGestures sends the recorded shortcut once and leaves its effect to the app. A Command-click sends the mouse action itself at the captured pointer location. With the pointer on another device, [Universal Control](#universal-control) can transfer keyboard focus to that device. Its operating system chooses the receiving window.
 
 For each window-focused shortcut on the Mac, BetterGestures records the pointer position and the windows covering it when the gesture is recognized. AppKit identifies the window that would receive a click at that point. The result is checked against the original window order during capture. A detached toolbar can route to its document when its control, owning process, parent chain and document identity agree. The relationship is checked again before delivery. Each queued action keeps the captured window number and owner. A later action can target a newly exposed window when its own gesture occurs.
 
 If that window already has keyboard focus, BetterGestures sends the shortcut directly to its process. This also works with sheets and nonactivating panels. When the target is in the background, BetterGestures finds its Accessibility window, requests focus once and waits for the keyboard focus to reach it. If window numbers are unavailable, position and size can identify a unique window among the owner's windows, including offscreen siblings. The 500 ms delivery budget starts at recognition and includes queue time. If the target disappears or the focus change fails, the sender cancels delivery.
 
-For `focus+cmd+w`, BetterGestures can return the keyboard to the exact original window after it confirms that the target window closed. Once the shortcut is posted, a separate 500 ms deadline limits when an automatic return may begin. Closing only a tab or ignoring ⌘W does not trigger an automatic return. While that window or its verified native tab group stays selected, a later close gesture can still return to the original window. Typing or clicking inside the target stops the current automatic return. Choosing another window ends the association, including a switch away and back. Each close gesture sends at most one ⌘W. If the target asks whether to save or confirm closing, BetterGestures leaves the dialog focused for you to answer and ends that gesture's automatic return. Manually closing the remaining window never triggers a prior gesture's return.
+**Settings → General → Window Shortcuts → Restore focus after ⌘W** is on by default. It applies only to a window-focused ⌘W gesture on this Mac. With it off, the gesture still focuses the window under the pointer and sends ⌘W once. macOS and the receiving app determine which window takes focus afterward. Turning it off also cancels any pending return.
+
+With the option on, BetterGestures can return the keyboard to the exact original window after it confirms that the target window closed. Once the shortcut is posted, a separate 500 ms deadline limits when an automatic return may begin. Closing only a tab or ignoring ⌘W does not trigger an automatic return. While that window or its verified native tab group stays selected, a later close gesture can still return to the original window. Typing or clicking inside the target stops the current automatic return. Choosing another window ends the association, including a switch away and back. Each close gesture sends at most one ⌘W. If the target asks whether to save or confirm closing, BetterGestures leaves the dialog focused for you to answer and ends that gesture's automatic return. Manually closing the remaining window never triggers a prior gesture's return.
 
 If the system explicitly reports that its focus API is unsupported, BetterGestures uses its application-level window check. When both the system and the application explicitly return `AXError.noValue` for the focused element, BetterGestures reads the application's `AXFocusedWindow` and `AXFrontmost`. A numbered window or sheet must match the captured PID and window number. A sheet must match its own number. An explicitly minimized target cancels the action. A missing or unsupported minimized attribute can be covered by the WindowServer visibility check. BetterGestures confirms the target is on screen, rereads the focused window and active state, and confirms the target is still on screen before sending.
 
@@ -149,7 +195,9 @@ Command-click sends one left mouse-down and mouse-up with the Command flag at th
 
 For Bilibili in Safari, copy [Bilibili Recommendation Command Click.user.js](Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) into your Userscripts save directory, open the extension popup once, and reload the video page. The script lets Safari open Command-clicked recommendation covers and titles using its tab preference. A plain click still switches the video in the current player. The script works with the same gesture mapping and with a physical Command-click. [Userscripts installation and save directory](https://github.com/quoid/userscripts#scripts-directory)
 
-A mapped TipTap with two or three resting fingers gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. A focused action can still be cancelled if its target changes. The default three-finger Command-click gives its pulse after the click is sent.
+A mapped TipTap with two or three resting fingers gives one haptic pulse when the tapping finger lifts and the gesture is recognized, including in Settings preview. A focused action can still be cancelled if its target changes. A one-anchor TipTap with a saved Focus binding pulses after successful delivery, including while Focus Follows Mouse temporarily routes it as a plain shortcut. A plain key binding stays silent. The default three-finger Command-click gives its pulse after the click is sent.
+
+After a device rescan, contacts still down on the same identified trackpad must lift before they can start a new gesture. When a trackpad's HID path is temporarily missing, a physical press can suppress a conflicting gesture on that trackpad while the system receives the original button event. Known mice and other identified trackpads remain independent. If several paths are missing together, a press of unknown origin can briefly suppress gestures on those trackpads.
 
 The default `excludedBundleIDs` list contains the Chrome web app shown in the [configuration example](#config). Edit gesture actions in **Settings → Gestures**. The two application hotkeys and their target bundle IDs are defined in [ApplicationHotKeys.swift](Sources/BetterGestures/ApplicationHotKeys.swift). **Settings → General → Application Shortcuts** shows their registration status and lets you retry a conflict after the shortcut becomes available.
 
@@ -157,7 +205,9 @@ The default `excludedBundleIDs` list contains the Chrome web app shown in the [c
 
 Use the existing [Karabiner-Elements](https://karabiner-elements.pqrs.org/) installation with the [VirtualHIDDevice 8.9.0 service](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice/tree/v8.9.0) (client protocol 7). No Karabiner rules or browser userscripts are required for this feature. In the installed BetterGestures app choose **General → Universal Control → Enable Helper**. Approve the background item in **System Settings → General → Login Items & Extensions** if requested. **Remove Helper** unregisters the service. Before rolling back to a version that lacks it, remove the helper from General. The Mac shortcut path works independently of this service.
 
-Connect the iPad with [Universal Control](https://support.apple.com/en-us/102459). For a shortcut with **Focus** enabled, move the pointer to the other device and perform the gesture. BetterGestures can request keyboard focus there without a manual click. For a shortcut with Focus off, the keyboard's current location determines the destination. Check **Live → Gesture history** for the routing result. “Sent to Karabiner” records submission to the virtual keyboard client. Only the receiving device can confirm whether an app handled the shortcut.
+Connect the iPad with [Universal Control](https://support.apple.com/en-us/102459). With **Focus Follows Mouse** enabled, keyboard focus follows after the pointer stops moving for the configured **Focus delay**. Crossing the edge starts a new visit. Continuing to move restarts the delay on either side. Crossing back before it expires cancels the pending transfer. Mac window focus and device focus share the same motion clock, so the delays do not add up.
+
+With **Focus Follows Mouse** off, the following per-gesture rules apply. For a shortcut with **Focus** enabled, move the pointer to the other device and perform the gesture. BetterGestures can request keyboard focus there without a manual click. For a shortcut with Focus off, the keyboard's current location determines the destination. Check **Live → Gesture history** for the routing result. “Sent to Karabiner” records submission to the virtual keyboard client. Only the receiving device can confirm whether an app handled the shortcut.
 
 **General → Three-Finger Drag → Pause during Universal Control** temporarily turns off native three-finger drag on every Mac trackpad while the pointer is on another device. Returning the pointer to the Mac restores the prior setting. With this switch off, moving the pointer leaves the system setting alone. Changing keyboard focus alone has no effect. This option works independently of **Optimize dragging on Mac** and the Karabiner keyboard service.
 
@@ -167,6 +217,8 @@ The [drag worker](Support/UniversalControl/NativeDrag.m) runs as the logged-in u
 
 If the worker exits unexpectedly, the [controller](Sources/BetterGestures/NativeDragController.swift) restores any saved settings before checking pointer ownership again. If the pointer is still remote and the option is still enabled, BetterGestures tries once to suspend dragging again without waiting for a new pointer event. A local or unknown pointer, a disabled option or an unsuccessful restore stops that retry. A later trip can start a new attempt. This check runs on recovery, with no periodic polling for a lost Universal Control notification.
 
+The table below applies with **Focus Follows Mouse** off.
+
 | Pointer | Keyboard | Focus off | Focus on |
 |---|---|---|---|
 | Mac | Mac | System keyboard event | Mac window under pointer |
@@ -174,11 +226,11 @@ If the worker exits unexpectedly, the [controller](Sources/BetterGestures/Native
 | Other device | Other device | Virtual keyboard | Virtual keyboard |
 | Mac | Other device | Virtual keyboard | Mac window under pointer |
 
-**Focus handoff.** The approved helper prepares a virtual pointing device while gestures are enabled and a Focus keyboard shortcut is configured. Preparation and hovering alone send no input. Only a focused keyboard gesture with a remote pointer and local keyboard can request one press and release of virtual mouse button 8. The helper sends no left click, cursor movement or scrolling. It never selects an alternative button. A device or app that assigns an action to button 8 might respond to it. Turn off Focus on the affected shortcut to avoid this behavior.
+**Focus handoff.** The approved helper prepares a virtual pointing device for Focus Follows Mouse or a focused keyboard gesture. For Hover in either direction, the helper sends one press and release of virtual mouse button 8 only when typing remains on the previous device after the delay. Keyboard focus that already followed the pointer needs no input. A per-gesture Focus shortcut can request the same transfer to the remote device when Hover is off. The hover request sends no key, left click, movement or scrolling. The receiving device chooses the window. A device or app that assigns an action to button 8 might respond to it. Turning off both Focus Follows Mouse and per-gesture Focus avoids these requests.
 
-The [delivery check](Support/UniversalControl/KeyboardDelivery.swift) waits for the pointer and keyboard to stay remote for at least 180 ms on this transition. The existing 500 ms gesture lifetime includes the wait. If focus cannot be confirmed the shortcut is skipped. A successful handoff leaves typing on the remote device. Further gestures that already have focus skip both the side button and the wait.
+After a side-button request, the [delivery check](Support/UniversalControl/KeyboardDelivery.swift) confirms that the pointer and keyboard stay together on the destination device for at least 180 ms. This applies in both directions. A pending shortcut's 500 ms lifetime includes this wait. If focus cannot be confirmed, the shortcut is skipped. Once the transfer is confirmed, further gestures on that device skip both the side button and the wait.
 
-Moving the pointer alone preserves an ordinary shortcut waiting for delivery. Before a local action runs, BetterGestures reads keyboard ownership for an ordinary shortcut or pointer ownership for a focused shortcut or Command-click. It cancels the action if that input has left the Mac or its location is unknown. An ordinary shortcut never needs a window lookup.
+With Focus Follows Mouse on, a shortcut during the transfer can wait within its 500 ms lifetime for the keyboard to follow. If ownership remains split, the transfer fails or the pointer crosses back, the pending shortcut is skipped. Longer hover delays can outlast a shortcut that starts immediately after crossing. With Focus Follows Mouse off, moving the pointer alone preserves an ordinary shortcut waiting for delivery. Before a local action runs, BetterGestures reads keyboard ownership for an ordinary shortcut or pointer ownership for a focused shortcut or Command-click. It cancels the action if that input has left the Mac or its location is unknown. An ordinary shortcut never needs a window lookup.
 
 Entering Settings preview, disabling gestures, changing a binding, switching to an excluded app or rescanning devices also cancels pending remote delivery. The helper checks for cancellation while waiting and again before sending the key, including after the Fn delay. A handoff can complete its own expected keyboard transfer. Cancellation cannot undo a button press or key already submitted to the driver.
 
@@ -190,7 +242,7 @@ Once approved, the signed helper starts with BetterGestures through `SMAppServic
 
 Closing Settings leaves the menu bar app running. Quitting the app closes its connection. The helper finishes any key release in progress, exits when its last client disconnects and releases its own virtual keyboard. The original Karabiner service and keyboard continue running. Removing the helper in General stops the connection and unregisters the service.
 
-The app reconnects automatically after XPC interruptions. The Karabiner client reconnects independently if the driver service restarts and initializes its keyboard on each new connection. If the connection stays up but the virtual pointer is still unavailable, a later preparation or handoff can retry pointer initialization at most once every two seconds while Focus stays enabled. Setup retries never repeat an old shortcut. A gesture that expires before the keyboard becomes ready must be repeated.
+General shows **Waiting for keyboard** until the registered helper confirms the virtual keyboard is ready. The app reconnects automatically after XPC interruptions. The Karabiner client reconnects independently if the driver service restarts and initializes its keyboard on each new connection. On an existing connection, preparation or a new request can retry a missing keyboard or pointer at most once every two seconds per device. Pointer setup requires Focus Follows Mouse or an active Focus binding. Setup retries never repeat an old shortcut. A gesture that expires before the keyboard becomes ready must be repeated.
 
 ## Install the personal build
 
@@ -222,11 +274,11 @@ The [startup verifier](Support/StartupAcceptance.swift) opens the signed candida
 
 A running listener blocks the launch unless `VERIFY_RESTART_DAILY=1` is set and the listener belongs to `~/Applications/BetterGestures.app`. With that option, the verifier attempts to restore the daily app even after a failed candidate check. A background listener resumes with the app’s login launch behavior so hiding the menu icon does not open Settings. The verifier checks the LaunchServices default in fresh processes before and after the run. It can remove a newly registered test path only if the candidate has exited and its executable still matches the original file identity. It preserves pre-existing registrations. Restoration failure prevents a full pass.
 
-Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` directory. A full pass includes `startup.json`, `startup.log`, matching input manifests, `executable.sha256` and `PASS`. For an offline run or a first build without permissions, `make verify-build` runs build and test checks without opening the candidate. Its marker is `BUILD-PASS`. Use separate tests for real shortcut recipients and physical gestures.
+Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` directory. A full pass includes `startup.json`, `startup.log`, matching input manifests, `executable.sha256`, matching `bundle-before.json` and `bundle-after.json`, and `PASS`. The bundle checks cover file hashes, directories, permissions, link targets and the executable helpers required by that build. An unreadable inventory stops publication. For an offline run or a first build without permissions, `make verify-build` runs build and test checks without opening the candidate. Its marker is `BUILD-PASS`. Use separate tests for real shortcut recipients and physical gestures.
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 70 moved build 69 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 77 rotated the complete build 76 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -337,13 +389,29 @@ Choose **Settings…** (⌘,) from the menu bar icon. If the icon is hidden, reo
 
 Enable **Settings → General → Status → Hide menu bar icon** to hide the icon while gestures and application shortcuts continue running. Turn the switch off to show the icon again. The preference survives restarts. Launching at login keeps Settings closed.
 
+### Focus Follows Mouse
+
+If macOS cannot start either pointer monitor, General displays a warning and BetterGestures retries automatically. The saved gesture focus options remain paused until you turn off Focus Follows Mouse.
+
+Turn on **Settings → General → Focus Follows Mouse** to focus the window that would receive a click at the pointer. **Focus delay** runs from 0.01 to 1.00 seconds in 0.01 second steps. Each movement restarts the delay, even within one window. When the pointer stays still, BetterGestures requests focus once. It does not click buttons or links. If a floating window ignores mouse events, the window underneath can receive focus.
+
+With the [Universal Control helper](#universal-control) enabled, the same stationary delay applies in both directions. BetterGestures chooses the Mac window under the pointer. The iPad chooses its own window. The per-gesture pointer focus options, automatic focus return after ⌘W and both overview focus options are paused. A three-finger Command-click still sends a Command-click. App Exposé and Mission Control keep their native gestures. Turning Focus Follows Mouse off restores the saved choices.
+
+One-finger displacement from the trackpad and nonzero relative mouse X/Y reports feed the same timer. On Mac the app also follows system pointer movement, including external displays. The external mouse monitor runs only when Hover is active and uses existing input access. It never requests permission automatically. If an external mouse cannot report relative motion or access is missing, an unobserved remote arrival cannot trigger a side button. Mac window hover still works through normal pointer events.
+
 ### Native overview swipes
+
+A fourth contact identified as a palm during a TipTap cannot start overview focus. Once the app detects that an overview is already open, adding another finger during the same touch cannot bring a window forward.
 
 Open **Settings → General → Focus Window Under Pointer**. Turn on **App Exposé** to focus the window under the pointer as you start swiping down. Turn on **Mission Control** to do the same when swiping up. The two preferences are independent of your shortcut bindings.
 
 Choose each gesture in **System Settings → Trackpad → More Gestures**. BetterGestures reads those assignments and follows changes while running. It accepts five fingers with the four-finger setting on this Mac. Turning a system gesture off suspends its focus behavior without clearing the BetterGestures preference. Keyboard shortcuts and hot corners are unaffected.
 
-BetterGestures requests focus once, early enough for macOS to choose the app. A short swipe can change focus even if you cancel it. macOS controls the animation, highlighting, selection and exit. BetterGestures never moves the pointer or restores a previous window for these swipes. An unverified window, a remote pointer, a slow lookup or an already open overview can prevent the request. Settings preview and app exclusions still apply.
+When both options and both native gestures are on, BetterGestures can focus the window under the pointer as soon as four or five fingers land. This gives macOS more time to switch focus before opening the overview. Resting those fingers, swiping sideways or pinching can also change focus. BetterGestures does not take over those gestures or send a second focus request when you start moving.
+
+With only one direction enabled, BetterGestures first reads the window stack and waits for matching vertical movement. It can recognize three fingers moving together among four or five contacts. Three-finger system gestures and setups with a competing four- or five-finger binding or a three-anchor TipTap keep their original direction threshold. A short swipe can change focus even if you cancel it.
+
+Floating windows and click-through overlays follow the same pointer rules as window-focused shortcuts. If macOS starts the overview before the desktop finishes switching focus, the previous app can still appear. macOS controls the animation, highlighting, selection and exit. BetterGestures never moves the pointer or restores a previous window for these swipes. An unverified window, a remote pointer, a slow lookup or an already open overview can prevent the request. Settings preview and app exclusions still apply.
 
 ### Three-Finger Drag
 
@@ -359,7 +427,7 @@ While Settings is in front, recognized trackpad gestures highlight their rows an
 
 Use `cmd+w` to follow the keyboard or `focus+cmd+w` to follow the pointer. The `focus+` prefix is the per-row keyboard option. Only a focused shortcut with exactly ⌘W on the Mac can start a focus return. See [Universal Control](#universal-control) for cross-device behavior. The pointer preset is written as `cmd+click`.
 
-Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement, the two overview focus switches and both **Three-Finger Drag** switches. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
+Gesture bindings, recognition thresholds and excluded application bundle IDs live in `~/.config/better-gestures/config.json`. macOS user preferences store menu bar visibility, gesture enablement, **Focus Follows Mouse** and its delay, the two overview focus switches, **Restore focus after ⌘W** and both **Three-Finger Drag** switches. Only builds through 56 use a saved raw logging preference. macOS controls native three-finger dragging separately under **Accessibility → Pointer Control → Trackpad Options**.
 
 A missing JSON file is initialized with the personal defaults. If the app starts with an unreadable or malformed file, gesture actions and input filtering stay paused. Edit the file and press **Reload** in General to resume. A failed reload during use keeps the last successfully loaded mappings. Before saving a gesture or tuning change over a malformed file in that case, the app backs up its contents to `config.json.bak`.
 
@@ -411,7 +479,7 @@ Starting with build 58, a slow operation or failure also reports its longest mea
 - `Sources/MultitouchBridge/` loads the private framework and delivers contact frames to Swift. While listening, the app schedules a rescan on connection changes or wake. Stopping or restarting invalidates old scan requests. The `MTTouch` layout comes from [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport).
 - `AppState` decides when to listen. `TrackpadMonitoring` owns device scans, retries and click maps. `GestureConfigEditor` applies edits through `ConfigStore` for Settings and its isolated test window. The settings list displays configured bindings, including conflicts, but the recognizer receives only active bindings. `ApplicationHotKeys` manages the two independent app-launch shortcuts.
 - `TouchPipeline` orders input and mode changes under a lock. Window capture and shortcut delivery occur outside that lock. The initial early release of a native drag pairs the final checks with posting the tagged mouse-up under the lock. `TouchPipeline+Live` coalesces updates for a visible Live pane. The UI does not issue the gesture’s keyboard or mouse events.
-- [OverviewSwipe](Sources/BetterGestures/OverviewSwipe.swift) resolves the two native gesture assignments and recognizes the first coordinated vertical movement per trackpad. [OverviewFocus](Sources/BetterGestures/OverviewFocus.swift) uses the existing pointer hit test and window activation routine, with an 85 ms budget and a check for an open overview before activation.
+- [OverviewSwipe](Sources/BetterGestures/OverviewSwipe.swift) resolves the two native gesture assignments and recognizes the first coordinated vertical movement per trackpad. [OverviewFocus](Sources/BetterGestures/OverviewFocus.swift) can reuse a ready window stack from the same contact sequence. It verifies the live pointer hit and checks for an open overview before each activation step. The 85 ms action budget starts when the focus request is made.
 - `InputFilter` and `DragOwnership` match native presses and releases. `TrackpadFrameSample` shares continuity checks between native dragging and stationary three-finger presses. The stationary exception requires numbered frames and retains the original finger identities in `StationaryThreeAnchorPress`. A gap in button observation revokes an old press’s eligibility.
 - `GestureActionDispatcher` reserves actions in recognition order. `ShortcutSender` pairs capture with cancellation. `UniversalKeyboard` selects the device and tracks the active remote request. `KeyboardConnection` carries requests and cancellations over XPC. In `Support/UniversalControl/`, `KeyboardDelivery` checks focus and deadlines, and `KeyboardClient.cpp` sends paired reports through Karabiner.
 - On the Mac, `ShortcutRouter` selects the route and shares its window coordinator with both input paths. `KeyboardEventSender` balances key chords and `CommandClickSender` posts tagged mouse pairs. Only exact pointer-targeted ⌘W enters the close-and-return path. `WindowLookup` reads Accessibility attributes. `PointerWindow` and `WindowFocus` verify the target. `CloseWindowCoordinator` owns the return decision and `CloseWindowEnvironment` reads live window and dialog state. Keep fresh checks across asynchronous work and focus changes.

@@ -1,8 +1,10 @@
 import Foundation
+import GestureCore
 import os
 
 /// Universal Control exposes a device boundary, with no coordinates on the
-/// other device. Each confirmed crossing gets at most one dwell and one pulse.
+/// other device. Trackpad displacement restarts the dwell on either side.
+/// Each confirmed crossing can submit at most one pulse.
 final class DeviceHover: Sendable {
     typealias Schedule = @Sendable (DispatchTime, @escaping @Sendable (DispatchTime) -> Void) -> Void
     typealias Request = @Sendable (Bool, UInt64, @escaping @Sendable () -> Bool, @escaping @Sendable (Bool) -> Void) -> Void
@@ -11,10 +13,12 @@ final class DeviceHover: Sendable {
         fileprivate let finished = DispatchGroup()
         fileprivate let confirmed = OSAllocatedUnfairLock(initialState: false)
         let handoff: DeviceFocus.Handoff
+        let entered: DispatchTime
         var remote: Bool { handoff.remote }
 
-        init(_ handoff: DeviceFocus.Handoff) {
+        init(_ handoff: DeviceFocus.Handoff, entered: DispatchTime) {
             self.handoff = handoff
+            self.entered = entered
             finished.enter()
         }
 
@@ -31,6 +35,8 @@ final class DeviceHover: Sendable {
         var previous: DeviceFocus?
         var visit: Visit?
         var submitted: UInt64?
+        var claimed = false
+        var physicalMotion: DispatchTime?
 
         mutating func end(confirmed: Bool = false) {
             dwell.cancel()
@@ -38,10 +44,12 @@ final class DeviceHover: Sendable {
             visit?.finished.leave()
             visit = nil
             submitted = nil
+            claimed = false
         }
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    let motion = PointerMotion()
     private let read: @Sendable () -> DeviceFocus?
     private let request: Request
     private let cancel: @Sendable (UInt64) -> Void
@@ -76,12 +84,66 @@ final class DeviceHover: Sendable {
             guard s.delay != delay else { return nil }
             let old = s.submitted
             s.end()
+            motion.configure(enabled: enabled)
+            s.physicalMotion = nil
             s.delay = delay
             // Re-enabling while already away must never create a fresh press.
             s.previous = enabled ? read() : nil
             return old
         }
         if let old { cancel(old) }
+    }
+
+    func resetTracking() {
+        let old = state.withLock { s in
+            let old = s.submitted
+            s.end()
+            s.physicalMotion = nil
+            motion.reset()
+            return old
+        }
+        if let old { cancel(old) }
+    }
+
+    /// Called directly from the existing ordered input stream. No window
+    /// query, timer creation or XPC wait is needed for ordinary movement.
+    func track(_ frame: TouchFrame, at now: @autoclosure () -> DispatchTime = .now()) {
+        switch motion.activity(in: frame) {
+        case .pointer: physicalPointerMoved(at: now())
+        case .gesture:
+            // Never authorize a crossing from a swipe or scroll. Only
+            // postpone a pending pulse so it cannot overlap the gesture.
+            if pending != nil { pointerMoved(at: now()) }
+        case nil: break
+        }
+    }
+
+    func physicalPointerMoved(at now: DispatchTime) {
+        pointerMoved(at: now, physical: true)
+    }
+
+    func pointerMoved(at now: DispatchTime, physical: Bool = false) {
+        let (obsolete, restart) = state.withLock { s -> (UInt64?, (Visit, DispatchTime)?) in
+            guard s.delay != nil else { return (nil, nil) }
+            if let latest = motion.latest, now < latest { return (nil, nil) }
+            if physical { s.physicalMotion = max(now, s.physicalMotion ?? now) }
+            motion.record(at: now)
+            guard let visit = s.visit, let stamp = s.submitted, s.previous == visit.handoff.split,
+                  let delay = s.delay, now >= visit.entered else { return (nil, nil) }
+            // Once handed to the helper, cancellation can still prevent a
+            // pending pulse. Never risk a second down for the same crossing.
+            if s.claimed {
+                s.end()
+                return (stamp, nil)
+            }
+            // Still waiting for XPC preparation. No input has escaped.
+            s.submitted = nil
+            s.dwell.cancel()
+            let due = s.dwell.move(to: visit.remote, at: now, delay: delay)
+            return (stamp, due.map { (visit, $0) })
+        }
+        if let obsolete { cancel(obsolete) }
+        if let (visit, deadline) = restart { arm(visit, at: deadline) }
     }
 
     /// Runs in notification order. A change in keyboard ownership alone is
@@ -91,12 +153,15 @@ final class DeviceHover: Sendable {
             guard let delay = s.delay, focus != s.previous else { return (nil, nil) }
             let change = DeviceFocus.Change(previous: s.previous, current: focus)
             s.previous = focus
+            // An old pad movement cannot authorize a later crossing from
+            // an external device that did not supply any motion samples.
+            if focus == nil || (change.crossed && focus?.pointerIsRemote == false) { s.physicalMotion = nil }
             if change.keyboardFollowed && s.submitted != nil { return (nil, nil) }
             let old = s.submitted
             s.end(confirmed: change.keyboardFollowed)
             guard change.crossed, let handoff = focus?.handoff,
                   let due = s.dwell.move(to: handoff.remote, at: now, delay: delay) else { return (old, nil) }
-            let visit = Visit(handoff)
+            let visit = Visit(handoff, entered: now)
             s.visit = visit
             return (old, (visit, due))
         }
@@ -112,17 +177,24 @@ final class DeviceHover: Sendable {
 
     private func fire(_ visit: Visit, deadline: DispatchTime, now: DispatchTime) {
         let timestamp = KeyboardBridge.now
-        let wake = state.withLock { s -> PointerDwell<Bool>.Wake in
-            guard s.visit === visit, s.submitted == nil else { return .idle }
-            let result = s.dwell.wake(at: now)
-            guard case .focus = result else { return result }
-            let live = read()
+        let live = read()
+        let (wake, idle) = state.withLock { s -> (PointerDwell<Bool>.Wake, TimeInterval) in
+            guard s.visit === visit, s.submitted == nil else { return (.idle, 0) }
+            let result = s.dwell.wake(at: now, lastMotion: motion.latest)
+            guard case .focus = result else { return (result, 0) }
             guard now < deadline + KeyboardBridge.lifetimeInterval, live == visit.handoff.split else {
                 s.end(confirmed: live == visit.handoff.destination)
-                return .idle
+                return (.idle, 0)
+            }
+            // Mouse events can disappear beyond the Mac edge. Only an
+            // observed physical source can establish that remote motion
+            // stopped. Allow for the OS notification trailing the last frame.
+            if visit.remote && (s.physicalMotion.map { $0 + .milliseconds(100) >= visit.entered } != true) {
+                s.end()
+                return (.idle, 0)
             }
             s.submitted = timestamp
-            return result
+            return (result, s.dwell.elapsed(at: now) ?? 0)
         }
         switch wake {
         case .idle: return
@@ -132,24 +204,30 @@ final class DeviceHover: Sendable {
         schedule(.now() + KeyboardBridge.lifetimeInterval + .milliseconds(50)) { [weak self] _ in
             guard let self else { return }
             let timedOut = state.withLock { s in
-                guard s.visit === visit else { return false }
+                guard s.visit === visit, s.submitted == timestamp else { return false }
                 s.end()
                 return true
             }
             if timedOut { cancel(timestamp) }
         }
         request(visit.remote, timestamp, { [weak self] in
-            guard let self else { return false }
-            return state.withLock { $0.visit === visit } && read() == visit.handoff.split
+            guard let self, read() == visit.handoff.split else { return false }
+            return state.withLock { s in
+                // Motion and submission share the same lock. A new movement
+                // before this point has already retired this timestamp.
+                guard s.visit === visit, s.submitted == timestamp else { return false }
+                s.claimed = true
+                return true
+            }
         }, { [weak self] transferred in
             guard let self else { return }
             let current = state.withLock { s in
-                guard s.visit === visit else { return false }
+                guard s.visit === visit, s.submitted == timestamp else { return false }
                 s.end(confirmed: transferred)
                 return true
             }
             if current {
-                KeyboardConnection.log.info("Hover keyboard transfer remote=\(visit.remote, privacy: .public) confirmed=\(transferred, privacy: .public)")
+                KeyboardConnection.log.info("Hover keyboard transfer remote=\(visit.remote, privacy: .public) idleMS=\(idle * 1000, privacy: .public) confirmed=\(transferred, privacy: .public)")
             }
         })
     }

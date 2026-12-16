@@ -18,11 +18,13 @@ final class HoverFocusController {
     private var delay = DispatchTimeInterval.never
     private var excluded = Set<String>()
     private var input: CloseWindowEnvironment.InputStamp?
-    var returningKeyboard: @Sendable () -> Bool = { false }
+    private let deviceHover: DeviceHover?
     private var interrupted: (dwell: PointerDwell<CGPoint>, stamp: CloseWindowEnvironment.InputStamp)?
 
-    init(focus: OverviewFocus, install: @escaping Install = HoverFocusController.installMonitors) {
+    init(focus: OverviewFocus, deviceHover: DeviceHover? = nil,
+         install: @escaping Install = HoverFocusController.installMonitors) {
         self.focus = focus
+        self.deviceHover = deviceHover
         self.install = install
     }
 
@@ -102,13 +104,13 @@ final class HoverFocusController {
         // monitors. Start the same dwell even if the user stops at the edge.
         guard timer != nil, NSEvent.pressedMouseButtons == 0,
               let point = ShortcutRoutingPlatform.point else { return }
-        move(to: point)
+        move(to: point, actualMotion: false)
     }
 
     private func receive(_ event: NSEvent) {
         // NSEvent numbers mouse buttons from zero. Observe both edges of
         // button 8 without consuming either one or masking real clicks.
-        if event.type == .otherMouseDown, event.buttonNumber == 7, returningKeyboard() {
+        if event.type == .otherMouseDown, event.buttonNumber == 7, deviceHover?.returningToMac == true {
             let saved = dwell
             let previous = input
             cancel()
@@ -121,7 +123,7 @@ final class HoverFocusController {
         }
         if event.type == .otherMouseUp {
             defer { interrupted = nil }
-            guard event.buttonNumber == 7, var saved = interrupted, let timer, returningKeyboard(),
+            guard event.buttonNumber == 7, var saved = interrupted, let timer, deviceHover?.returningToMac == true,
                   saved.stamp == CloseWindowEnvironment.inputStamp(),
                   let point = ShortcutRoutingPlatform.point, let due = saved.dwell.resume(at: point, now: .now())
             else { return }
@@ -134,13 +136,14 @@ final class HoverFocusController {
         interrupted = nil
         guard event.type == .mouseMoved, let point = event.cgEvent?.location ?? ShortcutRoutingPlatform.point
         else { cancel(); return }
-        move(to: point)
+        move(to: point, actualMotion: true)
     }
 
-    private func move(to point: CGPoint) {
+    private func move(to point: CGPoint, actualMotion: Bool) {
         guard let timer, point.x.isFinite, point.y.isFinite else { cancel(); return }
         let now = DispatchTime.now()
         guard let due = dwell.move(to: point, at: now, delay: delay) else { return }
+        if actualMotion { deviceHover?.pointerMoved(at: now) }
         generation.withLock { $0 &+= 1 }
         input = CloseWindowEnvironment.inputStamp()
         guard !pending else { return }
@@ -151,7 +154,8 @@ final class HoverFocusController {
     private func wake() {
         guard let timer, pending else { return }
         let now = DispatchTime.now()
-        switch dwell.wake(at: now) {
+        let lastMotion = deviceHover?.motion.latest
+        switch dwell.wake(at: now, lastMotion: lastMotion) {
         case .idle: pending = false
         case .wait(let next): timer.schedule(deadline: next)
         case .focus(let point):
