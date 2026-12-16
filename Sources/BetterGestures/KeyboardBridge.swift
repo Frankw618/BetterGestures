@@ -20,6 +20,18 @@ enum KeyboardBridge {
     static let plist = service + ".plist"
     static let lifetime: UInt64 = 500_000_000
     static var now: UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) }
+    static let lifetimeInterval = DispatchTimeInterval.nanoseconds(Int(lifetime))
+
+    /// The helper uses the raw monotonic clock, while local recognition uses
+    /// DispatchTime. Only elapsed durations cross that boundary.
+    static func isFresh(_ timestamp: UInt64, at time: UInt64 = now, reserving reserve: UInt64 = 0) -> Bool {
+        reserve < lifetime && time &- timestamp < lifetime - reserve
+    }
+
+    static func timestamp(since start: DispatchTime, at time: DispatchTime = .now(), raw: UInt64 = now) -> UInt64 {
+        let elapsed = time.uptimeNanoseconds &- start.uptimeNanoseconds
+        return raw &- min(elapsed, lifetime)
+    }
 
     enum Result: Int32 { case posted, disconnected, targetChanged, expired, unsupported, handoffFailed }
 
@@ -30,8 +42,8 @@ enum KeyboardBridge {
         func accepts(_ focus: DeviceFocus?) -> Bool {
             switch self {
             case .keyboard: focus?.contains(.keyboard) == true
-            case .focused: focus == [.keyboard, .pointer]
-            case .handoff: focus == .pointer
+            case .focused: focus == DeviceFocus.Handoff(remote: true).destination
+            case .handoff: focus == DeviceFocus.Handoff(remote: true).split
             }
         }
     }
@@ -58,6 +70,36 @@ struct DeviceFocus: OptionSet, Sendable {
     let rawValue: UInt64
     static let keyboard = Self(rawValue: 1)
     static let pointer = Self(rawValue: 2)
+
+    /// One contract for the app and the helper, in both directions.
+    struct Handoff: Equatable, Sendable {
+        let remote: Bool
+        var split: DeviceFocus { remote ? .pointer : .keyboard }
+        var destination: DeviceFocus { remote ? [.pointer, .keyboard] : [] }
+    }
+
+    var pointerIsRemote: Bool { contains(.pointer) }
+    var keyboardIsRemote: Bool { contains(.keyboard) }
+    var handoff: Handoff? {
+        pointerIsRemote == keyboardIsRemote ? nil : Handoff(remote: pointerIsRemote)
+    }
+
+    struct Change: Sendable {
+        let previous: DeviceFocus?
+        let current: DeviceFocus?
+
+        var crossed: Bool {
+            guard let previous, let current else { return false }
+            return previous.pointerIsRemote != current.pointerIsRemote
+        }
+        func resumesLocalHover(enabled: Bool) -> Bool {
+            enabled && crossed && current?.pointerIsRemote == false
+        }
+        var keyboardFollowed: Bool {
+            guard let handoff = previous?.handoff else { return false }
+            return current == handoff.destination
+        }
+    }
 
     static func name(uid: uid_t) -> String { "user.uid.\(uid).com.apple.universalcontrol.inputstate" }
 

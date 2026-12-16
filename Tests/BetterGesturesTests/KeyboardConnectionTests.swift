@@ -423,3 +423,33 @@ struct KeyboardConnectionTests {
         #expect(service.sent.isEmpty)
     }
 }
+
+extension KeyboardConnectionTests {
+    @Test(arguments: [false, true])
+    func anUnsentHoverCannotSurviveCancellationDuringPreparation(disable: Bool) throws {
+        let service = Service(stall: true)
+        let link = KeyboardConnection(makeConnection: service.make)
+        defer { link.stop(); service.end() }
+        link.setHandoffEnabled(true)
+        link.start()
+        try #require(wait(service.prepared))
+        let stamp = KeyboardBridge.now
+        let results = OSAllocatedUnfairLock(initialState: [Bool]())
+        let done = DispatchSemaphore(value: 0)
+        link.focusPointer(remote: true, timestamp: stamp, current: { true }) { ok in
+            results.withLock { $0.append(ok) }
+            done.signal()
+        }
+        if disable {
+            link.setHandoffEnabled(false)
+            link.setHandoffEnabled(true)
+        } else {
+            link.cancelFocus(timestamp: stamp)
+        }
+        service.finishFirstProbe()
+        try #require(wait(done))
+        #expect(results.withLock { $0 } == [false])
+        #expect(service.focusRequests.withLock { $0.isEmpty })
+        #expect(service.sent.isEmpty)
+    }
+}

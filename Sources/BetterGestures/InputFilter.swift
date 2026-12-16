@@ -538,40 +538,44 @@ final class InputFilter: @unchecked Sendable {
             return
         }
         let now = uptime()
-        guard let drag = ownership.candidate(for: press), now >= requestedAt, now - requestedAt <= 0.160,
-              dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }), clickDevices.withLock({ drag.stillAttributed(in: $0.routes) }),
+        guard let drag = ownership.candidate(for: press), NativeDragReleaseTracker.isTimely(since: requestedAt, at: now),
+              eligible(drag),
               let record = presses[ButtonPress(sender: drag.sender, button: .left)], record.press == press, !record.captured, !record.interrupted,
               !interrupted, eventThreadTap?.isEnabled ?? true,
               hardwareButtonDown(.left)
         else { return }
         let up = makeDragReleaseEvent()
         let tag = releaseTag(press)
-        if let up {
-            up.setIntegerValueField(.mouseEventNumber, value: drag.number)
-            up.setIntegerValueField(.mouseEventClickState, value: 1)
-            up.setDoubleValueField(.mouseEventPressure, value: 0)
-            up.setIntegerValueField(.eventSourceUserData, value: tag)
-        }
+        if let up { Self.prepareRelease(up, number: drag.number, tag: tag) }
         let permitted = postAllowed()
         // A failed allocation still consumes an eligible claim. Position and flags must
         // describe the drop after any wait for the touch lock.
         _ = commitDragRelease(press) { [self] in
-            guard permitted, uptime() - requestedAt <= 0.160, hardwareButtonDown(.left),
+            guard permitted, NativeDragReleaseTracker.isTimely(since: requestedAt, at: uptime()), hardwareButtonDown(.left),
                   let up, let pointer = releasePointerState() else { return false }
             up.location = pointer.location
             up.flags = pointer.flags
             // A device notification may still be queued when the fingers lift.
-            guard hardwareButtonDown(.left), !hardwareButtonDown(.right), dragPointerIsLocal(),
-                  dragPolicy.withLock({ $0.captureClicks && $0.enabled && $0.revision == drag.revision }),
-                  clickDevices.withLock({ drag.stillAttributed(in: $0.routes) })
+            guard hardwareButtonDown(.left), !hardwareButtonDown(.right), dragPointerIsLocal(), eligible(drag)
             else { return false }
             let postedAt = uptime()
-            guard postedAt - requestedAt <= 0.160 else { return false }
+            guard NativeDragReleaseTracker.isTimely(since: requestedAt, at: postedAt) else { return false }
             up.timestamp = DispatchTime.now().uptimeNanoseconds
             ownership.submit(drag, up: up, tag: tag, at: postedAt)
             postRelease(up)
             return true
         }
+    }
+
+    private func eligible(_ drag: DragOwnership.Native) -> Bool {
+        activeRevision == drag.revision && clickDevices.withLock { drag.stillAttributed(in: $0.routes) }
+    }
+
+    private static func prepareRelease(_ up: CGEvent, number: Int64, tag: Int64) {
+        up.setIntegerValueField(.mouseEventNumber, value: number)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setDoubleValueField(.mouseEventPressure, value: 0)
+        up.setIntegerValueField(.eventSourceUserData, value: tag)
     }
 
     private static func makeSystemDragRelease() -> CGEvent? {
@@ -665,11 +669,9 @@ final class InputFilter: @unchecked Sendable {
         let tail: DragOwnership.Tail
         switch decision {
         case .unrelated: return nil
-        case .replaced(let press):
+        case .replaced(let press), .ended(let press):
             if let key = presses.first(where: { $0.value.press == press })?.key { end(key) }
-            return nil
-        case .ended(let press):
-            if let key = presses.first(where: { $0.value.press == press })?.key { end(key) }
+            if case .replaced = decision { return nil }
             if !hardwareButtonDown(.left) { ownership.allButtonsUp() }
             return true
         case .suppress: return true
@@ -702,11 +704,9 @@ final class InputFilter: @unchecked Sendable {
         down.setIntegerValueField(.mouseEventDeltaX, value: 0)
         down.setIntegerValueField(.mouseEventDeltaY, value: 0)
         down.setDoubleValueField(.mouseEventPressure, value: event.getDoubleValueField(.mouseEventPressure))
-        down.setIntegerValueField(.eventSourceUserData, value: releaseTag(next))
-        up.setIntegerValueField(.mouseEventNumber, value: number)
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.eventSourceUserData, value: releaseTag(next))
-        up.setDoubleValueField(.mouseEventPressure, value: 0)
+        let tag = releaseTag(next)
+        down.setIntegerValueField(.eventSourceUserData, value: tag)
+        Self.prepareRelease(up, number: number, tag: tag)
         up.location = event.location
         up.flags = event.flags
         guard dragPointerIsLocal(), policyAllows(tail, sender: sender), let claimed = ownership.claimTail(tail.press) else {
@@ -734,8 +734,8 @@ final class InputFilter: @unchecked Sendable {
         // Some native releases omit the event number. The same system
         // sender, still assigned to this pad, can end the active child once.
         // It cannot authorize a new press or consume another device's up.
-        let unnumberedUp = sample.number == 0 && type == .leftMouseUp && owned.tail.senders.contains(sender) &&
-            clickDevices.withLock { [press = owned.press] in $0.generation == press.generation && $0.map[sender] == press.device } &&
+        let unnumberedUp = sample.number == 0 && type == .leftMouseUp &&
+            owned.tail.ownsUnnumberedUp(sender: sender, devices: clickDevices.withLock { $0.routes }) &&
             belongsToSystem(sample)
         let same = unnumberedUp || (knownNumber && owned.tail.senders.contains(sender))
         let numberedUp = knownNumber && type == .leftMouseUp && sender == 0

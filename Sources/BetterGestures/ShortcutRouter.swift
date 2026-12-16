@@ -153,15 +153,10 @@ struct ShortcutRouter: Sendable {
         // The AppKit hit and live checks always follow the original inventory.
         let selection = initialSelection(check: check, since: input)
         check.context.trace?.mark("inventory.begin")
-        guard let inventory = PendingWindowShortcut.inventory(at: point) else {
-            check.context.trace?.mark("inventory.failed")
+        guard let inventory = PendingWindowShortcut.Inventory.read(at: point, trace: check.context.trace) else {
             return { check.outcome(false, otherwise: .targetUnavailable) }
         }
         check.context.trace?.mark("inventory.end")
-        guard !inventory.covering.isEmpty else {
-            check.context.trace?.mark("inventory.empty")
-            return { check.outcome(false, otherwise: .targetUnavailable) }
-        }
         let hit = PendingWindowShortcut.captureTarget(at: point, original: inventory.covering,
                                                      until: check.deadline, while: check.current, trace: check.context.trace)
         // Resolve during preparation, off the input and main threads. Each queued action keeps its own window pair.
@@ -240,7 +235,7 @@ struct ShortcutRouter: Sendable {
                 return window.focus(while: current, permitsActivation: {
                     check.context.enter(.activation)
                     return allowed() && route.permitsRoute(check, coordinator: coordinator, input: input)
-                }, permitsWrite: check.permitsLocalInput, beforeRetry: { miss in
+                }, permitsWrite: { check.permitsPointerWrite(since: input) }, beforeRetry: { miss in
                     check.permitsFocusRetry(miss, since: input) {
                         CloseWindowEnvironment(target: target, until: check.deadline, canContinue: check.current).targetPresence()
                     }
@@ -271,23 +266,11 @@ struct ShortcutRouter: Sendable {
         let focused = focus(check.current, permitsInput)
         check.context.trace?.mark("focus.end")
         guard focused else { return check.outcome(false, otherwise: .focusFailed) }
-        var verifiedInput: CloseWindowEnvironment.InputStamp?
-        func readyToPost() -> Bool {
-            check.context.enter(.verify)
-            defer { check.context.trace?.mark("verify.end") }
-            guard let verifyRoute else { return permitsInput() && check.permitsLocalInput() }
-            let before = CloseWindowEnvironment.inputStamp()
+        let sent = check.postWindowChord(shortcut, heldFlags: heldFlags(), verify: { before in
             if let capturedInput, before.hasMouseChange(since: capturedInput) { return check.reject(.targetChanged) }
-            guard verifyRoute(), permitsInput(), CloseWindowEnvironment.inputStamp() == before else { return check.reject(.targetChanged) }
-            verifiedInput = before
-            check.context.enter(.send)
-            return check.permitsLocalInput()
-        }
-        let sent = KeyboardEventSender.postShortcut(shortcut, heldFlags: heldFlags(), beforeModifiers: readyToPost, beforeKey: { ownsModifiers in
-            guard ownsModifiers else { return readyToPost() }
-            if let verifiedInput, CloseWindowEnvironment.inputStamp() != verifiedInput { return check.reject(.targetChanged) }
-            return check.permitsLocalInput()
-        }, keyboard: keyboard, trace: check.context.trace, post: post)
+            guard verifyRoute?() != false else { return check.reject(.targetChanged) }
+            return permitsInput()
+        }, keyboard: keyboard, post: post)
         return check.outcome(sent, otherwise: .eventCreationFailed)
     }
 }

@@ -103,9 +103,7 @@ enum CloseWindowPresence {
     }
 
     private static func visibility(of record: NSDictionary, for target: PendingWindowShortcut.Window) -> Self {
-        guard record[kCGWindowOwnerPID as String] as? pid_t == target.pid,
-              record[kCGWindowNumber as String] as? CGWindowID == target.id else { return .unknown }
-        guard let visible = PendingWindowShortcut.Window.visibility(in: record) else { return .unknown }
+        guard let visible = target.verifiedVisibility(in: record) else { return .unknown }
         return visible ? .visible : .offscreen
     }
 

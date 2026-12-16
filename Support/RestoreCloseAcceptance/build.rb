@@ -3,7 +3,6 @@ require 'fileutils'
 require 'digest'
 require 'json'
 require 'open3'
-require 'cgi'
 raise 'usage: build.rb NEW_DIRECTORY prototype|production|baseline39|baseline43|baseline44' unless ARGV.length == 2 && %w[prototype production baseline39 baseline43 baseline44].include?(ARGV[1])
 out = File.expand_path(ARGV[0])
 repo = File.expand_path('../..', __dir__)
@@ -54,15 +53,11 @@ build_number = if archive then frozen_build
                else IO.popen(['/usr/bin/plutil','-extract','CFBundleVersion','raw',File.join(repo,'Support/Info.plist')], &:read).strip
                end
 raise 'Missing build number' unless build_number.match?(/\A[0-9]+\z/)
+require copy.call(File.join(repo,'Support/Acceptance/routing_source.rb'))
 bundle = lambda do |name, id, exe|
-  app = File.join(out,name+'.app')
-  FileUtils.mkdir_p(File.join(app,'Contents/MacOS'))
-  plist = {'CFBundleIdentifier'=> 'local.bettergestures.focus29.'+id,'CFBundleName'=>name,'CFBundleExecutable'=>exe,
-           'CFBundlePackageType'=>'APPL', 'CFBundleVersion'=>build_number,'CFBundleShortVersionString'=>'1.0',
-           'LSMinimumSystemVersion'=>'15.0','NSPrincipalClass'=>'NSApplication'}
-  File.write(File.join(app,'Contents/Info.plist'), '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>' + plist.map { |k,v| "<key>#{k}</key><string>#{CGI.escapeHTML(v)}</string>" }.join + '</dict></plist>')
-  path = File.join(app,'Contents/MacOS',exe)
-  [app,path]
+  app = File.join(out, name + '.app')
+  path = RoutingSource.bundle(app, exe, 'local.bettergestures.focus29.' + id, name, version: build_number)
+  [app, path]
 end
 finish = lambda do |app,path|
   run_command.call('/usr/bin/codesign','--force','--timestamp=none','--sign',identity,app)
@@ -90,7 +85,6 @@ unless ARGV[1] == 'prototype'
   end
   core = sources_at_revision.call('Sources/GestureCore/*.swift').map(&copy)
   run_command.call(*swift,'-emit-library','-static','-emit-module','-module-name','GestureCore','-emit-module-path',File.join(out,'GestureCore.swiftmodule'),*core,'-o',File.join(out,'libGestureCore.a'))
-  require copy.call(File.join(repo,'Support/Acceptance/routing_source.rb'))
   names = if ARGV[1] == 'production'
     RoutingSource::CURRENT
   else

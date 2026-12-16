@@ -10,17 +10,16 @@ final class DeviceHover: Sendable {
     final class Visit: Sendable {
         fileprivate let finished = DispatchGroup()
         fileprivate let confirmed = OSAllocatedUnfairLock(initialState: false)
-        let remote: Bool
-        var split: DeviceFocus { remote ? .pointer : .keyboard }
-        var destination: DeviceFocus { remote ? [.keyboard, .pointer] : [] }
+        let handoff: DeviceFocus.Handoff
+        var remote: Bool { handoff.remote }
 
-        init(remote: Bool) {
-            self.remote = remote
+        init(_ handoff: DeviceFocus.Handoff) {
+            self.handoff = handoff
             finished.enter()
         }
 
         func wait(for context: ActionContext, until deadline: DispatchTime) -> GestureOutcome? {
-            let limit = min(deadline, context.recognizedAt + .milliseconds(500))
+            let limit = min(deadline, context.recognizedAt + KeyboardBridge.lifetimeInterval)
             if let failure = waitForAction(finished, until: limit, while: context.isCurrent) { return failure }
             return confirmed.withLock { $0 } ? nil : .cancelled
         }
@@ -63,6 +62,14 @@ final class DeviceHover: Sendable {
     var pending: Visit? { state.withLock { $0.visit } }
     var returningToMac: Bool { state.withLock { $0.visit?.remote == false && $0.submitted != nil } }
 
+    /// Sample policy and the matching wait together. A crossing on the other
+    /// device must never be allowed to release this shortcut.
+    func routing(for focus: DeviceFocus) -> (enabled: Bool, wait: Visit?) {
+        state.withLock { s in
+            (s.delay != nil, s.visit?.remote == focus.pointerIsRemote ? s.visit : nil)
+        }
+    }
+
     func configure(enabled: Bool, delay interval: DispatchTimeInterval) {
         let delay: DispatchTimeInterval? = enabled ? interval : nil
         let old = state.withLock { s -> UInt64? in
@@ -82,16 +89,14 @@ final class DeviceHover: Sendable {
     func observe(_ focus: DeviceFocus?, at now: DispatchTime = .now()) {
         let (old, arrival) = state.withLock { s -> (UInt64?, (Visit, DispatchTime)?) in
             guard let delay = s.delay, focus != s.previous else { return (nil, nil) }
-            let previous = s.previous
+            let change = DeviceFocus.Change(previous: s.previous, current: focus)
             s.previous = focus
-            if let visit = s.visit, focus == visit.destination, s.submitted != nil { return (nil, nil) }
+            if change.keyboardFollowed && s.submitted != nil { return (nil, nil) }
             let old = s.submitted
-            s.end(confirmed: focus != nil && focus == s.visit?.destination)
-            guard let previous, let focus, focus == .pointer || focus == .keyboard,
-                  previous.contains(.pointer) != focus.contains(.pointer) else { return (old, nil) }
-            let remote = focus.contains(.pointer)
-            guard let due = s.dwell.move(to: remote, at: now, delay: delay) else { return (old, nil) }
-            let visit = Visit(remote: remote)
+            s.end(confirmed: change.keyboardFollowed)
+            guard change.crossed, let handoff = focus?.handoff,
+                  let due = s.dwell.move(to: handoff.remote, at: now, delay: delay) else { return (old, nil) }
+            let visit = Visit(handoff)
             s.visit = visit
             return (old, (visit, due))
         }
@@ -112,8 +117,8 @@ final class DeviceHover: Sendable {
             let result = s.dwell.wake(at: now)
             guard case .focus = result else { return result }
             let live = read()
-            guard now < deadline + .milliseconds(500), live == visit.split else {
-                s.end(confirmed: live == visit.destination)
+            guard now < deadline + KeyboardBridge.lifetimeInterval, live == visit.handoff.split else {
+                s.end(confirmed: live == visit.handoff.destination)
                 return .idle
             }
             s.submitted = timestamp
@@ -124,7 +129,7 @@ final class DeviceHover: Sendable {
         case .wait(let due): arm(visit, at: due); return
         case .focus: break
         }
-        schedule(.now() + .milliseconds(550)) { [weak self] _ in
+        schedule(.now() + KeyboardBridge.lifetimeInterval + .milliseconds(50)) { [weak self] _ in
             guard let self else { return }
             let timedOut = state.withLock { s in
                 guard s.visit === visit else { return false }
@@ -135,7 +140,7 @@ final class DeviceHover: Sendable {
         }
         request(visit.remote, timestamp, { [weak self] in
             guard let self else { return false }
-            return state.withLock { $0.visit === visit } && read() == visit.split
+            return state.withLock { $0.visit === visit } && read() == visit.handoff.split
         }, { [weak self] transferred in
             guard let self else { return }
             let current = state.withLock { s in

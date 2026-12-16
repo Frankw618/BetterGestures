@@ -27,9 +27,7 @@ struct WindowSurfaceResolver<Element: Equatable> {
     let canContinue: () -> Bool
 
     private func read<Value>(_ operation: () -> WindowRead<Value>) -> WindowRead<Value> {
-        guard canContinue() else { return .unavailable(.timedOut) }
-        let result = operation()
-        return canContinue() ? result : .unavailable(.timedOut)
+        .checked(while: canContinue, read: operation)
     }
 
     func surface(containing element: Element) -> WindowRead<WindowSurface<Element>> {
@@ -159,9 +157,7 @@ struct WindowApplicationFocus<Element> {
                   isOnScreen: () -> Bool,
                   sameElement: (Element, Element) -> Bool, canContinue: () -> Bool) -> WindowFocusResult {
         func checked<Value>(_ operation: () -> WindowRead<Value>) -> WindowRead<Value> {
-            guard canContinue() else { return .unavailable(.timedOut) }
-            let result = operation()
-            return canContinue() ? result : .unavailable(.timedOut)
+            .checked(while: canContinue, read: operation)
         }
         func require<Value>(_ operation: () -> WindowRead<Value>, matches: (Value) -> Bool) -> WindowFocusResult? {
             switch checked(operation) {
@@ -228,14 +224,13 @@ enum WindowFocus {
     static func evaluate<Element>(matches: (WindowSurface<Element>) -> Bool, systemFocus: () -> WindowRead<Element>,
                                   resolver: WindowSurfaceResolver<Element>,
                                   applicationFocus: (WindowReadFailure) -> WindowFocusResult) -> WindowFocusResult {
-        guard resolver.canContinue() else { return .unavailable(.timedOut) }
-        let read = systemFocus()
-        guard resolver.canContinue() else { return .unavailable(.timedOut) }
-        switch read {
+        switch WindowRead.checked(while: resolver.canContinue, read: systemFocus) {
         case .value(let focused):
             switch resolver.surface(containing: focused) {
             case .value(let surface):
-                return matches(surface) ? .matched : .different
+                let matched = matches(surface)
+                guard resolver.canContinue() else { return .unavailable(.timedOut) }
+                return matched ? .matched : .different
             case .unavailable(let reason): return .unavailable(reason)
             }
         case .unavailable(let reason) where reason == .unsupported || reason == .noValue:

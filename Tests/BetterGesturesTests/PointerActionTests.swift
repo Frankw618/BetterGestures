@@ -274,4 +274,36 @@ struct PointerActionTests {
         }, post: { posted.append($0.type) }))
         #expect(posted == [.flagsChanged, .keyDown, .keyUp])
     }
+
+    @Test func physicalClickDuringLastDeviceReadCancelsCommandClick() {
+        let changed = OSAllocatedUnfairLock(initialState: false)
+        var context = ActionContext(excludedBundleIDs: [], frontmostPID: 10, requiresOriginalForeground: true) { true }
+        context.localDeviceIsCurrent = { changed.withLock { $0 = true }; return true }
+        let sender = CommandClickSender(stack: { _ in [.init(id: 11, pid: 10)] }, capture: { _, _ in {
+            .init(window: 11, foregroundPID: 10, foregroundBundleID: "allowed")
+        } }, trusted: { true }, foreground: { (10, "allowed") }, inputStamp: {
+            .init(leftDown: changed.withLock { $0 ? 1 : 0 }, rightDown: 0, otherDown: 0, keyDown: 0)
+        }, post: { _ in Issue.record("Unexpected click after physical input") })
+        let result = sender.prepare(point: { .zero }, check: .init(context, .now() + .seconds(1)))()
+        #expect(result == .targetChanged)
+    }
+
+    @Test(arguments: ["cmd+w", "cmd+]"], [true, false])
+    func inputDuringOwnershipReadSuppressesTheWindowKey(text: String, borrowed: Bool) throws {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        var context = ActionContext(excludedBundleIDs: [], frontmostPID: 8, requiresOriginalForeground: false) { true }
+        context.localDeviceIsCurrent = { reads.withLock { $0 += 1 }; return true }
+        let check = DispatchCheck(context, .now() + .seconds(1))
+        var posted: [CGEventType] = []
+        var verified = 0
+        let sent = try check.postWindowChord(.init(parsing: text), heldFlags: borrowed ? .maskCommand : [], input: {
+            let changed = reads.withLock { $0 == (borrowed ? 1 : 2) }
+            return .init(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: changed ? 1 : 0)
+        }, verify: { _ in verified += 1; return true }, keyboard: { _ in
+            .init(keyIsPhysicallyDown: borrowed, sessionFlags: .maskCommand, hardwareFlags: [])
+        }, post: { posted.append($0.type) })
+        #expect(verified == 1)
+        #expect(check.outcome(sent, otherwise: .eventCreationFailed) == .targetChanged)
+        #expect(posted == (borrowed ? [] : [.flagsChanged, .flagsChanged]))
+    }
 }

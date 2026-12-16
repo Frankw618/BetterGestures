@@ -83,7 +83,7 @@ private struct TrackpadView: View {
                 context.fill(pad, with: .color(.primary.opacity(0.05)))
                 context.stroke(pad, with: .color(.primary.opacity(0.18)), lineWidth: 1)
 
-                for t in touches {
+                for t in touches where t.hasFinitePosition {
                     let p = CGPoint(x: t.x * size.width, y: (1 - t.y) * size.height)
                     let pressed = t.phase.isPressed
                     let ignored = t.id == frame?.ignoredPalmID
@@ -94,10 +94,12 @@ private struct TrackpadView: View {
                     } else if pressed {
                         context.fill(circle, with: .color(.accentColor.opacity(0.85)))
                         // velocity vector (where it'll be in 0.15 s).
-                        var v = Path()
-                        v.move(to: p)
-                        v.addLine(to: CGPoint(x: p.x + t.vx * size.width * 0.15, y: p.y - t.vy * size.height * 0.15))
-                        context.stroke(v, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        if t.hasFiniteVelocity {
+                            var v = Path()
+                            v.move(to: p)
+                            v.addLine(to: CGPoint(x: p.x + t.vx * size.width * 0.15, y: p.y - t.vy * size.height * 0.15))
+                            context.stroke(v, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        }
                     } else {
                         context.stroke(circle, with: .color(.secondary.opacity(0.7)),
                                        style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))

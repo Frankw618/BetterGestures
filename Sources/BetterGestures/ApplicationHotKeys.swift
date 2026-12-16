@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Combine
+import GestureCore
 
 /// Registers only the two application shortcuts, independently of the trackpad.
 @MainActor
@@ -9,30 +10,53 @@ final class ApplicationHotKeys: ObservableObject {
         let id: UInt32
         let appName: String
         let bundleID: String
-        let keys: String
-        let keyCode: UInt32
-        let modifiers: UInt32
-        fileprivate(set) var isRegistered = false
-        fileprivate(set) var registrationError: String?
+        let shortcut: KeyShortcut
+        @MainActor var keys: String { KeyGlyphs.display(shortcut) }
+        var keyCode: UInt32 { UInt32(shortcut.keyCode) }
+        var modifiers: UInt32 {
+            let flags = shortcut.modifiers
+            var result: UInt32 = 0
+            if flags.contains(.control) { result |= UInt32(controlKey) }
+            if flags.contains(.option) { result |= UInt32(optionKey) }
+            if flags.contains(.shift) { result |= UInt32(shiftKey) }
+            if flags.contains(.command) { result |= UInt32(cmdKey) }
+            if flags.contains(.function) { result |= UInt32(kEventKeyModifierFnMask) }
+            return result
+        }
+
+        // The Carbon handle itself determines whether this shortcut is live.
+        fileprivate(set) var reference: EventHotKeyRef?
+        private(set) var registrationError: String?
+        var isRegistered: Bool { reference != nil }
+
+        mutating func record(_ status: OSStatus, reference: EventHotKeyRef?) {
+            self.reference = status == noErr ? reference : nil
+            if isRegistered { registrationError = nil }
+            else if status == eventHotKeyExistsErr { registrationError = "Shortcut already in use" }
+            else { registrationError = "Could not register shortcut (\(status))." }
+        }
     }
 
     @Published private(set) var bindings = [
         Binding(id: 1, appName: "ChatGPT", bundleID: "com.openai.codex",
-                keys: "⌥⇧Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey)),
+                shortcut: .init(modifiers: [.option, .shift], keyCode: UInt16(kVK_Space))),
         Binding(id: 2, appName: "Terminal", bundleID: "com.apple.Terminal",
-                keys: "⌃⇧Space", keyCode: UInt32(kVK_Space), modifiers: UInt32(controlKey | shiftKey)),
+                shortcut: .init(modifiers: [.control, .shift], keyCode: UInt16(kVK_Space))),
     ]
     @Published private(set) var launchError: String?
 
     private static let signature: OSType = 0x42475354 // 'BGST'
     private var handler: EventHandlerRef?
-    private var registered: [UInt32: EventHotKeyRef] = [:]
+    var hasRegistrationError: Bool { bindings.contains { $0.registrationError != nil } }
     private var held: Set<UInt32> = []
     private var latestLaunch: UInt64 = 0
 
     func unregister() {
-        for hotKey in registered.values { UnregisterEventHotKey(hotKey) }
-        registered.removeAll()
+        for index in bindings.indices {
+            guard let hotKey = bindings[index].reference else { continue }
+            UnregisterEventHotKey(hotKey)
+            bindings[index].reference = nil
+        }
         held.removeAll()
         if let handler { RemoveEventHandler(handler) }
         handler = nil
@@ -56,7 +80,7 @@ final class ApplicationHotKeys: ObservableObject {
             }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
             guard status == noErr else {
                 for index in bindings.indices {
-                    bindings[index].registrationError = "Could not register shortcut (\(status))."
+                    bindings[index].record(status, reference: nil)
                 }
                 return
             }
@@ -64,26 +88,18 @@ final class ApplicationHotKeys: ObservableObject {
 
         for index in bindings.indices {
             let binding = bindings[index]
-            guard registered[binding.id] == nil else { continue }
+            guard !binding.isRegistered else { continue }
             let id = EventHotKeyID(signature: Self.signature, id: binding.id)
             var reference: EventHotKeyRef?
             let status = RegisterEventHotKey(binding.keyCode, binding.modifiers, id,
                                              GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &reference)
-            if status == noErr, let reference {
-                registered[binding.id] = reference
-                bindings[index].isRegistered = true
-                bindings[index].registrationError = nil
-            } else {
-                bindings[index].registrationError = status == eventHotKeyExistsErr
-                    ? "Shortcut already in use"
-                    : "Could not register shortcut (\(status))."
-            }
+            bindings[index].record(status, reference: reference)
         }
     }
 
     private func handle(_ key: EventHotKeyID, kind: UInt32) -> OSStatus {
-        guard key.signature == Self.signature, registered[key.id] != nil,
-              let binding = bindings.first(where: { $0.id == key.id })
+        guard key.signature == Self.signature,
+              let binding = bindings.first(where: { $0.id == key.id && $0.isRegistered })
         else { return OSStatus(eventNotHandledErr) }
         if shouldOpen(id: key.id, eventKind: kind) { open(binding) }
         return noErr

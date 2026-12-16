@@ -139,11 +139,9 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                     return check.reject(.targetChanged)
                 }
             }
-            return Self.unchangedInput(since: before, check: check)
-        }, permitsWrite: {
-            guard check.permitsLocalInput() else { return false }
-            return !Environment.inputStamp().hasMouseChange(since: input) || check.reject(.targetChanged)
-        }, beforeRetry: { check.permitsFocusRetry($0, since: input, presence: env.targetPresence) }, willWrite: { step in
+            return check.unchangedInput(since: before)
+        }, permitsWrite: { check.permitsPointerWrite(since: input) },
+        beforeRetry: { check.permitsFocusRetry($0, since: input, presence: env.targetPresence) }, willWrite: { step in
             check.context.trace?.mark("activation.write")
             guard step == .makeMain else { return }
             attempted = true
@@ -180,10 +178,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         }
         let flags = ShortcutRoutingPlatform.closeModifierFlags
         var verifiedInput = input
-        func readyToPost() -> Bool {
-            check.context.enter(.verify)
-            defer { check.context.trace?.mark("verify.end") }
-            let before = Environment.inputStamp()
+        let sent = check.postWindowChord(.commandW, heldFlags: flags, verify: { before in
             guard CloseReturnPolicy.permitsDelivery(check.context, validateChain: {
                 inherited?.observation.isValid(allowing: target, until: check.deadline, while: check.context.returnIsCurrent) != false
             }, verifyRecipient: {
@@ -195,17 +190,11 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             verifiedInput = before
             guard ShortcutRoutingPlatform.closeModifierFlags.contains(.maskCommand) == flags.contains(.maskCommand)
             else { return check.reject(.cancelled) }
-            check.context.enter(.send)
-            return check.permitsLocalInput() && Self.unchangedInput(since: before, check: check)
-        }
-        let sent = KeyboardEventSender.postShortcut(.commandW, heldFlags: flags, beforeModifiers: readyToPost,
-            beforeKey: { ownsModifiers in
-                guard ownsModifiers else { return readyToPost() }
-                return check.permitsLocalInput() && Self.unchangedInput(since: verifiedInput, check: check)
-            }, trace: check.context.trace, post: { event in
-                event.timestamp = DispatchTime.now().uptimeNanoseconds
-                ShortcutRoutingPlatform.post(event, recipient: target.pid)
-            })
+            return true
+        }, post: { event in
+            event.timestamp = DispatchTime.now().uptimeNanoseconds
+            ShortcutRoutingPlatform.post(event, recipient: target.pid)
+        })
         guard sent else { observation?.stop(); return failed(.eventCreationFailed) }
         if check.context.trace != nil { Self.log.notice("posted Command-W pid=\(target.pid) window=\(target.id) activated=\(attempted)") }
         if let previous { finish(previous, inherited == nil ? .userChanged : .unconfirmed) }
@@ -223,14 +212,6 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         active = job
         schedulePoll(job)
         return .pending
-    }
-
-    /// A click or key during the last blocking lookup supersedes the gesture
-    /// even if that lookup still reports the expected recipient.
-    static func unchangedInput(since stamp: Environment.InputStamp, check: DispatchCheck,
-                               read: () -> Environment.InputStamp = Environment.inputStamp) -> Bool {
-        guard read() == stamp else { return check.reject(.targetChanged) }
-        return check.current()
     }
 
     private func clearContinuation() {

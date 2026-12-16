@@ -502,3 +502,19 @@ struct OverviewPipelineTests {
         #expect(record.gestures.withLock { $0 } == [.commandClick])
     }
 }
+
+extension OverviewPipelineTests {
+    @Test func invalidPositionCannotRequestContactFocus() {
+        let record = Recorder(), pipeline = record.pipeline(focusAtContact: true)
+        pipeline.apply(.init(enabled: true, frontmostPID: 11, overview: bindings))
+        var bad = frame(1)
+        bad.touches[0].x = .nan
+        pipeline.handle(bad)
+        pipeline.handle(frame(2))
+        pipeline.handle(frame(3, 4, 0.03))
+        #expect(record.captures.withLock { $0.isEmpty })
+        pipeline.handle(frame(4, 0))
+        pipeline.handle(frame(5))
+        #expect(record.captures.withLock { $0.count } == 1)
+    }
+}

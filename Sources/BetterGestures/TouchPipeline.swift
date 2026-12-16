@@ -104,7 +104,7 @@ final class TouchPipeline: @unchecked Sendable {
     // Switching the key Settings window cancels shortcuts, but an already-started
     // native drag can cross that focus change, including on its very first mouse down.
     private var previewDragDevices: Set<UInt64> = []
-    init(actionLifetime: DispatchTimeInterval = .milliseconds(500), logger: DebugLogger = DebugLogger(),
+    init(actionLifetime: DispatchTimeInterval = GestureActionDispatcher.defaultActionLifetime, logger: DebugLogger = DebugLogger(),
          sender: ShortcutSender = .production,
          focusOverview: GestureActionDispatcher.CaptureOverview? = nil,
          preflightOverview: GestureActionDispatcher.PreflightOverview? = nil,
@@ -122,7 +122,7 @@ final class TouchPipeline: @unchecked Sendable {
         dispatcher = GestureActionDispatcher(lifetime: actionLifetime, sender: sender, logger: logger)
     }
 
-    convenience init(actionLifetime: DispatchTimeInterval = .milliseconds(500), logger: DebugLogger = DebugLogger(),
+    convenience init(actionLifetime: DispatchTimeInterval = GestureActionDispatcher.defaultActionLifetime, logger: DebugLogger = DebugLogger(),
                      captureAction: @escaping GestureActionDispatcher.CaptureAction,
                      hardwareButtonDown: @escaping @Sendable (CGMouseButton) -> Bool = { CGEventSource.buttonState(.hidSystemState, button: $0) },
                      uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -244,9 +244,15 @@ final class TouchPipeline: @unchecked Sendable {
         lock.withLock { dragReleaseHandler = handler }
     }
 
-    func setDragSurfaces(_ surfaces: [UInt64: CGSize], transientIDs: Set<UInt64> = []) {
+    func setDragSurfaces(_ surfaces: [UInt64: CGSize], transientIDs: Set<UInt64> = [],
+                         identifiedDevices: Set<UInt64>? = nil) {
         lock.withLock {
             self.transientIDs = transientIDs
+            if !drainedFrames.isEmpty {
+                drainedFrames = drainedFrames.filter { id, _ in
+                    !transientIDs.contains(id) && identifiedDevices?.contains(id) != false
+                }
+            }
             if dragSurfaces != surfaces { stationaryPress.removeAll() }
             dragSurfaces = surfaces
         }
@@ -573,15 +579,14 @@ final class TouchPipeline: @unchecked Sendable {
             if let release, let dragReleaseHandler { return { dragReleaseHandler(release) } }
             return nil
         }
-        var results: [RecognitionEvent]
+        var results: [RecognitionEvent] = []
         if transition == .previousContactsLifted {
             // Every preceding ID left in the frame where the new solitary corner arrived.
             let lift = TouchFrame(timestamp: frame.timestamp, deviceID: frame.deviceID, touches: [])
             results = recognizer.process(lift, physicalButtonHeld: buttonHeld)
-            results += recognizer.process(frame, physicalButtonHeld: buttonHeld, permitsStationaryThreeAnchorTap: permitsHeldTipTap)
-        } else {
-            results = recognizer.process(frame, physicalButtonHeld: buttonHeld, permitsStationaryThreeAnchorTap: permitsHeldTipTap)
         }
+        let current = recognizer.process(frame, physicalButtonHeld: buttonHeld, permitsStationaryThreeAnchorTap: permitsHeldTipTap)
+        if results.isEmpty { results = current } else { results += current }
         var work = prepare(results, started: started)
         if settings.overview.enabled, pressed > 0, let focusOverview, settings.capturesClicks,
            !settings.previewing, !pointerIsRemote,
@@ -757,9 +762,12 @@ final class TouchPipeline: @unchecked Sendable {
             dispatcher.invalidateActions()
             // A held physical press already has its own retirement and
             // release rules, including fresh TipTaps with resting anchors.
-            drainedFrames = frames.filter { id, frame in
+            // If a second scan beats this device's first callback, its
+            // previous fingers have not yet been accounted for.
+            let touching = frames.filter { id, frame in
                 !frame.pressedIDs.isEmpty && !transientIDs.contains(id) && !retiredHolds.contains { $0.device == id }
             }
+            drainedFrames.merge(touching) { _, latest in latest }
             frames.removeAll()
             reloadLiveLocked()
             return resetRedragLocked()

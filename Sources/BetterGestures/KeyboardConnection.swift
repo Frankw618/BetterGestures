@@ -20,7 +20,7 @@ final class KeyboardConnection: @unchecked Sendable {
     private var generation: UInt64 = 0
     private var probing = false
     private var preparedHandoff = false
-    private var pendingHover: (@Sendable () -> Void)?
+    private var pendingHover: (timestamp: UInt64, complete: @Sendable (Bool) -> Void)?
     private var ready = false
     private var readinessChanged: (@Sendable (Bool) -> Void)?
     private var retryDelay = 250
@@ -88,7 +88,10 @@ final class KeyboardConnection: @unchecked Sendable {
         queue.async { [self] in
             guard allowHandoff != value else { return }
             allowHandoff = value
-            if !value { preparedHandoff = false }
+            if !value {
+                preparedHandoff = false
+                finishPendingHover(allow: false)
+            }
             if enabled { prepare() }
         }
     }
@@ -96,8 +99,7 @@ final class KeyboardConnection: @unchecked Sendable {
     func refreshAfterWake() {
         queue.async { [self] in
             guard enabled else { return }
-            if connection == nil { connect() }
-            else { prepare() }
+            connectOrPrepare()
         }
     }
 
@@ -105,7 +107,7 @@ final class KeyboardConnection: @unchecked Sendable {
         updateReadiness(false)
         generation &+= 1
         preparedHandoff = false
-        finishPendingHover()
+        finishPendingHover(allow: false)
         probing = false
         scheduled?.cancel()
         scheduled = nil
@@ -140,10 +142,12 @@ final class KeyboardConnection: @unchecked Sendable {
     private func retry() {
         let delay = retryDelay
         retryDelay = min(30_000, delay * 2)
-        schedule(after: .milliseconds(delay)) { owner in
-            if owner.connection == nil { owner.connect() }
-            else { owner.prepare() }
-        }
+        schedule(after: .milliseconds(delay)) { $0.connectOrPrepare() }
+    }
+
+    private func connectOrPrepare() {
+        if connection == nil { connect() }
+        else { prepare() }
     }
 
     private func schedule(after delay: DispatchTimeInterval, _ action: @escaping @Sendable (KeyboardConnection) -> Void) {
@@ -157,14 +161,23 @@ final class KeyboardConnection: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    private func prepare() {
-        guard let connection, !probing else { return }
-        probing = true
+    /// Called only on the connection queue. Failures from a retired proxy
+    /// can finish its own request but cannot tear down a newer connection.
+    private func proxy(on connection: NSXPCConnection,
+                       onError: @escaping @Sendable () -> Void = {}) -> VirtualKeyboardProtocol? {
         let id = generation
         let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
             self?.disconnected(id)
+            onError()
         }
-        guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return }
+        guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return nil }
+        return remote
+    }
+
+    private func prepare() {
+        guard let connection, !probing, let remote = proxy(on: connection) else { return }
+        probing = true
+        let id = generation
         schedule(after: probeTimeout) { $0.lostConnection(id) }
         let requestedHandoff = allowHandoff
         remote.prepare(allowHandoff: requestedHandoff) { [weak self] ready in
@@ -178,7 +191,7 @@ final class KeyboardConnection: @unchecked Sendable {
                     prepare()
                     return
                 }
-                finishPendingHover()
+                finishPendingHover(allow: preparedHandoff)
                 updateReadiness(ready)
                 if ready {
                     retryDelay = 250
@@ -191,59 +204,58 @@ final class KeyboardConnection: @unchecked Sendable {
         }
     }
 
-    private func finishPendingHover() {
-        let resume = pendingHover
+    private func finishPendingHover(allow: Bool) {
+        let request = pendingHover
         pendingHover = nil
-        resume?()
+        request?.complete(allow)
     }
 
     /// Never block the main thread or replay a crossing on a new connection.
     func focusPointer(remote: Bool, timestamp: UInt64, current: @escaping @Sendable () -> Bool,
                       reply: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
-            finishPendingHover()
+            finishPendingHover(allow: false)
             let id = generation
-            let submit: @Sendable () -> Void = { [weak self] in
-                guard let self, generation == id, enabled, allowHandoff, preparedHandoff,
-                      let connection, KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime,
+            let submit: @Sendable (Bool) -> Void = { [weak self] allowed in
+                guard allowed, let self, generation == id, enabled, allowHandoff, preparedHandoff,
+                      let connection, KeyboardBridge.isFresh(timestamp),
                       current() else { reply(false); return }
-                let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
-                    self?.disconnected(id)
-                    reply(false)
-                }
-                guard let service = proxy as? VirtualKeyboardProtocol else { reply(false); return }
+                guard let service = proxy(on: connection, onError: { reply(false) }) else { reply(false); return }
                 service.focusPointer(remote: remote, timestamp: timestamp, reply: reply)
             }
             // A prior prepare(false) may still be in flight when Hover turns on.
             if enabled && allowHandoff && probing && !preparedHandoff {
-                pendingHover = submit
+                pendingHover = (timestamp, submit)
             } else {
-                submit()
+                submit(true)
             }
         }
     }
 
     func cancelFocus(timestamp: UInt64) {
-        queue.async { [weak self] in
-            guard let self, enabled, let connection else { return }
-            let id = generation
-            let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
-                self?.disconnected(id)
-            }
-            (proxy as? VirtualKeyboardProtocol)?.cancelFocus(timestamp: timestamp)
-        }
+        revoke(.hover, timestamp: timestamp)
     }
 
     // Called from the recognizer. Never wait for the helper or disconnect the
     // persistent keyboard just to revoke one request.
     func cancel(timestamp: UInt64) {
+        revoke(.shortcut, timestamp: timestamp)
+    }
+
+    private enum RequestKind { case hover, shortcut }
+
+    private func revoke(_ kind: RequestKind, timestamp: UInt64) {
         queue.async { [weak self] in
-            guard let self, enabled, let connection else { return }
-            let id = generation
-            let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
-                self?.disconnected(id)
+            guard let self, enabled else { return }
+            if kind == .hover, pendingHover?.timestamp == timestamp {
+                finishPendingHover(allow: false)
+                return
             }
-            (proxy as? VirtualKeyboardProtocol)?.cancel(timestamp: timestamp)
+            guard let connection, let remote = proxy(on: connection) else { return }
+            switch kind {
+            case .hover: remote.cancelFocus(timestamp: timestamp)
+            case .shortcut: remote.cancel(timestamp: timestamp)
+            }
         }
     }
 
@@ -253,11 +265,7 @@ final class KeyboardConnection: @unchecked Sendable {
         let attempt: UInt64? = queue.sync {
             guard enabled, let connection, target != .handoff || allowHandoff else { return nil }
             let id = generation
-            let proxy = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] _ in
-                self?.disconnected(id)
-                done.signal()
-            }
-            guard let remote = proxy as? VirtualKeyboardProtocol else { lostConnection(id); return nil }
+            guard let remote = proxy(on: connection, onError: { done.signal() }) else { return nil }
             remote.send(key: key, modifiers: modifiers, timestamp: timestamp, target: target.rawValue) { raw in
                 result.withLock { $0 = KeyboardBridge.Result(rawValue: raw) ?? .disconnected }
                 done.signal()
@@ -265,7 +273,7 @@ final class KeyboardConnection: @unchecked Sendable {
             return id
         }
         guard let attempt else { return .disconnected }
-        guard done.wait(timeout: .now() + .milliseconds(600)) == .success else {
+        guard done.wait(timeout: .now() + KeyboardBridge.lifetimeInterval + .milliseconds(100)) == .success else {
             disconnected(attempt)
             return .expired
         }

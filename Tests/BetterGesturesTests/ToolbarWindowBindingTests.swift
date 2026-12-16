@@ -17,15 +17,15 @@ struct ToolbarWindowBindingTests {
         #expect(binding.allowsFocus(key: host, originalKey: nil, unchanged: true, requireHost: true))
     }
 
-    @Test func inventoryKeepsThePointOrderAndHostsOutsideThePoint() {
+    @Test func inventoryKeepsThePointOrderAndHostsOutsideThePoint() throws {
         let point = CGPoint(x: 30, y: 30)
         let atPoint = CGRect(x: 10, y: 10, width: 50, height: 50)
         let away = CGRect(x: 10, y: 60, width: 300, height: 200)
         let unknownBounds = Window(id: 12, pid: 20)
         let missingFrame: NSDictionary = [kCGWindowNumber as String: unknownBounds.id, kCGWindowOwnerPID as String: unknownBounds.pid]
-        let inventory = PendingWindowShortcut.Inventory(at: point, records: [
+        let inventory = try #require(PendingWindowShortcut.Inventory(at: point, records: [
             hit.windowRecord(frame: atPoint), host.windowRecord(frame: away), [:], missingFrame, sibling.windowRecord(frame: atPoint)
-        ])
+        ]))
         #expect(inventory.covering == [hit, sibling])
         #expect(inventory.visible == Set([hit, host, sibling, unknownBounds]))
     }
@@ -180,6 +180,9 @@ struct ToolbarWindowBindingTests {
         let binding = try #require(ToolbarWindowBinding(hit: hit, host: host, point: .zero, original: [hit, sibling]))
         #expect(binding.host == host)
         #expect(binding.matchesStack([hit]))
+        #expect(binding.matchesStack([hit, host]))
+        #expect(!binding.matchesStack([hit, Window(id: host.id, pid: 12)]))
+        #expect(!binding.matchesStack([hit, host, host]))
         #expect(!binding.matchesStack([sibling, hit]))
         #expect(!binding.matchesStack([Window(id: hit.id, pid: 12)]))
         #expect(!binding.matchesStack(nil))
@@ -195,5 +198,15 @@ struct ToolbarWindowBindingTests {
             Issue.record("An unrelated mouse hit cannot acquire the queued gesture")
             return host
         }, readStack: { stack }))
+    }
+
+    @Test func duplicateToolbarOrHostNeverSuppliesTwoPossibleRecipients() throws {
+        let original = [hit, sibling, host]
+        let binding = try #require(ToolbarWindowBinding(hit: hit, host: host, point: .zero, original: original))
+        for extra in [hit, host, Window(id: hit.id, pid: 12), Window(id: host.id, pid: 12)] {
+            #expect(!binding.matchesStack(original + [extra]))
+            #expect(ToolbarWindowBinding(hit: hit, host: host, point: .zero, original: original + [extra]) == nil)
+        }
+        #expect(binding.matchesStack(original + [sibling]))
     }
 }

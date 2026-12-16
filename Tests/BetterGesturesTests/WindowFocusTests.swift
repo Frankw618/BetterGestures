@@ -463,4 +463,12 @@ struct WindowFocusTests {
         let fresh = system.read(until: .now() + .milliseconds(100), while: { true }) { .value(3) }
         guard case .value(3) = fresh else { Issue.record("The new query could not acquire the last slot"); return }
     }
+
+    @Test func expiryDuringWindowIdentityReadCannotEstablishFocus() {
+        let tree = Tree()
+        let result = WindowFocus.evaluate(matches: { _ in tree.current = false; return true },
+            systemFocus: { .value(1) }, resolver: tree.resolver,
+            applicationFocus: { _ in Issue.record("Unexpected fallback"); return .matched })
+        #expect(result == .unavailable(.timedOut))
+    }
 }

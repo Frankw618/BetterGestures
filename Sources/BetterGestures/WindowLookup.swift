@@ -20,6 +20,19 @@ enum WindowReadFailure: Error, Equatable {
 enum WindowRead<Value> {
     case value(Value)
     case unavailable(WindowReadFailure)
+
+    static func checked(while current: () -> Bool, read: () -> Self) -> Self {
+        guard current() else { return .unavailable(.timedOut) }
+        let result = read()
+        return current() ? result : .unavailable(.timedOut)
+    }
+
+    func map<T>(_ transform: (Value) -> T) -> WindowRead<T> {
+        switch self {
+        case .value(let value): return .value(transform(value))
+        case .unavailable(let reason): return .unavailable(reason)
+        }
+    }
 }
 
 extension WindowRead: Sendable where Value: Sendable {}
@@ -41,43 +54,37 @@ extension WindowRead where Value == CFTypeRef {
         return .value(value)
     }
 
-    var boolean: WindowRead<Bool> {
+    private func decode<T>(_ type: CFTypeID, as transform: (CFTypeRef) -> T?) -> WindowRead<T> {
         switch self {
         case .value(let value):
-            guard CFGetTypeID(value) == CFBooleanGetTypeID() else { return .unavailable(.invalidValue) }
-            let boolean = value as! CFBoolean
-            return .value(CFBooleanGetValue(boolean))
+            guard CFGetTypeID(value) == type, let decoded = transform(value) else { return .unavailable(.invalidValue) }
+            return .value(decoded)
         case .unavailable(let reason): return .unavailable(reason)
         }
+    }
+
+    var boolean: WindowRead<Bool> {
+        decode(CFBooleanGetTypeID()) { CFBooleanGetValue(($0 as! CFBoolean)) }
     }
 
     var string: WindowRead<String> {
-        switch self {
-        case .value(let value):
-            guard CFGetTypeID(value) == CFStringGetTypeID() else { return .unavailable(.invalidValue) }
-            return .value(value as! String)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
+        decode(CFStringGetTypeID()) { $0 as? String }
     }
 
     var element: WindowRead<AXUIElement> {
-        switch self {
-        case .value(let value):
-            guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unavailable(.invalidValue) }
-            return .value(value as! AXUIElement)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
+        decode(AXUIElementGetTypeID()) { ($0 as! AXUIElement) }
     }
 
     var elements: WindowRead<[AXUIElement]> {
-        switch self {
-        case .value(let value):
-            guard CFGetTypeID(value) == CFArrayGetTypeID(), let children = value as? [AnyObject],
-                  children.allSatisfy({ CFGetTypeID($0) == AXUIElementGetTypeID() }) else {
-                return .unavailable(.invalidValue)
+        decode(CFArrayGetTypeID()) { value in
+            guard let children = value as? [AnyObject] else { return nil }
+            var elements: [AXUIElement] = []
+            elements.reserveCapacity(children.count)
+            for child in children {
+                guard CFGetTypeID(child) == AXUIElementGetTypeID() else { return nil }
+                elements.append(child as! AXUIElement)
             }
-            return .value(children.map { $0 as! AXUIElement })
-        case .unavailable(let reason): return .unavailable(reason)
+            return elements
         }
     }
 }
@@ -208,15 +215,9 @@ final class WindowLookup {
             var raw: CFTypeRef?
             let status = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
             AccessibilityRevocations.shared.observe(status, current: DispatchTime.now() < deadline && canContinue())
-            switch WindowRead<CFTypeRef>.attribute(error: status, value: raw).element {
-            case .value(let element): return .value(Responder(element: element))
-            case .unavailable(let reason): return .unavailable(reason)
-            }
+            return WindowRead<CFTypeRef>.attribute(error: status, value: raw).element.map(Responder.init)
         }
-        switch result {
-        case .value(let responder): return .value(responder.element)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
+        return result.map(\.element)
     }
 
     /// An AX hit naming the host alone is insufficient: a real panel can cover
@@ -341,11 +342,7 @@ final class WindowLookup {
 
     var surfaceResolver: WindowSurfaceResolver<AXUIElement> {
         .init(role: readRole, elementAttribute: readElement, hasDirectChild: { window, child in
-            switch self.elements(window, kAXChildrenAttribute) {
-            case .value(let children):
-                return .value(children.contains { CFEqual($0, child) })
-            case .unavailable(let reason): return .unavailable(reason)
-            }
+            self.elements(window, kAXChildrenAttribute).map { $0.contains(child) }
         }, canContinue: { self.isCurrent })
     }
 
@@ -365,6 +362,7 @@ final class WindowLookup {
             var raw: CFArray?
             let error = AXUIElementCopyMultipleAttributeValues(element, [first, second] as CFArray, [], &raw)
             AccessibilityRevocations.shared.observe(error, current: isCurrent)
+            guard isCurrent else { return nil }
             switch error {
             case .success:
                 if let values = raw as? [AnyObject], values.count == 2,
@@ -449,8 +447,7 @@ final class WindowLookup {
         // Include offscreen siblings: a hidden window may occupy the same frame.
         var owned: [WindowGeometry] = []
         for record in records where record[kCGWindowOwnerPID as String] as? pid_t == pid {
-            guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds),
+            guard let frame = WindowGeometry.frame(in: record),
                   let id = record[kCGWindowNumber as String] as? CGWindowID else { return nil }
             owned.append(WindowGeometry(window: .init(id: id, pid: pid), frame: frame))
         }

@@ -20,7 +20,7 @@ struct UniversalKeyboard: Sendable {
             func prepareLocal(requiring input: DeviceFocus) -> ShortcutSender.Prepared {
                 let ownsInput: @Sendable () -> Bool = {
                     guard let live = focus(), !live.contains(input) else { return false }
-                    return input != .keyboard || hover?.enabled != true || !live.contains(.pointer)
+                    return input != .keyboard || hover?.enabled != true || !live.pointerIsRemote
                 }
                 var localContext = context
                 if input == .keyboard {
@@ -38,38 +38,33 @@ struct UniversalKeyboard: Sendable {
             }
             let key: KeyShortcut
             let target: KeyboardBridge.Target
-            var waiting: DeviceHover.Visit?
+            let waiting: DeviceHover.Visit?
             switch action {
             case .commandClick:
-                guard !state.contains(.pointer) else { return { .remoteUnsupported } }
+                guard !state.pointerIsRemote else { return { .remoteUnsupported } }
                 return prepareLocal(requiring: .pointer)
             case .focusedShortcut(let shortcut):
-                guard state.contains(.pointer) else { return prepareLocal(requiring: .pointer) }
-                target = state.contains(.keyboard) ? .focused : .handoff
+                guard state.pointerIsRemote else { return prepareLocal(requiring: .pointer) }
+                target = state.keyboardIsRemote ? .focused : .handoff
+                waiting = nil
                 key = shortcut
             case .shortcut(let shortcut):
-                if hover?.enabled == true && !state.contains(.pointer) {
-                    // The pointer just returned. Keep this direct key off the
-                    // previous device while the Mac resumes keyboard focus.
-                    guard let visit = hover?.pending, !visit.remote else {
-                        guard !state.contains(.keyboard) else { return { .cancelled } }
-                        return prepareLocal(requiring: .keyboard)
-                    }
+                let route = hover?.routing(for: state)
+                let followsPointer = route?.enabled == true
+                waiting = route?.wait
+                if followsPointer && state.handoff != nil && waiting == nil {
+                    return { state.pointerIsRemote ? .remoteHandoffFailed : .cancelled }
+                }
+                let remote = followsPointer ? state.pointerIsRemote : state.keyboardIsRemote
+                if !remote {
                     let localPost = prepareLocal(requiring: .keyboard)
+                    guard let waiting else { return localPost }
                     return {
-                        if let stopped = visit.wait(for: context, until: deadline) { return stopped }
+                        if let stopped = waiting.wait(for: context, until: deadline) { return stopped }
                         return localPost()
                     }
-                } else if hover?.enabled == true && state.contains(.pointer) {
-                    // Never deliver a shortcut intended for the remote device
-                    // to the Mac during dwell, even before the notification.
-                    if let visit = hover?.pending, visit.remote { waiting = visit }
-                    guard state.contains(.keyboard) || waiting != nil else { return { .remoteHandoffFailed } }
-                    target = .focused
-                } else {
-                    guard state.contains(.keyboard) else { return prepareLocal(requiring: .keyboard) }
-                    target = .keyboard
                 }
+                target = followsPointer ? .focused : .keyboard
                 key = shortcut
             }
 
@@ -77,13 +72,12 @@ struct UniversalKeyboard: Sendable {
             guard VirtualChord(key: key.keyCode, modifiers: flags) != nil else { return { .remoteUnsupported } }
             // Carry time already spent before capture into the helper's clock.
             // An ordinary remote shortcut keeps its existing transport budget.
-            let elapsed = target == .keyboard ? 0 : DispatchTime.now().uptimeNanoseconds &- context.recognizedAt.uptimeNanoseconds
-            let timestamp = KeyboardBridge.now &- min(elapsed, KeyboardBridge.lifetime)
+            let timestamp = target == .keyboard ? KeyboardBridge.now : KeyboardBridge.timestamp(since: context.recognizedAt)
             return { [waiting] in
                 if let stopped = waiting?.wait(for: context, until: deadline) { return stopped }
                 guard target.accepts(focus()) else { return .cancelled }
                 guard DispatchTime.now() < deadline else { return .timedOut }
-                guard KeyboardBridge.now &- timestamp < KeyboardBridge.lifetime else { return .timedOut }
+                guard KeyboardBridge.isFresh(timestamp) else { return .timedOut }
                 guard pending.withLock({ active in
                     guard active == nil, context.isCurrent() else { return false }
                     active = (timestamp, target)
@@ -158,6 +152,8 @@ final class DeviceFocusMonitor: Sendable {
         token.withLock { value in value.flatMap(read) }
     }
 
+    func pointerIsLocal() -> Bool { current()?.pointerIsRemote == false }
+
     /// Reuse the status timer. Never wait for registration on an input thread.
     /// Deliver loss before reacquiring the token, even on a fast reconnect.
     @MainActor
@@ -185,7 +181,7 @@ final class DeviceFocusMonitor: Sendable {
     }
 
     func observe(pipeline: TouchPipeline, hover: DeviceHover? = nil,
-                 onChange didChange: @escaping @Sendable (DeviceFocus?) -> Void) {
+                 onChange didChange: @escaping @Sendable (DeviceFocus.Change) -> Void) {
         let callback = Self.observer(for: pipeline, hover: hover, didChange: didChange) { [weak self] in self?.current() }
         onChange.withLock { $0 = callback }
         callback()
@@ -194,31 +190,34 @@ final class DeviceFocusMonitor: Sendable {
     func refresh() { onChange.withLock { $0 }?() }
 
     static func observer(for pipeline: TouchPipeline, hover: DeviceHover? = nil,
-                         didChange: @escaping @Sendable (DeviceFocus?) -> Void = { _ in },
+                         didChange: @escaping @Sendable (DeviceFocus.Change) -> Void = { _ in },
                          read: @escaping @Sendable () -> DeviceFocus?) -> @Sendable () -> Void {
         let previous = OSAllocatedUnfairLock<DeviceFocus?>(initialState: nil)
-        return { [weak pipeline] in
+        // Hover reads from this monitor and the monitor owns this callback.
+        // Keep both consumers weak so a retired monitor releases its token.
+        return { [weak pipeline, weak hover] in
             guard let pipeline else { return }
             // Read and deliver in order even if startup, wake and a notification overlap.
-            previous.withLock { old in
+            previous.withLock { [hover] old in
                 let state = read()
                 guard state != old else { return }
+                let transition = DeviceFocus.Change(previous: old, current: state)
                 // Unknown ownership on either side cancels every pending action.
                 let change: ShortcutSender.Invalidation
                 let followsPointer = hover?.enabled == true
-                if followsPointer && old == .keyboard && state == [] {
+                if followsPointer && transition.keyboardFollowed {
                     change = .hoverTransfer
-                } else if old == .pointer && state == [.pointer, .keyboard] {
-                    change = followsPointer ? .hoverTransfer : .keyboardFollowedPointer
-                } else if !followsPointer && old?.contains(.keyboard) == state?.contains(.keyboard) {
+                } else if transition.keyboardFollowed && state?.pointerIsRemote == true {
+                    change = .keyboardFollowedPointer
+                } else if !followsPointer && old?.keyboardIsRemote == state?.keyboardIsRemote {
                     change = .pointerOnly
                 } else {
                     change = .all
                 }
                 old = state
-                pipeline.deviceFocusChanged(pointerIsRemote: state?.contains(.pointer), invalidation: change)
+                pipeline.deviceFocusChanged(pointerIsRemote: state?.pointerIsRemote, invalidation: change)
                 hover?.observe(state)
-                didChange(state)
+                didChange(transition)
             }
         }
     }

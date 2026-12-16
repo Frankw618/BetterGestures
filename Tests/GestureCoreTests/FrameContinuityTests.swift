@@ -221,3 +221,42 @@ struct FrameContinuityTests {
         #expect(r.process(filter.process(sample(129, 2.05, [])).frame) == [.recognized(.threeFingerTap)])
     }
 }
+
+extension FrameContinuityTests {
+    @Test func finiteContactEvidenceTracksMutationNotReusedIDsOrHoverNoise() {
+        let first = sample(1, 1, trio)
+        var points = first.touches
+        points[1].x = .nan
+        var next = TouchFrame(timestamp: 1.01, frameID: 2, deviceID: 1, builtIn: true,
+                              touches: points, reusingIDsFrom: first)
+        #expect(!next.hasFiniteSample)
+        #expect(first.hasFiniteSample && next.pressedIDs == first.pressedIDs)
+        next.touches[1].phase = .hovering
+        #expect(next.hasFiniteSample && next.pressedIDs == [1, 3])
+        next.touches[0].vx = .infinity
+        #expect(next.hasFiniteSample && !next.touches[0].hasFiniteVelocity)
+        next.touches[1].phase = .making
+        #expect(!next.hasFiniteSample)
+        next.touches = first.touches
+        #expect(next.hasFiniteSample)
+    }
+
+    @Test(arguments: [Double.nan, .infinity, -.infinity])
+    func invalidPositionCannotCommitUntilLift(_ invalid: Double) {
+        var r = GestureRecognizer(enabledGestures: [.threeFingerTap, .twoAnchorTipTapRight, .threeFingerClick])
+        _ = r.process(sample(1, 1, [1, 2]))
+        var bad = sample(2, 1.2, trio)
+        bad.touches[2].y = invalid
+        #expect(r.process(bad).isEmpty)
+        #expect(r.click(deviceID: 1).isEmpty)
+        #expect(r.process(sample(3, 1.24, [1, 2])).isEmpty)
+        #expect(r.process(sample(4, 1.28, [])).isEmpty)
+        _ = r.process(sample(5, 2, trio))
+        var move = sample(6, 2.03, trio)
+        move.touches[1].x = invalid
+        #expect(r.process(move).isEmpty)
+        #expect(r.process(sample(7, 2.06, [])).isEmpty)
+        _ = r.process(sample(8, 3, trio))
+        #expect(r.process(sample(9, 3.06, [])) == [.recognized(.threeFingerTap)])
+    }
+}

@@ -4,7 +4,6 @@ require 'fileutils'
 require 'digest'
 require 'open3'
 require 'json'
-require 'cgi'
 
 support = File.expand_path(__dir__)
 repo = File.expand_path('../..', support)
@@ -44,17 +43,6 @@ begin
 
   def run(*arguments)
     raise "Command failed: #{arguments.first}" unless system(*arguments)
-  end
-  def bundle(path, executable, identifier, name)
-    FileUtils.mkdir_p(File.join(path, 'Contents', 'MacOS'))
-    fields = {
-      'CFBundleIdentifier' => identifier, 'CFBundleName' => name,
-      'CFBundleExecutable' => executable, 'CFBundlePackageType' => 'APPL',
-      'CFBundleShortVersionString' => '1.0', 'CFBundleVersion' => '36',
-      'LSMinimumSystemVersion' => '15.0', 'NSPrincipalClass' => 'NSApplication'
-    }
-    entries = fields.map { |key, value| "<key>#{CGI.escapeHTML(key)}</key><string>#{CGI.escapeHTML(value)}</string>" }.join
-    File.write(File.join(path, 'Contents', 'Info.plist'), "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict>#{entries}</dict></plist>\n")
   end
 
   manifest = { 'baseline' => baseline, 'benchmarkTimingVersion' => 2, 'variants' => {}, 'fixture' => {} }
@@ -181,7 +169,7 @@ begin
 
   %w[Receiver Host].each do |kind|
     app = File.join(output, "#{kind}.app")
-    bundle(app, 'receiver', "local.bettergestures.focus29.#{kind.downcase}", "Focus acceptance #{kind}")
+    RoutingSource.bundle(app, 'receiver', "local.bettergestures.focus29.#{kind.downcase}", "Focus acceptance #{kind}", version: '36')
     run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-O2', File.join(fixture, 'Receiver.m'),
         '-framework', 'AppKit', '-framework', 'CoreGraphics', '-o', File.join(app, 'Contents/MacOS/receiver'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)
@@ -196,7 +184,7 @@ begin
         '-emit-module-path', File.join(destination, 'GestureCore.swiftmodule'), *build.fetch(:core),
         '-o', File.join(destination, 'libGestureCore.a'))
     app = File.join(output, "#{variant.capitalize}Sender.app")
-    bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender")
+    RoutingSource.bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender", version: '36')
     conditions = variant == 'candidate' || archived ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
     conditions += ['-D', 'PIPELINE_ACCEPTANCE', File.join(fixture, 'PipelineTrial.swift')] if pipeline
     run(*compiler, *conditions, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),

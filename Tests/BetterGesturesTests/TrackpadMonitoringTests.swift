@@ -413,3 +413,50 @@ struct TrackpadMonitoringTests {
         #expect(actions.withLock { $0 } == ["f6"])
     }
 }
+
+extension TrackpadMonitoringTests {
+    @Test(arguments: [false, true])
+    func partialRescanKeepsFailedPadContactsUntilItsFirstRetryFrame(hold: Bool) throws {
+        let input = Devices()
+        let pipeline = input.pipeline
+        pipeline.apply(.init(enabled: true, previewing: true,
+                             bindings: [hold ? .threeFingerHold : .threeFingerTap: .commandClick]))
+        let monitor = input.monitor()
+        let a = input.active[0]
+        let b = TrackpadDevice(id: 2, familyID: 2, builtIn: false, width: 140, height: 80)
+        input.active = [a, b]
+        input.ids[2] = [[200]]
+        monitor.setListening(true)
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+        func sample(_ pad: TrackpadDevice, _ t: Double, lift: Bool = false) {
+            pipeline.handle(.init(timestamp: t, deviceID: pad.id, builtIn: pad.builtIn,
+                                  touches: lift ? [] : fingers))
+        }
+        sample(a, 2)
+        sample(a, 2.55)
+        let count = hold ? 1 : 0
+        #expect(pipeline.latestEventID() == UInt64(count))
+
+        input.hasFailedDevices = true
+        input.active = [b]
+        monitor.devicesDidChange()
+        let rescan = try #require(input.scheduled.first)
+        rescan()
+        #expect(monitor.devices == [b])
+        sample(b, 3)
+        input.active = [a, b]
+        monitor.poll(at: .greatestFiniteMagnitude)
+        #expect(input.retries == 1 && input.drains == 1 && monitor.devices == [a, b])
+        sample(b, hold ? 3.55 : 3.04)
+        sample(b, hold ? 3.6 : 3.05, lift: true)
+        #expect(pipeline.latestEventID() == UInt64(count + 1))
+        sample(a, 4)
+        sample(a, hold ? 4.55 : 4.04)
+        sample(a, hold ? 4.6 : 4.05, lift: true)
+        #expect(pipeline.latestEventID() == UInt64(count + 1))
+        sample(a, 5)
+        sample(a, hold ? 5.55 : 5.04)
+        sample(a, hold ? 5.6 : 5.05, lift: true)
+        #expect(pipeline.latestEventID() == UInt64(count + 2))
+    }
+}

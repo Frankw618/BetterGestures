@@ -126,7 +126,7 @@ struct OverviewSwipeTracker {
         var vertical = 0.0, sideways = 0.0, lowest = 0.0, highest = 0.0
         var up = 0, down = 0
         for point in points {
-            guard point.x.isFinite, point.y.isFinite, point.vx.isFinite, point.vy.isFinite else { return nil }
+            guard point.hasFiniteVelocity else { return nil }
             vertical += point.vy
             sideways += abs(point.vx)
             lowest = min(lowest, point.vy)
@@ -161,14 +161,10 @@ struct OverviewSwipeTracker {
             self = .init()
             return nil
         }
-        if blocked || frame.hasUncertainPalm || !frame.timestamp.isFinite ||
-            points.count != frame.pressedIDs.count {
-            blockUntilLift()
-            return nil
-        }
-        if let previous, !previous.pressedTouches.isEmpty,
-           frame.timestamp < previous.timestamp || (frame.frameID > 0 && previous.frameID > 0 &&
-                                                   frame.frameID - 1 != previous.frameID) {
+        let prior = previous?.pressedTouches.isEmpty == false ? previous : nil
+        if blocked || frame.hasUncertainPalm || points.count != frame.pressedIDs.count ||
+            frame.breaksSampleContinuity(after: prior?.timestamp ?? frame.timestamp) ||
+            frame.skipsFrames(after: prior?.frameID ?? 0) {
             blockUntilLift()
             return nil
         }

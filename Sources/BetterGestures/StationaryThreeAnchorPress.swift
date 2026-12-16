@@ -46,12 +46,10 @@ struct StationaryThreeAnchorPress {
         let sample = TrackpadFrameSample(frame, at: uptime)
         let continuous = last.map { sample.follows($0, requiringFrameNumbers: true) } ?? false
         last = sample
-        guard frame.frameID > 0, frame.timestamp.isFinite, uptime.isFinite,
-              size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+        guard frame.frameID > 0, uptime.isFinite,
               minHold.isFinite, minHold >= 0,
-              frame.ignoredPalmID == nil, !frame.hasUncertainPalm,
-              (3...4).contains(frame.pressedTouches.count), frame.pressedTouches.count == frame.pressedIDs.count,
-              frame.pressedTouches.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }),
+              (3...4).contains(frame.pressedTouches.count),
+              frame.supportsPhysicalMotion(width: size.width, height: size.height),
               CornerPalmFilter.isolatedEdgeContact(in: frame.pressedTouches) == nil else { cancel(); return }
 
         if press != nil {

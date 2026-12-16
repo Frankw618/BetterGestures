@@ -53,6 +53,13 @@ struct DragOwnership {
         var lastLocation: CGPoint
         var lastMotionTime: UInt64
 
+        /// Without an event number, an up requires both a known sender
+        /// alias and its current assignment to this generation of the pad.
+        func ownsUnnumberedUp(sender: UInt64, devices: Devices) -> Bool {
+            sender != 0 && senders.contains(sender) &&
+                devices.generation == press.generation && devices.map[sender] == press.device
+        }
+
         func permitsRestart(revision current: UInt64?, devices: Devices, sender: UInt64? = nil) -> Bool {
             guard revision == current, devices.generation == press.generation else { return false }
             if let sender { return devices.map[sender] == press.device }
@@ -196,10 +203,9 @@ struct DragOwnership {
         // A posted up can be acknowledged just before the unnumbered
         // native up. Only an uninterrupted, attributable tail qualifies.
         // New input, reassignment or any observation gap ends this proof.
-        if number == 0, type == .leftMouseUp, sender != 0, let restartable,
+        if number == 0, type == .leftMouseUp, let restartable,
            let index = tails.firstIndex(where: { $0.press == restartable }),
-           tails[index].senders.contains(sender), restartable.generation == devices.generation,
-           devices.map[sender] == restartable.device, isSystem() {
+           tails[index].ownsUnnumberedUp(sender: sender, devices: devices), isSystem() {
             if timestamp < tails[index].timestamp { return .suppress }
             tails.remove(at: index)
             self.restartable = nil

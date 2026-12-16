@@ -27,27 +27,7 @@ struct OverviewFocus: Sendable {
         let element: AXUIElement
     }
 
-    struct Snapshot: Sendable {
-        let point: CGPoint
-        let inventory: PendingWindowShortcut.Inventory
-        var covering: [PendingWindowShortcut.Window] { inventory.covering }
-
-        func matchesHint(_ hint: PendingWindowShortcut.Window, hit: PendingWindowShortcut.Window, at livePoint: CGPoint) -> Bool {
-            point == livePoint && hit == hint && covering.contains(hit)
-        }
-
-        init?(at point: CGPoint, records: [NSDictionary]) {
-            self.point = point
-            inventory = .init(at: point, records: records)
-            guard !inventory.covering.isEmpty else { return nil }
-        }
-
-        static func read(at point: CGPoint) -> Self? {
-            guard let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [NSDictionary]
-            else { return nil }
-            return Self(at: point, records: rows)
-        }
-    }
+    typealias Snapshot = PendingWindowShortcut.Inventory
 
     private func windowHint(_ snapshot: Snapshot, hit: CGWindowID?, check: DispatchCheck) -> WindowHint? {
         guard let hit, let target = snapshot.covering.first(where: { $0.id == hit }),
@@ -170,7 +150,7 @@ struct OverviewFocus: Sendable {
                 guard missing, !started, check.current(),
                       let binding = ToolbarWindowBinding.capture(hit: target, at: point, original: snapshot.covering,
                                                                  until: check.deadline, while: check.current),
-                      snapshot.inventory.visible.contains(binding.host), ShortcutRoutingPlatform.permits(binding.host)
+                      snapshot.visible.contains(binding.host), ShortcutRoutingPlatform.permits(binding.host)
                 else { return check.outcome(false, otherwise: .focusFailed) }
                 return check.outcome(focus(binding.host, toolbar: binding), otherwise: .focusFailed)
             }

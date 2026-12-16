@@ -32,6 +32,7 @@ final class TrackpadMonitoring {
     @ObservationIgnored private var notificationRetry = RetryDelay()
     @ObservationIgnored private var observingChanges = false
     @ObservationIgnored private var clicks = TrackpadClickSource()
+    @ObservationIgnored private var identifiedDevices: Set<UInt64> = []
 
     init(source: any TrackpadDeviceSource, pipeline: TouchPipeline,
          publishSenders: @escaping ([UInt64: UInt64], UInt64, TrackpadClickSource.Gap) -> Void,
@@ -66,6 +67,7 @@ final class TrackpadMonitoring {
         source.stop() // Drain outstanding captures and advance the pipeline generation first.
         DebugLogger.emit("[device] listener stopped")
         devices = []
+        identifiedDevices.removeAll()
         deviceRetry.reset()
         clicks = TrackpadClickSource()
         publishSenders([:], pipeline.clickDeviceGeneration, .init())
@@ -132,8 +134,7 @@ final class TrackpadMonitoring {
     }
 
     private func refreshClickDevices(at now: TimeInterval) {
-        let ids = Set(devices.filter(\.hasUniqueHardwareID).map(\.id))
-        let senders = clicks.deviceMap(listeningTo: ids, at: now, readPaths: readPaths)
+        let senders = clicks.deviceMap(listeningTo: identifiedDevices, at: now, readPaths: readPaths)
         var gap = clicks.gap
         if !gap.devices.isEmpty { gap.excludedSenders.formUnion(readMice()) }
         publishSenders(senders, pipeline.clickDeviceGeneration, gap)
@@ -142,11 +143,20 @@ final class TrackpadMonitoring {
     private func record(_ active: [TrackpadDevice], at now: TimeInterval) {
         devices = active
         var surfaces: [UInt64: CGSize] = [:]
-        for device in active where device.builtIn && device.hasUniqueHardwareID {
+        var transient: Set<UInt64> = []
+        identifiedDevices.removeAll(keepingCapacity: true)
+        for device in active {
+            guard device.hasUniqueHardwareID else { transient.insert(device.id); continue }
+            identifiedDevices.insert(device.id)
+            guard device.builtIn else { continue }
             surfaces[device.id] = CGSize(width: device.width, height: device.height)
         }
-        pipeline.setDragSurfaces(surfaces, transientIDs: Set(active.filter { !$0.hasUniqueHardwareID }.map(\.id)))
-        if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed(at: now) } else { deviceRetry.reset() }
+        // Only successfully started devices appear in this list. A missing
+        // pad can still stream its held contacts when the next retry succeeds.
+        let incomplete = active.isEmpty || source.hasFailedDevices
+        pipeline.setDragSurfaces(surfaces, transientIDs: transient,
+                                 identifiedDevices: incomplete ? nil : identifiedDevices)
+        if incomplete { deviceRetry.failed(at: now) } else { deviceRetry.reset() }
         refreshClickDevices(at: now)
         for d in devices {
             DebugLogger.emit(String(format: "[device] %@ %@ family=%d %.0fx%.0fmm", DebugLogger.label(d.id),

@@ -6,6 +6,33 @@ import os
 
 /// The only event sinks below are counters and value arrays.
 struct UniversalKeyboardTests {
+    @Test func bothSidesAgreeOnEveryDeviceTransition() {
+        let samples: [DeviceFocus?] = [nil, [], .keyboard, .pointer, [.keyboard, .pointer]]
+        for before in samples {
+            for after in samples {
+                let change = DeviceFocus.Change(previous: before, current: after)
+                let entered = [UInt64(0), 1].contains(before?.rawValue ?? 9) && [2, 3].contains(after?.rawValue ?? 9)
+                let returned = [UInt64(2), 3].contains(before?.rawValue ?? 9) && [0, 1].contains(after?.rawValue ?? 9)
+                #expect(change.crossed == (entered || returned))
+                #expect(change.resumesLocalHover(enabled: true) == returned)
+                #expect(!change.resumesLocalHover(enabled: false))
+                let transfer = (before?.rawValue == 1 && after?.rawValue == 0) ||
+                               (before?.rawValue == 2 && after?.rawValue == 3)
+                #expect(change.keyboardFollowed == transfer)
+            }
+        }
+    }
+
+    @Test func deliveryLifetimeUsesOneClockConversionAndRejectsExpiredRequests() {
+        let time = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+        let raw: UInt64 = 9_000_000_000
+        let timestamp = KeyboardBridge.timestamp(since: time, at: time + .milliseconds(300), raw: raw)
+        #expect(KeyboardBridge.isFresh(timestamp, at: raw + 199_999_999))
+        #expect(!KeyboardBridge.isFresh(timestamp, at: raw + 200_000_000))
+        #expect(!KeyboardBridge.isFresh(timestamp, at: raw, reserving: 200_000_000))
+        #expect(!KeyboardBridge.isFresh(raw + 1, at: raw))
+    }
+
     private func context() -> ActionContext {
         .init(excludedBundleIDs: [], frontmostPID: nil, requiresOriginalForeground: false, isCurrent: { true })
     }
@@ -310,6 +337,21 @@ struct UniversalKeyboardTests {
 }
 
 extension UniversalKeyboardTests {
+    @Test @MainActor func monitorAndHoverDoNotRetainEachOtherAfterShutdown() {
+        let released = OSAllocatedUnfairLock(initialState: [Int32]())
+        let pipeline = TouchPipeline(captureAction: { _,_,_ in { .cancelled } }, hardwareButtonDown: { _ in false })
+        do {
+            let monitor = DeviceFocusMonitor(register: { _ in 81 },
+                unregister: { id in released.withLock { $0.append(id) } }, read: { _ in [] })
+            let hover = DeviceHover(read: monitor.current, request: { _,_,_,_ in
+                Issue.record("Initial observation cannot move focus")
+            }, cancel: { _ in })
+            monitor.observe(pipeline: pipeline, hover: hover) { _ in }
+            withExtendedLifetime(hover) { #expect(released.withLock { $0.isEmpty }) }
+        }
+        #expect(released.withLock { $0 } == [81])
+    }
+
     @Test @MainActor func statusPollRecoversAMissedNotificationWithoutReplacingTheSubscription() {
         let value = OSAllocatedUnfairLock<DeviceFocus?>(initialState: .pointer)
         let states = OSAllocatedUnfairLock(initialState: [DeviceFocus?]())
@@ -319,7 +361,7 @@ extension UniversalKeyboardTests {
             return 1
         }, unregister: { _ in }, read: { _ in value.withLock { $0 } }, now: 0)
         let pipeline = TouchPipeline(captureAction: { _, _, _ in { .cancelled } }, hardwareButtonDown: { _ in false })
-        monitor.observe(pipeline: pipeline) { state in states.withLock { $0.append(state) } }
+        monitor.observe(pipeline: pipeline) { change in states.withLock { $0.append(change.current) } }
         value.withLock { $0 = nil }
         monitor.refresh()
         value.withLock { $0 = [] }
@@ -343,7 +385,7 @@ extension UniversalKeyboardTests {
                 if id == 2 || (id == 3 && stale.withLock({ $0 })) { return nil }
                 return id == 3 ? .pointer : []
             }, now: 10)
-            monitor.observe(pipeline: pipeline) { state in states.withLock { $0.append(state) } }
+            monitor.observe(pipeline: pipeline) { change in states.withLock { $0.append(change.current) } }
             #expect(monitor.current() == nil)
             monitor.poll(at: 11)
             #expect(attempts.withLock { $0 } == 1)

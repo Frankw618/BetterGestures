@@ -27,10 +27,7 @@ struct GeneralPane: View {
                         Label("Granted", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     } else {
-                        HStack {
-                            Button("Request Permission") { state.requestAccessibility() }
-                            Button("Open Settings") { state.openAccessibilitySettings() }
-                        }
+                        HStack { AccessibilityButtons(state: state) }
                     }
                 }
                 LabeledContent("Devices") {
@@ -132,7 +129,7 @@ struct GeneralPane: View {
                         }
                     }
                 }
-                if hotKeys.bindings.contains(where: { !$0.isRegistered }) {
+                if hotKeys.hasRegistrationError {
                     Button("Retry Registration") { hotKeys.registerMissing() }
                 }
                 if let error = hotKeys.launchError {

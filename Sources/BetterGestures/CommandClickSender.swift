@@ -44,23 +44,21 @@ struct CommandClickSender: Sendable {
         let listed = windows.first { $0.id == target.window }
         if let reason = ActionContext.windowOwnerDenial(listed, excluded: excluded) { return check.outcome(false, otherwise: reason) }
 
-        return Self.postCommandClick(at: point, check: check, canClick: {
+        return Self.postCommandClick(at: point, check: check, capturedInput: input, inputStamp: inputStamp, canClick: {
             check.context.enter(.verify)
             defer { check.context.trace?.mark("verify.end") }
             let hit = capture(point, check)()
             guard hit == target, target.matchesStack(windows, stack(point)) else {
                 return check.reject(.targetChanged)
             }
-            guard check.allowed(trusted: trusted, foreground: foreground) else { return false }
-            // A new physical press takes precedence even if the same window
-            // still covers the point. The initiating press and its up are safe.
-            guard !inputStamp().hasMouseChange(since: input) else { return check.reject(.targetChanged) }
-            check.context.enter(.send)
-            return check.current()
+            return check.allowed(trusted: trusted, foreground: foreground)
         }, post: post)
     }
 
-    static func postCommandClick(at point: CGPoint, check: DispatchCheck, canClick: () -> Bool,
+    static func postCommandClick(at point: CGPoint, check: DispatchCheck,
+                                 capturedInput: CloseWindowEnvironment.InputStamp = CloseWindowEnvironment.inputStamp(),
+                                 inputStamp: () -> CloseWindowEnvironment.InputStamp = CloseWindowEnvironment.inputStamp,
+                                 canClick: () -> Bool,
                                  post: (CGEvent) -> Void = ShortcutRoutingPlatform.postGlobal) -> GestureOutcome {
         guard check.current() else { return check.outcome(false, otherwise: .cancelled) }
         guard let source = CGEventSource(stateID: .privateState),
@@ -68,8 +66,11 @@ struct CommandClickSender: Sendable {
               let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
             return check.outcome(false, otherwise: .eventCreationFailed)
         }
-        guard canClick(), check.permitsLocalInput() else { return check.outcome(false, otherwise: .targetChanged) }
+        guard canClick(), check.permitsPointerWrite(since: capturedInput, read: inputStamp) else {
+            return check.outcome(false, otherwise: .targetChanged)
+        }
         // Command belongs to this mouse pair only. Once down is posted, always send its up.
+        check.context.enter(.send)
         check.context.trace?.mark("click.begin")
         for event in [down, up] {
             event.flags = .maskCommand

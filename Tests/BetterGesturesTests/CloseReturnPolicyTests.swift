@@ -55,7 +55,7 @@ struct CloseReturnPolicyTests {
                                         requiresOriginalForeground: false, isCurrent: { true })
             let check = DispatchCheck(context, .now() + .seconds(1))
             let activated = PointerWindow.ActivationWrite.perform(permits: { _ in
-                CloseWindowCoordinator.unchangedInput(since: before, check: check, read: { after })
+                check.unchangedInput(since: before, read: { after })
             }, write: { _ in
                 Issue.record("User intervention should cancel the first AX write")
                 return .success

@@ -14,6 +14,23 @@ struct ApplicationHotKeysTests {
         #expect(terminal.keyCode == UInt32(kVK_Space))
         #expect(chat.modifiers == UInt32(optionKey | shiftKey))
         #expect(terminal.modifiers == UInt32(controlKey | shiftKey))
+        #expect(chat.keys == "⌥⇧Space")
+        #expect(terminal.keys == "⌃⇧Space")
+    }
+
+    @Test func registrationAndRetryCannotShowActiveAlongsideAnError() throws {
+        var binding = ApplicationHotKeys().bindings[0]
+        // A copied binding only. This opaque identifier never reaches Carbon.
+        let token = try #require(EventHotKeyRef(bitPattern: 42))
+        #expect(!binding.isRegistered && binding.registrationError == nil)
+        binding.record(noErr, reference: token)
+        #expect(binding.isRegistered && binding.registrationError == nil)
+        binding.record(OSStatus(eventHotKeyExistsErr), reference: nil)
+        #expect(!binding.isRegistered && binding.registrationError == "Shortcut already in use")
+        binding.record(noErr, reference: nil)
+        #expect(!binding.isRegistered && binding.registrationError != nil)
+        binding.record(noErr, reference: token)
+        #expect(binding.isRegistered && binding.registrationError == nil)
     }
 
     @Test func eachShortcutFiresOnceUntilItsOwnRelease() throws {

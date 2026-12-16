@@ -19,12 +19,12 @@ std::unique_ptr<service::client> device;
 
 // A driver reset can revoke readiness without closing the service socket.
 // Connection callbacks and the serial report queue share the next retry time.
-struct KeyboardState {
+struct DriverReadiness {
     using Clock = std::chrono::steady_clock;
     std::atomic<bool> ready{false};
     std::atomic<Clock::time_point> retryAfter{Clock::time_point::max()};
 
-    void connected(Clock::time_point now) {
+    void initializing(Clock::time_point now) {
         ready = false;
         retryAfter = now + 2s;
     }
@@ -37,7 +37,7 @@ struct KeyboardState {
         return !ready && now >= deadline && retryAfter.compare_exchange_strong(deadline, now + 2s);
     }
 };
-KeyboardState keyboard;
+DriverReadiness keyboard;
 
 void initializeKeyboard(service::client& client) {
     service::virtual_hid_keyboard_parameters params;
@@ -45,19 +45,13 @@ void initializeKeyboard(service::client& client) {
     client.async_virtual_hid_keyboard_initialize(params, true);
 }
 
-struct FocusPointer {
-    using Clock = std::chrono::steady_clock;
+struct FocusPointer : DriverReadiness {
     std::atomic<bool> enabled{false};
-    std::atomic<bool> ready{false};
-    // Only the serial report queue updates this deadline. A lost readiness
-    // report can be retried on demand without creating a timer or replaying input.
-    Clock::time_point retryAfter{};
 
     bool needsUpdate(bool requested, Clock::time_point now) {
-        const bool changed = enabled.exchange(requested) != requested;
-        if (!changed && (!requested || ready || now < retryAfter)) return false;
-        ready = false;
-        retryAfter = now + 2s;
+        if (enabled.exchange(requested) == requested) return requested && needsRetry(now);
+        if (requested) initializing(now);
+        else closed();
         return true;
     }
 };
@@ -107,7 +101,7 @@ bool chord(uint16_t usage, uint8_t modifiers, bool function, Submit submit, Dela
 bool keyboardStart() {
     try {
         if (device) {
-            if (keyboard.needsRetry(KeyboardState::Clock::now())) initializeKeyboard(*device);
+            if (keyboard.needsRetry(DriverReadiness::Clock::now())) initializeKeyboard(*device);
             return true;
         }
         pqrs::dispatcher::extra::initialize_shared_dispatcher(
@@ -116,12 +110,15 @@ bool keyboardStart() {
         // The library reconnects the socket itself. Initialize this client's
         // keyboard on every new connection, including after a daemon restart.
         client->connected.connect([sender = client.get()] {
-            keyboard.connected(KeyboardState::Clock::now());
-            pointer.ready = false;
+            const auto now = DriverReadiness::Clock::now();
+            keyboard.initializing(now);
             initializeKeyboard(*sender);
-            if (pointer.enabled) sender->async_virtual_hid_pointing_initialize();
+            if (pointer.enabled) {
+                pointer.initializing(now);
+                sender->async_virtual_hid_pointing_initialize();
+            }
         });
-        client->closed.connect([] { keyboard.closed(); pointer.ready = false; });
+        client->closed.connect([] { keyboard.closed(); pointer.closed(); });
         client->virtual_hid_keyboard_ready.connect([](bool value) { keyboard.ready = value; });
         client->virtual_hid_pointing_ready.connect([](bool value) { pointer.ready = value && pointer.enabled; });
         client->async_start();

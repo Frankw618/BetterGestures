@@ -27,7 +27,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func showSettings() {
+    func showSettings() {
         if let presentSettings {
             presentSettings()
         } else {

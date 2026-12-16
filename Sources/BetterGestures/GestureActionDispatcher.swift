@@ -5,6 +5,9 @@ import os
 /// Reserves actions in recognition order. Window capture may overlap across devices;
 /// only the sender waits for its own capture and deadline.
 final class GestureActionDispatcher: Sendable {
+    static let defaultActionLifetime: DispatchTimeInterval = .milliseconds(500)
+    private static let overviewLifetime: DispatchTimeInterval = .milliseconds(85)
+    private static let snapshotLifetime: DispatchTimeInterval = .milliseconds(500)
     typealias CaptureAction = ShortcutSender.Capture
 
     /// The queue position is reserved before releasing the recognizer lock. Captures may finish
@@ -110,7 +113,7 @@ final class GestureActionDispatcher: Sendable {
                                         requiresOriginalForeground: true, recognizedAt: started) { [state] in
                 state.withLock { $0.open } && current()
             }
-            check = DispatchCheck(context, started + .milliseconds(85))
+            check = DispatchCheck(context, started + GestureActionDispatcher.overviewLifetime)
         }
 
         func read(_ preflight: PreflightOverview) {
@@ -125,7 +128,7 @@ final class GestureActionDispatcher: Sendable {
             // I/O still expires after 85 ms. A completed stack can help a
             // slower start because the live hit and covering prefix are
             // checked again and no activation authority is carried forward.
-            let current = check.context.isCurrent() && time < check.context.recognizedAt + .milliseconds(500)
+            let current = check.context.isCurrent() && time < check.context.recognizedAt + GestureActionDispatcher.snapshotLifetime
             return state.withLock { state in
                 state.open = false
                 defer { state.result = nil }
@@ -162,7 +165,7 @@ final class GestureActionDispatcher: Sendable {
         }
         // The short swipe budget includes a cold AX connection. The live
         // overview check and the finger lift can each end it earlier.
-        let check = DispatchCheck(context, started + .milliseconds(85))
+        let check = DispatchCheck(context, started + Self.overviewLifetime)
         let slot = ActionSlot()
         actionQueue.async { [actionState] in
             guard waitForAction(slot.ready, until: check.deadline, while: context.isCurrent) == nil,

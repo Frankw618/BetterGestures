@@ -131,8 +131,16 @@ struct PermissionWarning: View {
                 Text("Shortcuts can’t be sent without permission.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Request Permission") { state.requestAccessibility() }
-            Button("Open Settings") { state.openAccessibilitySettings() }
+            AccessibilityButtons(state: state)
         }
+    }
+}
+
+struct AccessibilityButtons: View {
+    let state: AppState
+
+    var body: some View {
+        Button("Request Permission") { state.requestAccessibility() }
+        Button("Open Settings") { state.openAccessibilitySettings() }
     }
 }

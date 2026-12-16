@@ -17,6 +17,8 @@ public struct TouchPoint: Sendable, Equatable {
     public var vx: Double
     public var vy: Double
     public var pressure: Double
+    public var hasFinitePosition: Bool { x.isFinite && y.isFinite }
+    public var hasFiniteVelocity: Bool { vx.isFinite && vy.isFinite }
 
     public init(
         id: Int, phase: Phase, x: Double, y: Double, vx: Double = 0, vy: Double = 0,
@@ -44,7 +46,7 @@ public struct TouchFrame: Sendable, Equatable {
         didSet {
             ignoredPalmID = nil
             hasUncertainPalm = false
-            pressedTouches = Self.pressed(in: touches)
+            (pressedTouches, finitePositions) = Self.pressed(in: touches)
             pressedIDs = Set(pressedTouches.lazy.map(\.id))
         }
     }
@@ -58,16 +60,27 @@ public struct TouchFrame: Sendable, Equatable {
 
     var hasRawPress: Bool { ignoredPalmID != nil || !pressedTouches.isEmpty }
 
-    func skipsFrames(after previous: Int) -> Bool {
-        frameID > 0 && previous > 0 && frameID - 1 != previous
+    // Retain the raw result across palm projections. A bad measurement is
+    // neither a real lift nor reliable evidence of a stationary fingertip.
+    private var finitePositions: Bool
+    public var hasFiniteSample: Bool { timestamp.isFinite && finitePositions }
+
+    /// Frame numbers are optional. A stream with no numbers must also meet
+    /// its caller's time bounds to qualify as adjacent.
+    public static func consecutive(_ number: Int, after previous: Int) -> Bool {
+        (number == 0 && previous == 0) || (number > 0 && number - 1 == previous)
+    }
+
+    public func skipsFrames(after previous: Int) -> Bool {
+        frameID > 0 && previous > 0 && !Self.consecutive(frameID, after: previous)
     }
 
     func restartsSequence(after previous: Int) -> Bool {
         frameID > 0 && previous > 0 && frameID < previous
     }
 
-    func breaksClock(after previous: Double) -> Bool {
-        !timestamp.isFinite || (previous.isFinite && timestamp < previous)
+    public func breaksSampleContinuity(after previousTime: Double) -> Bool {
+        !hasFiniteSample || (previousTime.isFinite && timestamp < previousTime)
     }
 
     public init(timestamp: Double, frameID: Int = 0, deviceID: UInt64 = 0, builtIn: Bool = false,
@@ -77,7 +90,7 @@ public struct TouchFrame: Sendable, Equatable {
         self.deviceID = deviceID
         self.builtIn = builtIn
         self.touches = touches
-        pressedTouches = Self.pressed(in: touches)
+        (pressedTouches, finitePositions) = Self.pressed(in: touches)
         // Reuse only the immutable ID set. Fresh coordinates, phases and frame
         // numbers still drive every palm, continuity and recognition check.
         if pressedTouches.isEmpty {
@@ -111,13 +124,19 @@ public struct TouchFrame: Sendable, Equatable {
         return frame
     }
 
-    private static func pressed(in touches: [TouchPoint]) -> [TouchPoint] {
-        // The common all-pressed (or empty) frame shares the original array's storage.
-        guard let firstLifted = touches.firstIndex(where: { !$0.phase.isPressed }) else { return touches }
-        var pressed = Array(touches[..<firstLifted])
-        for touch in touches[(firstLifted + 1)...] where touch.phase.isPressed {
-            pressed.append(touch)
+    private static func pressed(in touches: [TouchPoint]) -> ([TouchPoint], Bool) {
+        // Validate positions in the same pass. The usual all-pressed frame
+        // still shares the original array and inactive points never count.
+        var filtered: [TouchPoint]?
+        var finite = true
+        for (index, touch) in touches.enumerated() {
+            if touch.phase.isPressed {
+                if !touch.hasFinitePosition { finite = false }
+                filtered?.append(touch)
+            } else if filtered == nil {
+                filtered = Array(touches[..<index])
+            }
         }
-        return pressed
+        return (filtered ?? touches, finite)
     }
 }

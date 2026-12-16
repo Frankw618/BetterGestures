@@ -211,6 +211,21 @@ struct DispatchCheck: Sendable {
         return current()
     }
 
+    /// Read the input counters after any lookup that can block, including
+    /// the final Universal Control ownership read.
+    func unchangedInput(since stamp: CloseWindowEnvironment.InputStamp,
+                        read: () -> CloseWindowEnvironment.InputStamp = CloseWindowEnvironment.inputStamp) -> Bool {
+        guard read() == stamp else { return reject(.targetChanged) }
+        return current()
+    }
+
+    func permitsPointerWrite(since stamp: CloseWindowEnvironment.InputStamp,
+                             read: () -> CloseWindowEnvironment.InputStamp = CloseWindowEnvironment.inputStamp) -> Bool {
+        guard permitsLocalInput() else { return false }
+        guard !read().hasMouseChange(since: stamp) else { return reject(.targetChanged) }
+        return current()
+    }
+
     /// Only a still-unsettled activation takes this path. A click during the
     /// transition supersedes it, even if focus would eventually come back.
     func permitsFocusRetry(_ miss: WindowFocusResult, since initial: CloseWindowEnvironment.InputStamp,

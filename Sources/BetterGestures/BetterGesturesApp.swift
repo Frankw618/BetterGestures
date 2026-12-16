@@ -23,7 +23,7 @@ struct BetterGesturesApp: App {
         .defaultLaunchBehavior(ProcessInfo.processInfo.arguments.contains("--settings") ? .presented : .suppressed)
 
         MenuBarExtra(isInserted: $showsMenuBarIcon) {
-            MenuContent(state: state, hotKeys: appDelegate.hotKeys)
+            MenuContent(state: state, hotKeys: appDelegate.hotKeys, openSettings: appDelegate.showSettings)
         } label: {
             Image(nsImage: state.isEnabled && state.hasUsableConfig ? MenuBarIcon.enabled : MenuBarIcon.disabled)
         }
@@ -34,7 +34,7 @@ struct BetterGesturesApp: App {
 private struct MenuContent: View {
     @Bindable var state: AppState
     @ObservedObject var hotKeys: ApplicationHotKeys
-    @Environment(\.openWindow) private var openWindow
+    let openSettings: () -> Void
 
     var body: some View {
         Toggle("Gestures enabled", isOn: $state.isEnabled)
@@ -44,7 +44,7 @@ private struct MenuContent: View {
         if !state.isAccessibilityTrusted {
             Button("⚠︎ Accessibility permission required…") { openSettings() }
         }
-        if hotKeys.bindings.contains(where: { $0.registrationError != nil }) || hotKeys.launchError != nil {
+        if hotKeys.hasRegistrationError || hotKeys.launchError != nil {
             Menu("Application Shortcuts") {
                 ForEach(hotKeys.bindings) { binding in
                     if let error = binding.registrationError {
@@ -52,7 +52,7 @@ private struct MenuContent: View {
                     }
                 }
                 if let error = hotKeys.launchError { Text(verbatim: error) }
-                if hotKeys.bindings.contains(where: { $0.registrationError != nil }) {
+                if hotKeys.hasRegistrationError {
                     Button("Retry Registration") { hotKeys.registerMissing() }
                 }
             }
@@ -70,10 +70,5 @@ private struct MenuContent: View {
 
         Button("Quit") { NSApplication.shared.terminate(nil) }
             .keyboardShortcut("q")
-    }
-
-    private func openSettings() {
-        openWindow(id: SettingsView.windowID)
-        NSApp.activate()
     }
 }

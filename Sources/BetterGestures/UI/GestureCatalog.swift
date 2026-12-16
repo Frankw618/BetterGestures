@@ -8,22 +8,17 @@ typealias Gesture = GestureCore.Gesture
 extension Gesture {
     /// full name, for places outside its group (live view, menu bar).
     var title: String {
-        switch self {
-        case .threeFingerTap: "3-finger tap"
-        case .fourFingerTap: "4-finger tap"
-        case .fiveFingerTap: "5-finger tap"
-        case .threeFingerHold: "3-finger hold"
-        case .fourFingerHold: "4-finger hold"
-        case .fiveFingerHold: "5-finger hold"
-        case .tipTapLeft: "TipTap left"
-        case .tipTapRight: "TipTap right"
-        case .twoAnchorTipTapLeft: "TipTap left · 2 resting"
-        case .twoAnchorTipTapRight: "TipTap right · 2 resting"
-        case .threeAnchorTipTapLeft: "TipTap left · 3 resting"
-        case .threeAnchorTipTapRight: "TipTap right · 3 resting"
-        case .threeFingerClick: "3-finger click"
-        case .fourFingerClick: "4-finger click"
-        case .fiveFingerClick: "5-finger click"
+        switch kind {
+        case .tap(let count): return "\(count)-finger tap"
+        case .hold(let count): return "\(count)-finger hold"
+        case .click(let count): return "\(count)-finger click"
+        case .tipTap(let layout, let right):
+            let name = right ? "TipTap right" : "TipTap left"
+            switch layout {
+            case .oneAnchor: return name
+            case .twoAnchors: return name + " · 2 resting"
+            case .threeAnchors: return name + " · 3 resting"
+            }
         }
     }
 
@@ -38,14 +33,12 @@ extension Gesture {
 
     /// only where the name isn't enough; other rows are explained by their group's footer.
     var subtitle: String? {
-        switch self {
-        case .tipTapLeft: "With one finger resting, tap briefly to its left"
-        case .tipTapRight: "With one finger resting, tap briefly to its right"
-        case .twoAnchorTipTapLeft: "With two fingers resting, tap to their left"
-        case .twoAnchorTipTapRight: "With two fingers resting, tap to their right"
-        case .threeAnchorTipTapLeft: "With three fingers resting, tap to their left"
-        case .threeAnchorTipTapRight: "With three fingers resting, tap to their right"
-        default: nil
+        guard case .tipTap(let layout, let right) = kind else { return nil }
+        let side = right ? "right" : "left"
+        switch layout {
+        case .oneAnchor: return "With one finger resting, tap briefly to its " + side
+        case .twoAnchors: return "With two fingers resting, tap to their " + side
+        case .threeAnchors: return "With three fingers resting, tap to their " + side
         }
     }
 }

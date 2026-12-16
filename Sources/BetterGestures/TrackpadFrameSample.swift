@@ -19,8 +19,22 @@ struct TrackpadFrameSample {
     func follows(_ previous: Self, requiringFrameNumbers: Bool = false) -> Bool {
         if requiringFrameNumbers && (number <= 0 || previous.number <= 0) { return false }
         let interval = deviceTime - previous.deviceTime
-        let consecutive = (number == 0 && previous.number == 0) || (number > 0 && number - 1 == previous.number)
-        return device == previous.device && consecutive && interval > 0 && interval <= 0.05 &&
+        return device == previous.device && TouchFrame.consecutive(number, after: previous.number) &&
+            interval > 0 && interval <= 0.05 &&
             arrival >= previous.arrival && arrival - previous.arrival <= 0.08
+    }
+}
+
+extension TouchFrame {
+    /// Native drag and stationary press evidence must come from real contacts
+    /// with one point per ID. A palm projection can never supply a finger.
+    var hasReliableRawContacts: Bool {
+        hasFiniteSample && !hasUncertainPalm && ignoredPalmID == nil && pressedTouches.count == pressedIDs.count
+    }
+
+    /// Only motion measured in millimetres needs known sensor dimensions.
+    func supportsPhysicalMotion(width: Double, height: Double) -> Bool {
+        hasReliableRawContacts && width.isFinite && height.isFinite && width > 0 && height > 0 &&
+            pressedTouches.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) }
     }
 }

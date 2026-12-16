@@ -27,7 +27,11 @@ struct NativeDragReleaseTracker {
     private var lift: Lift?
     private var claim: Claim?
 
-    private static let deliveryWindow = 0.16
+    /// Both Quartz and touch callbacks must still belong to the same
+    /// delivery window, including after waiting for the pipeline lock.
+    static func isTimely(since start: TimeInterval, at time: TimeInterval) -> Bool {
+        time >= start && time - start <= 0.160
+    }
 
     mutating func observe(_ frame: TouchFrame, at time: TimeInterval) -> TrackpadPress? {
         guard frame.builtIn else { return nil }
@@ -36,8 +40,7 @@ struct NativeDragReleaseTracker {
         let adjacent = previousSample.map { sample.follows($0) } ?? false
         previousSample = sample
         // Four raw contacts must not become three by way of a palm projection.
-        guard !frame.hasUncertainPalm, frame.ignoredPalmID == nil, ids.count == frame.pressedTouches.count,
-              time.isFinite, frame.timestamp.isFinite else {
+        guard frame.hasReliableRawContacts, time.isFinite else {
             resetChord()
             return nil
         }
@@ -68,7 +71,7 @@ struct NativeDragReleaseTracker {
         case .down:
             invalidatePress()
             guard press.device == previousSample?.device, press.button == .left, let down = press.downUptime,
-                  down > 0, time >= down, time - down <= Self.deliveryWindow,
+                  down > 0, Self.isTimely(since: down, at: time),
                   let trio, trio.firstSeen <= down, down - trio.lastSeen <= 0.035,
                   lift.map({ down <= $0.time }) ?? true else { return nil }
             claim = Claim(press: press)
@@ -92,7 +95,7 @@ struct NativeDragReleaseTracker {
 
     func canRelease(_ press: TrackpadPress, at time: TimeInterval) -> Bool {
         guard let current = claim, current.press == press, current.sawDrag, let lift,
-              time >= lift.lastSeen, time - lift.time <= Self.deliveryWindow else { return false }
+              time >= lift.lastSeen, Self.isTimely(since: lift.time, at: time) else { return false }
         // The trackpad can stop reporting entirely after all fingers lift. A surviving finger
         // must still have a fresh frame at commit time. Quartz independently rechecks button ownership.
         return lift.remaining.isEmpty || time - lift.lastSeen <= 0.05
@@ -208,9 +211,7 @@ struct NativeDragResumeTracker {
         let sample = TrackpadFrameSample(frame, at: time)
         let points = frame.pressedTouches
         let ids = frame.pressedIDs
-        let valid = !frame.hasUncertainPalm && frame.ignoredPalmID == nil && time.isFinite && frame.timestamp.isFinite &&
-            widthMM.isFinite && widthMM > 0 && heightMM.isFinite && heightMM > 0 && ids.count == points.count &&
-            points.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) }
+        let valid = time.isFinite && frame.supportsPhysicalMotion(width: widthMM, height: heightMM)
         if valid, ids.count < 3 {
             waitingForLift = false
             if ending == .uncertainContacts { ending = .fingersLifted }

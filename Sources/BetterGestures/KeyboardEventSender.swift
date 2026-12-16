@@ -130,3 +130,29 @@ enum KeyboardEventSender {
         }
     }
 }
+
+extension DispatchCheck {
+    /// Closing and ordinary window shortcuts verify the recipient once,
+    /// then check ownership and user input before each new press.
+    func postWindowChord(_ shortcut: KeyShortcut, heldFlags: CGEventFlags,
+                         input: () -> CloseWindowEnvironment.InputStamp = CloseWindowEnvironment.inputStamp,
+                         verify: (CloseWindowEnvironment.InputStamp) -> Bool,
+                         keyboard: (CGKeyCode) -> KeyboardEventSender.ModifierState = KeyboardEventSender.ModifierState.current,
+                         post: (CGEvent) -> Void) -> Bool {
+        var verified: CloseWindowEnvironment.InputStamp?
+        func readyToPost() -> Bool {
+            let before = verified ?? input()
+            if verified == nil {
+                context.enter(.verify)
+                defer { context.trace?.mark("verify.end") }
+                guard verify(before) else { return false }
+                verified = before
+                context.enter(.send)
+            }
+            return permitsLocalInput() && unchangedInput(since: before, read: input)
+        }
+        return KeyboardEventSender.postShortcut(shortcut, heldFlags: heldFlags, beforeModifiers: readyToPost,
+                                                beforeKey: { _ in readyToPost() }, keyboard: keyboard,
+                                                trace: context.trace, post: post)
+    }
+}

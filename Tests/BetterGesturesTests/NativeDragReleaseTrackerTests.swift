@@ -150,3 +150,13 @@ struct NativeDragReleaseTrackerTests {
         #expect(!tracker.canRelease(press(), at: 1.040))
     }
 }
+
+extension NativeDragReleaseTrackerTests {
+    @Test func invalidPositionCannotGrantEarlyRelease() {
+        var tracker = nativeDrag()
+        var bad = frame(5, [2, 5])
+        bad.touches[0].y = .nan
+        #expect(tracker.observe(bad, at: time(5)) == nil)
+        #expect(!tracker.canRelease(press(), at: time(5)))
+    }
+}

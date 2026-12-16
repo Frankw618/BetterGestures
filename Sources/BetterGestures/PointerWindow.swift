@@ -48,10 +48,13 @@ struct PendingWindowShortcut: Sendable {
             // A newly shown AX window can precede its WindowServer record. Neither
             // an offscreen record nor a conflicting reply is an empty listing.
             if records.isEmpty { onUnlisted(); return false }
-            guard records.count == 1, let record = records.first,
-                  record[kCGWindowNumber as String] as? CGWindowID == id,
-                  record[kCGWindowOwnerPID as String] as? pid_t == pid else { return false }
-            return Self.visibility(in: record) == true
+            guard records.count == 1, let record = records.first else { return false }
+            return verifiedVisibility(in: record) == true
+        }
+
+        func verifiedVisibility(in record: NSDictionary) -> Bool? {
+            guard listedWindow(record) == self else { return nil }
+            return Self.visibility(in: record)
         }
 
         /// Quartz omits this key for offscreen windows. Numeric values cannot prove visibility.
@@ -115,14 +118,16 @@ struct PendingWindowShortcut: Sendable {
         return visible ? result : .failure(.changed)
     }
 
-    static func sameStack(_ original: [Window], _ current: [Window], through index: Int?) -> Bool {
+    static func sameStack(_ original: [Window], _ current: [Window], through index: Int?,
+                          toolbarHit: CGWindowID? = nil) -> Bool {
         guard let index else { return original == current }
         guard current.prefix(index + 1).elementsEqual(original[...index]) else { return false }
         // Windows below the hit are irrelevant unless another record claims
         // the very same number. That would make the recipient ambiguous.
         let hit = original[index].id
-        return !original.dropFirst(index + 1).contains { $0.id == hit }
-            && !current.dropFirst(index + 1).contains { $0.id == hit }
+        func duplicate(_ window: Window) -> Bool { window.id == hit || window.id == toolbarHit }
+        return !original.dropFirst(index + 1).contains(where: duplicate)
+            && !current.dropFirst(index + 1).contains(where: duplicate)
     }
 
     static func windows(at point: CGPoint) -> [Window]? {
@@ -132,20 +137,35 @@ struct PendingWindowShortcut: Sendable {
     /// A detached toolbar and its host must both have existed when the gesture was recognized.
     /// The host's content bounds need not cover the toolbar (for example in full screen).
     struct Inventory: Sendable {
+        let point: CGPoint
         private(set) var covering: [Window] = []
         private(set) var visible = Set<Window>()
 
-        init(at point: CGPoint, records: [NSDictionary]) {
+        init?(at point: CGPoint, records: [NSDictionary]) {
+            self.point = point
             for record in records {
                 guard let window = listedWindow(record) else { continue }
                 visible.insert(window)
                 if covers(point, record: record) { covering.append(window) }
             }
+            guard !covering.isEmpty else { return nil }
         }
-    }
 
-    static func inventory(at point: CGPoint) -> Inventory? {
-        windowInfo(.optionOnScreenOnly, kCGNullWindowID).map { Inventory(at: point, records: $0) }
+        static func read(at point: CGPoint, trace: RouteTrace? = nil) -> Self? {
+            guard let records = windowInfo(.optionOnScreenOnly, kCGNullWindowID) else {
+                trace?.mark("inventory.failed")
+                return nil
+            }
+            guard let inventory = Self(at: point, records: records) else {
+                trace?.mark("inventory.empty")
+                return nil
+            }
+            return inventory
+        }
+
+        func matchesHint(_ hint: Window, hit: Window, at livePoint: CGPoint) -> Bool {
+            point == livePoint && hit == hint && covering.contains(hit)
+        }
     }
 
     private static func windowInfo(_ options: CGWindowListOption, _ relativeTo: CGWindowID) -> [NSDictionary]? {
@@ -163,9 +183,7 @@ struct PendingWindowShortcut: Sendable {
     }
 
     private static func covers(_ point: CGPoint, record: NSDictionary) -> Bool {
-        guard let bounds = record[kCGWindowBounds as String] as? NSDictionary,
-              let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
-        return frame.contains(point)
+        WindowGeometry.frame(in: record)?.contains(point) == true
     }
 
     static func captureOnMain<Value: Sendable>(until deadline: DispatchTime,
@@ -214,14 +232,27 @@ struct ToolbarWindowBinding: Sendable {
         // A detached toolbar can extend beyond its document's frame.
         let hostIndex = original.firstIndex(of: host)
         if let hostIndex, hostIndex <= hitIndex { return nil }
+        guard Self.unambiguous(hit, in: original), Self.unambiguous(host, in: original) else { return nil }
         self.hit = hit
         self.host = host
         self.point = point
         self.original = Array(original[...(hostIndex ?? hitIndex)])
     }
 
+    /// An absent host can be detached. If its number occurs, it must
+    /// identify exactly one window with the expected owner.
+    private static func unambiguous(_ expected: Window, in stack: [Window]) -> Bool {
+        var found = false
+        for window in stack where window.id == expected.id {
+            guard !found, window == expected else { return false }
+            found = true
+        }
+        return true
+    }
+
     func matchesStack(_ current: [Window]?) -> Bool {
-        current?.starts(with: original) == true
+        guard let current, original.last != hit || Self.unambiguous(host, in: current) else { return false }
+        return PendingWindowShortcut.sameStack(original, current, through: original.indices.last, toolbarHit: hit.id)
     }
 
     func allowsFocus(key: Window?, originalKey: Window?, unchanged: Bool, requireHost: Bool) -> Bool {
@@ -242,16 +273,8 @@ struct ToolbarWindowBinding: Sendable {
     }
 
     func isCurrent(until deadline: DispatchTime, while isCurrent: @escaping @Sendable () -> Bool) -> Bool {
-        guard isCurrent(), DispatchTime.now() < deadline else { return false }
-        let number: CGWindowID?
-        if Thread.isMainThread {
-            number = MainActor.assumeIsolated { PendingWindowShortcut.interactiveWindow(at: point) }
-        } else {
-            number = PendingWindowShortcut.captureOnMain(until: deadline, while: isCurrent) {
-                PendingWindowShortcut.interactiveWindow(at: point)
-            }()
-        }
-        guard isCurrent() else { return false }
+        let request = MainWindowRequest(deadline: deadline, isCurrent: isCurrent)
+        guard let number = request.onMain({ PendingWindowShortcut.interactiveWindow(at: point) }) else { return false }
         let lookup = WindowLookup(until: deadline, canContinue: isCurrent)
         return stillBound(hitNumber: number, readHost: { lookup.toolbarHost(at: point, for: hit) },
                           readStack: { PendingWindowShortcut.windows(at: point) }) && isCurrent() && DispatchTime.now() < deadline
@@ -373,6 +396,11 @@ struct PointerClickTarget: Equatable, Sendable {
 struct WindowGeometry {
     let window: PendingWindowShortcut.Window
     let frame: CGRect
+
+    static func frame(in record: NSDictionary) -> CGRect? {
+        guard let bounds = record[kCGWindowBounds as String] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds)
+    }
 
     /// A reported CG window number is authoritative, including a conflicting number for a sibling.
     static func match(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: WindowRead<CGWindowID>,

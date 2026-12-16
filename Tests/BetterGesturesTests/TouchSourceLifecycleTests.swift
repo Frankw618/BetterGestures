@@ -126,3 +126,39 @@ struct TouchSourceLifecycleTests {
         #expect(pipeline.latestEventID() == 1)
     }
 }
+
+extension TouchSourceLifecycleTests {
+    @Test(arguments: [false, true])
+    func inventoryReassignmentCannotCarryADrainedTouchToANewDevice(partial: Bool) {
+        let pipeline = TouchPipeline()
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+        pipeline.handle(.init(timestamp: 1, deviceID: 1, touches: fingers))
+        pipeline.beginDeviceDrain()
+        pipeline.reset()
+        pipeline.setDragSurfaces([:], transientIDs: [1], identifiedDevices: partial ? nil : [2])
+        pipeline.handle(.init(timestamp: 1.1, deviceID: 1, touches: fingers))
+        pipeline.handle(.init(timestamp: 1.15, deviceID: 1, touches: []))
+        #expect(pipeline.latestEventID() == 1)
+    }
+
+    @Test func consecutiveRescansWithoutFreshFramesCannotRepeatAHold() {
+        let pipeline = TouchPipeline()
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerHold: .commandClick]))
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+        func sample(_ t: Double, _ fingers: [TouchPoint]) {
+            pipeline.handle(.init(timestamp: t, deviceID: 1, builtIn: true, touches: fingers))
+        }
+        sample(1, fingers)
+        sample(1.55, fingers)
+        #expect(pipeline.latestEventID() == 1)
+        for _ in 0..<2 { pipeline.beginDeviceDrain(); pipeline.reset() }
+        sample(1.56, fingers)
+        sample(2.12, fingers)
+        sample(2.17, [])
+        #expect(pipeline.latestEventID() == 1)
+        sample(3, fingers)
+        sample(3.55, fingers)
+        #expect(pipeline.latestEventID() == 2)
+    }
+}

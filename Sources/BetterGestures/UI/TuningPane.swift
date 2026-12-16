@@ -90,6 +90,7 @@ struct TuningPane: View {
         let kind = field.unit
         let range = field.sliderRange
         let step = kind == .duration ? 0.01 : 0.0025
+        let formatted = format(state.tuning[keyPath: field.keyPath], kind)
         let value = Binding(
             get: { min(range.upperBound, max(range.lowerBound, state.tuning[keyPath: field.keyPath])) },
             set: { state.tuning[keyPath: field.keyPath] = ($0 / step).rounded() * step }
@@ -98,7 +99,7 @@ struct TuningPane: View {
             HStack {
                 Text(title)
                 Spacer()
-                Text(format(state.tuning[keyPath: field.keyPath], kind))
+                Text(formatted)
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
@@ -107,7 +108,7 @@ struct TuningPane: View {
             }
             .labelsHidden()
             .accessibilityLabel(Text(title))
-            .accessibilityValue(Text(format(state.tuning[keyPath: field.keyPath], kind)))
+            .accessibilityValue(Text(formatted))
             if let help {
                 Text(help).font(.caption).foregroundStyle(.secondary)
             }

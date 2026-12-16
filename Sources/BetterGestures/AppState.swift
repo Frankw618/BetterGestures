@@ -98,7 +98,6 @@ final class AppState {
 
     @ObservationIgnored private let deviceFocus: DeviceFocusMonitor
     @ObservationIgnored private let deviceHover: DeviceHover
-    @ObservationIgnored private var lastPointerRemote: Bool?
     @ObservationIgnored private let nativeDrag: NativeDragController
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private let keyboardConnection: KeyboardConnection
@@ -107,7 +106,7 @@ final class AppState {
         observeButtons: pipeline.observeButtons,
         commitDragRelease: pipeline.commitDragRelease, confirmDragRelease: pipeline.confirmDragRelease,
         claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive,
-        dragPointerIsLocal: { [deviceFocus] in deviceFocus.current()?.contains(.pointer) == false })
+        dragPointerIsLocal: deviceFocus.pointerIsLocal)
     @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
         source: TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset),
         pipeline: pipeline, publishSenders: inputFilter.setClickDevices)
@@ -131,7 +130,7 @@ final class AppState {
         let keyboard = UniversalKeyboard(focus: monitor.current, send: connection.send, cancel: connection.cancel,
                                          hover: handoff)
         let coordinator = CloseWindowCoordinator()
-        let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: { monitor.current()?.contains(.pointer) == false })
+        let overview = OverviewFocus(coordinator: coordinator, pointerIsLocal: monitor.pointerIsLocal)
         hoverController = HoverFocusController(focus: overview)
         hoverController.returningKeyboard = { handoff.returningToMac }
         pipeline = TouchPipeline(sender: keyboard.route(ShortcutSender(router: ShortcutRouter(coordinator: coordinator))),
@@ -196,12 +195,7 @@ final class AppState {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.sleeping = true
-                self.deviceHover.configure(enabled: false, delay: .never)
-                self.lastPointerRemote = nil
-                self.hoverController.stop()
-                self.syncNativeDrag()
-                self.monitoring.willSleep()
+                self.suspendInput()
             }
         }
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -209,10 +203,11 @@ final class AppState {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                // A wake can arrive without the corresponding sleep notification.
+                self.suspendInput()
                 self.monitoring.didWake {
-                    self.sleeping = false
                     self.deviceFocus.refresh()
-                    self.syncNativeDrag()
+                    self.sleeping = false
                     self.frontmostApp = NSWorkspace.shared.frontmostApplication
                     self.inputFilter.resetInstallationBackoff()
                     self.refreshStatus(afterWake: true)
@@ -229,14 +224,15 @@ final class AppState {
             refreshKeyboardService()
         }
         nativeDrag.didRestoreWhileInactive = { [weak self] in self?.refreshStatus() }
-        deviceFocus.observe(pipeline: pipeline, hover: handoff) { [weak self] focus in
+        deviceFocus.observe(pipeline: pipeline, hover: handoff) { [weak self, weak handoff] change in
+            // A wake-time status refresh updates device state but cannot
+            // masquerade as movement after the main queue re-enables Hover.
+            let returned = change.resumesLocalHover(enabled: handoff?.enabled == true)
             // Deliver both edges of a quick return in the monitor's order.
             DispatchQueue.main.async {
                 guard let self else { return }
-                let remote = focus?.contains(.pointer)
-                let returned = self.lastPointerRemote == true && remote == false
-                self.lastPointerRemote = remote
-                self.syncNativeDrag(focus: focus)
+                let remote = change.current?.pointerIsRemote
+                self.syncNativeDrag(focus: change.current)
                 if remote != false { self.hoverController.cancel() }
                 self.syncHover()
                 if returned && !self.sleeping { self.hoverController.pointerReturned() }
@@ -410,10 +406,19 @@ final class AppState {
 
     // MARK: - touch source
 
+    private func suspendInput() {
+        guard !sleeping else { return }
+        sleeping = true
+        deviceHover.configure(enabled: false, delay: .never)
+        hoverController.stop()
+        syncNativeDrag()
+        monitoring.willSleep()
+    }
+
     private func syncNativeDrag() { syncNativeDrag(focus: deviceFocus.current()) }
 
     private func syncNativeDrag(focus: DeviceFocus?) {
-        nativeDrag.update(enabled: !sleeping && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
+        nativeDrag.update(enabled: inputActive &&
                           dragPreferences.pauseForUniversalControl && nativeThreeFingerDragEnabled, focus: focus)
     }
 
@@ -432,12 +437,14 @@ final class AppState {
         return editor.excludedBundleIDs.contains(frontmostBundleID)
     }
 
+    private var gesturesEnabled: Bool { isEnabled && hasUsableConfig }
+    private var inputActive: Bool { gesturesEnabled && isAccessibilityTrusted && !sleeping }
+
     private func syncHover() {
-        let enabled = hoverFocus.enabled && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
-            !sleeping && !isFrontmostExcluded
+        let enabled = hoverFocus.enabled && inputActive && !isFrontmostExcluded
         let delay = hoverFocus.interval
         deviceHover.configure(enabled: enabled, delay: delay)
-        let local = enabled && deviceFocus.current()?.contains(.pointer) == false
+        let local = enabled && deviceFocus.pointerIsLocal()
         let failed = !hoverController.configure(enabled: local, delay: delay,
                                                  excluded: editor.excludedBundleIDs)
         if hoverMonitorUnavailable != failed { hoverMonitorUnavailable = failed }
@@ -446,7 +453,7 @@ final class AppState {
     /// Pass the same effective click and drag policy to the recognizer and the event filter.
     private func sync() {
         var settings = TouchPipeline.Settings(
-            enabled: isEnabled && hasUsableConfig, debug: isDebug, previewing: isSettingsKey,
+            enabled: gesturesEnabled, debug: isDebug, previewing: isSettingsKey,
             bindings: activeBindings, excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
             frontmostExcluded: isFrontmostExcluded,

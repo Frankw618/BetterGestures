@@ -384,10 +384,10 @@ private struct DeviceState: Sendable {
             previousRawPress = frame.hasRawPress
             previousPalm = frame.ignoredPalmID != nil || tipTap?.palm != nil
         }
-        let clockChanged = frame.breaksClock(after: previousFrameTime)
+        let interrupted = frame.breaksSampleContinuity(after: previousFrameTime)
         let gap = previousRawPress && frame.skipsFrames(after: previousFrameID)
-        if gap || clockChanged || (frame.hasUncertainPalm && !awaitingRawLift) {
-            interrupt(frame, clockChanged: clockChanged)
+        if gap || interrupted || (frame.hasUncertainPalm && !awaitingRawLift) {
+            interrupt(frame, interruptedSample: interrupted)
         }
         if !frame.hasRawPress {
             if awaitingRawLift { sessionConsumed = false }
@@ -447,10 +447,10 @@ private struct DeviceState: Sendable {
         return events
     }
 
-    private mutating func interrupt(_ frame: TouchFrame, clockChanged: Bool) {
+    private mutating func interrupt(_ frame: TouchFrame, interruptedSample: Bool) {
         let suspectPalm = awaitingRawLift || frame.hasUncertainPalm || previousPalm || contacts.values.contains(where: \.wasTipTapPalm)
-        let restarted = previousRawPress && (clockChanged || frame.restartsSequence(after: previousFrameID))
-        let waitForLift = frame.hasRawPress && (suspectPalm || restarted || !frame.timestamp.isFinite)
+        let restarted = previousRawPress && (interruptedSample || frame.restartsSequence(after: previousFrameID))
+        let waitForLift = frame.hasRawPress && (suspectPalm || restarted || !frame.hasFiniteSample)
         let suppress = frame.hasRawPress && (previousRawPress || waitForLift)
         // Ordinary surviving contacts can become fresh anchors after settling; an uncertain
         // palm or an epoch change requires a real all-up before any identities can be reused.

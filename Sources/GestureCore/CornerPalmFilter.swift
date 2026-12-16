@@ -54,7 +54,8 @@ public struct CornerPalmFilter: Sendable {
         mutating func process(_ frame: TouchFrame) -> (frame: TouchFrame, transition: Transition) {
             let pressed = frame.pressedTouches
             let now = frame.timestamp
-            if frame.breaksClock(after: previousTime) || (!previous.isEmpty && frame.restartsSequence(after: previousFrameID)) {
+            if frame.breaksSampleContinuity(after: previousTime) ||
+                (!previous.isEmpty && frame.restartsSequence(after: previousFrameID)) {
                 session = .interrupted
             } else if !previous.isEmpty, frame.skipsFrames(after: previousFrameID) {
                 // A reused ID after an unobserved lift is not evidence of the same palm.
@@ -215,7 +216,7 @@ public struct CornerPalmFilter: Sendable {
     }
 
     static func isAdjacent(_ frame: TouchFrame, toID previousID: Int, time previousTime: Double) -> Bool {
-        let consecutive = (frame.frameID == 0 && previousID == 0) || (frame.frameID > 0 && frame.frameID - 1 == previousID)
+        let consecutive = TouchFrame.consecutive(frame.frameID, after: previousID)
         let elapsed = frame.timestamp - previousTime
         return consecutive && elapsed > 0 && elapsed <= 0.025
     }

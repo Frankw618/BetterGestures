@@ -594,8 +594,7 @@ final class CloseWindowEnvironment {
             guard let layer = record[kCGWindowLayer as String] as? Int else { return nil }
             guard layer == 0 else { continue }
             guard let id = record[kCGWindowNumber as String] as? CGWindowID,
-                  let bounds = record[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds), !frame.isNull, !frame.isInfinite else { return nil }
+                  let frame = WindowGeometry.frame(in: record), !frame.isNull, !frame.isInfinite else { return nil }
             guard let visible = Window.visibility(in: record) else { return nil }
             list.append(.init(id: id, frame: frame, visible: visible))
         }

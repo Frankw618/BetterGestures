@@ -53,6 +53,36 @@ struct ConfigStoreTests {
         }
     }
 
+    @Test func repairWithoutAnEditRestoresTheLastValidDocumentExactly() throws {
+        try withStore { store in
+            let old = Data(#"{"gestures":{"tipTapLeft":"cmd+[","threeFingerSwipeUp":"cmd+t"},"tuning":{"doubleTapWindow":0.5},"other":1}"#.utf8)
+            try old.write(to: store.fileURL)
+            try store.reload()
+            let broken = Data("{".utf8)
+            try broken.write(to: store.fileURL)
+            #expect(throws: DecodingError.self) { try store.reload() }
+            try store.save()
+            #expect(try Data(contentsOf: store.fileURL) == old)
+            #expect(try Data(contentsOf: store.fileURL.appendingPathExtension("bak")) == broken)
+            store.setBinding("cmd+]", for: .tipTapRight)
+            try store.save()
+            let edited = try String(contentsOf: store.fileURL, encoding: .utf8)
+            #expect(!edited.contains("threeFingerSwipeUp") && !edited.contains("doubleTapWindow"))
+        }
+    }
+
+    @Test func agreeingWithAnExternalEditDoesNotIntroduceANewConflict() throws {
+        try withStore { store in
+            try store.reload()
+            let external = Data(#"{"gestures":{"threeFingerHold":"a","threeAnchorTipTapLeft":"b"}}"#.utf8)
+            try external.write(to: store.fileURL)
+            store.setBinding("a", for: .threeFingerHold)
+            try store.save()
+            #expect(try Data(contentsOf: store.fileURL) == external)
+            #expect(store.config?.resolve().inactiveBindings == [.threeAnchorTipTapLeft])
+        }
+    }
+
     @Test func unrelatedExternalEditsAndUnknownFieldsSurviveSaving() throws {
         try withStore { store in
             try Data(#"{"gestures":{"threeFingerTap":"cmd+t"},"tuning":{"tapMaxDuration":0.3}}"#.utf8).write(to: store.fileURL)
@@ -259,10 +289,10 @@ struct ConfigStoreTests {
                 #expect(throws: ConfigStore.BindingConflict.removeTipTapsFirst) { try editor.save() }
                 let error = ConfigStore.BindingConflict.removeTipTapsFirst
                 let expectedTitles = [left, right].filter(assignments.contains).map(\.title)
-                #expect(error.inlineMessage(for: editor.config, title: \.title)
+                #expect(error.inlineMessage(for: editor.resolved, title: \.title)
                         == error.localizedDescription + "\n" + expectedTitles.joined(separator: " and "))
                 let hold = ConfigStore.BindingConflict.removeHoldFirst
-                #expect(hold.inlineMessage(for: editor.config, title: \.title) == hold.localizedDescription)
+                #expect(hold.inlineMessage(for: editor.resolved, title: \.title) == hold.localizedDescription)
             }
         }
     }

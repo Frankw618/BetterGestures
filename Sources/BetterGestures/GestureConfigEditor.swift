@@ -5,7 +5,7 @@ import GestureCore
 /// Keep a rejected row's message separate from file-level errors and imported warnings.
 struct GestureConfigEditor {
     private var store: ConfigStore
-    private(set) var resolved: GestureConfig.Resolved?
+    var resolved: GestureConfig.Resolved? { store.resolved }
     private(set) var bindingConflict: (gesture: Gesture, message: String)?
     private(set) var errorMessage: String?
 
@@ -35,7 +35,7 @@ struct GestureConfigEditor {
             errorMessage = nil
         } catch let conflict as ConfigStore.BindingConflict {
             if let gesture {
-                bindingConflict = (gesture, conflict.inlineMessage(for: store.config, title: \.title))
+                bindingConflict = (gesture, conflict.inlineMessage(for: resolved, title: \.title))
                 errorMessage = nil
             } else {
                 errorMessage = conflict.localizedDescription
@@ -43,9 +43,6 @@ struct GestureConfigEditor {
         } catch {
             errorMessage = "Couldn’t write configuration: \(Self.detail(error))"
         }
-        // On a conflict the coordinated disk revision may differ from both the
-        // attempted edit and the previous UI. Publish what the store actually kept.
-        resolved = store.config?.resolve()
     }
 
     mutating func reload() {
@@ -56,7 +53,6 @@ struct GestureConfigEditor {
         } catch {
             errorMessage = "Couldn’t read configuration: \(Self.detail(error))"
         }
-        resolved = store.config?.resolve()
     }
 
     private static func detail(_ error: any Error) -> String {

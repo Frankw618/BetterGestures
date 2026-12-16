@@ -7,9 +7,9 @@
 int main() {
     FocusPointer pointerState;
     const auto now = FocusPointer::Clock::now();
-    KeyboardState keyboardState;
+    DriverReadiness keyboardState;
     assert(!keyboardState.needsRetry(now));
-    keyboardState.connected(now);
+    keyboardState.initializing(now);
     assert(!keyboardState.needsRetry(now + 1999ms));
     assert(keyboardState.needsRetry(now + 2s));
     assert(!keyboardState.needsRetry(now + 3s));
@@ -20,7 +20,7 @@ int main() {
     assert(!keyboardState.needsRetry(now + 62s));
     keyboardState.closed();
     assert(!keyboardState.needsRetry(now + 90s));
-    keyboardState.connected(now + 91s);
+    keyboardState.initializing(now + 91s);
     assert(!keyboardState.needsRetry(now + 92s));
     assert(keyboardState.needsRetry(now + 93s));
     std::cout << "Verified keyboard initialization after loss of readiness without a disconnect\n";
@@ -33,6 +33,11 @@ int main() {
     assert(pointerState.needsUpdate(false, now + 61s));
     assert(!pointerState.ready && !pointerState.enabled);
     assert(pointerState.needsUpdate(true, now + 61s));
+    pointerState.closed();
+    assert(!pointerState.needsUpdate(true, now + 88s));
+    pointerState.initializing(now + 90s);
+    assert(!pointerState.needsUpdate(true, now + 91s));
+    assert(pointerState.needsUpdate(true, now + 92s));
     std::cout << "Verified bounded pointer initialization retry without input\n";
     unsigned edges = 0;
     focusPulse([&](const report::pointing_input& input) {

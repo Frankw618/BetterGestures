@@ -41,6 +41,13 @@ struct GestureCatalogTests {
         for gesture in displayed {
             #expect(Gesture.matching(gesture.kind) == gesture)
             #expect(Gesture(rawValue: gesture.rawValue) == gesture)
+            if case .tipTap(_, let right) = gesture.kind {
+                #expect(gesture.title.contains(right ? "right" : "left"))
+                #expect(gesture.subtitle?.hasSuffix(right ? "right" : "left") == true)
+            } else {
+                #expect(gesture.subtitle == nil)
+                #expect(gesture.title.first == gesture.rowTitle.first)
+            }
         }
         #expect(GestureGroup.tipTap.gestures == [.tipTapLeft, .tipTapRight, .twoAnchorTipTapLeft,
                                                   .twoAnchorTipTapRight, .threeAnchorTipTapLeft, .threeAnchorTipTapRight])

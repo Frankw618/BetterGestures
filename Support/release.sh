@@ -142,10 +142,15 @@ buildLock="$OUTPUT/releases/.${pair:t}.lock"
 [[ ! -L $publicationLock && ! -L $buildLock ]] || fail "Release lock is a symlink"
 touch "$publicationLock" "$buildLock"
 zsystem flock -f buildFD "$buildLock"
-zsystem flock -f publicationFD "$publicationLock"
-[[ $(buildInputs) == "$inputs" ]] || fail "Build inputs changed during release"
-selectLatest
-verifyLatest
+# Both the initial reuse decision and the final publication need a fresh
+# inspection under the same lock. Keep it released during notarization.
+lockPublication() {
+    zsystem flock -f publicationFD "$publicationLock"
+    [[ $(buildInputs) == "$inputs" ]] || fail "Build inputs changed during release"
+    selectLatest
+    verifyLatest
+}
+lockPublication
 if [[ -e $pair || -L $pair ]]; then
     verifyReuse "$APP"
     linkLatest
@@ -169,10 +174,7 @@ print -r -- "$inputs" > "$ready/build-inputs.sha256"
 archiveHash "$ready/${ZIP:t}" > "$ready/archive.sha256"
 verifyPair "$ready" "$BUILD"
 
-zsystem flock -f publicationFD "$publicationLock"
-[[ $(buildInputs) == "$inputs" ]] || fail "Build inputs changed during release"
-selectLatest
-verifyLatest
+lockPublication
 if [[ -e $pair || -L $pair ]]; then
     # Also tolerate an older release script that only takes the publication lock.
     verifyReuse "$ready/BetterGestures.app"
