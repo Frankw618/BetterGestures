@@ -7,6 +7,71 @@ struct StartupFailure: Error, CustomStringConvertible {
     init(_ message: String) { description = message }
 }
 
+/// LaunchServices' preferred app is independent of the user's Background Task
+/// Management record. Only retain fields of our own app in the current UID.
+struct LoginItemSnapshot: Codable, Equatable {
+    let uuid: String?
+    let path: String?
+    let enabled: Bool?
+
+    static func parse(_ dump: String, uid: uid_t, home: String) throws -> Self {
+        let identifier = "2.dev.ozberk.BetterGestures"
+        var foundUser = false, inUser = false
+        var rows: [[String: String]] = []
+        for raw in dump.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Records for UID ") {
+                inUser = line.split(separator: ":").first?.trimmingCharacters(in: .whitespaces) == "Records for UID \(uid)"
+                foundUser = foundUser || inUser
+                continue
+            }
+            guard inUser else { continue }
+            if line.hasPrefix("#") && line.hasSuffix(":") { rows.append([:]); continue }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if rows.isEmpty {
+                if value == identifier { throw StartupFailure("Unrecognized login item format") }
+                continue
+            }
+            rows[rows.count - 1][key] = value
+        }
+        guard foundUser, !rows.isEmpty else { throw StartupFailure("Cannot read the current user's login items") }
+        let matches = rows.filter { $0["Identifier"] == identifier || $0["Bundle Identifier"] == "dev.ozberk.BetterGestures" }
+        guard let row = matches.first else { return .init(uuid: nil, path: nil, enabled: nil) }
+        guard matches.count == 1, row["Identifier"] == identifier, let uuid = row["UUID"], UUID(uuidString: uuid) != nil,
+              let url = row["URL"], let flags = row["Disposition"],
+              flags.hasPrefix("[enabled,") || flags.hasPrefix("[disabled,") else {
+            throw StartupFailure("Ambiguous or incomplete BetterGestures login item")
+        }
+        let prefix = "/Users/\(uid)/"
+        let path = url.hasPrefix(prefix) ? home + "/" + url.dropFirst(prefix.count) : url
+        return .init(uuid: uuid, path: path, enabled: flags.hasPrefix("[enabled,"))
+    }
+
+    func check(daily: String, prior: Self? = nil) throws {
+        if let path, path != daily { throw StartupFailure("Unexpected login item path: \(path)") }
+        if let prior, prior != self { throw StartupFailure("The user's BetterGestures login item changed") }
+    }
+
+    static func read() throws -> Self {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/sfltool")
+        task.arguments = ["dumpbtm"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        try task.run()
+        let deadline = DispatchWorkItem { if task.isRunning { task.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: deadline)
+        defer { deadline.cancel() }
+        let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { throw StartupFailure("Login item readback failed") }
+        return try parse(String(decoding: bytes, as: UTF8.self), uid: getuid(),
+                         home: FileManager.default.homeDirectoryForCurrentUser.path)
+    }
+}
+
 /// Require a single candidate, a real touch device and a working event tap
 /// through at least one two-second AppState status poll.
 struct StartupReadiness {
@@ -226,6 +291,7 @@ struct StartupAcceptance {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         process.arguments = ["-g"] + (output.map { ["--stdout", $0.path] } ?? []) + [app.path]
+            + (app.path == daily.path ? [] : ["--args", "--test-candidate"])
         try process.run()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw StartupFailure("LaunchServices failed to open \(app.path)") }
@@ -264,6 +330,8 @@ struct StartupAcceptance {
         }
         let configBefore = try Data(contentsOf: config)
         let registration = try readRegistration(of: candidate)
+        let login = try LoginItemSnapshot.read()
+        try login.check(daily: daily.path)
         let executable = candidate.appendingPathComponent("Contents/MacOS/BetterGestures")
         let originalID = try fileID(executable)
         let originalTap = original.map { activeTap($0.processIdentifier) } ?? false
@@ -287,7 +355,7 @@ struct StartupAcceptance {
             if let original { try stop(original) { quitRequested = true } }
         }, runCandidate: {
             try launch(candidate, output: output)
-            try wait(seconds: 12, failure: "Startup timed out. Check enabled gestures, config, trackpad and Accessibility access.") {
+            @MainActor func observe() throws -> Bool {
                 let app = try listener()
                 if let app {
                     guard belongs(app, to: candidate) else { throw StartupFailure("Unexpected listener path") }
@@ -303,6 +371,14 @@ struct StartupAcceptance {
                 let text = String(decoding: bytes[consumed..<end], as: UTF8.self)
                 if sample != nil { consumed = end }
                 return try state.observe(sample, at: ProcessInfo.processInfo.systemUptime, output: text)
+            }
+            try wait(seconds: 12, failure: "Startup timed out. Check enabled gestures, config, trackpad and Accessibility access.",
+                     until: observe)
+            // A launch of the installed app could mask a bad candidate by
+            // repairing its registration. Inspect before that can happen.
+            try LoginItemSnapshot.read().check(daily: daily.path, prior: login)
+            guard try observe() else {
+                throw StartupFailure("Candidate disappeared during login item verification")
             }
         }, stopCandidate: {
             if let owned {
@@ -337,8 +413,14 @@ struct StartupAcceptance {
                 return now - (readyAt ?? now) >= 3
             }
         }, restoreRegistration: {
-            try registration.restore(candidate: candidate.path, read: { try readRegistration(of: candidate) },
-                                     unregister: { try retireRegistration(candidate, executable: executable, originalID: originalID) })
+            var failures: [String] = []
+            do {
+                try registration.restore(candidate: candidate.path, read: { try readRegistration(of: candidate) },
+                                         unregister: { try retireRegistration(candidate, executable: executable, originalID: originalID) })
+            } catch { failures.append(String(describing: error)) }
+            do { try LoginItemSnapshot.read().check(daily: daily.path, prior: login) }
+            catch { failures.append(String(describing: error)) }
+            if !failures.isEmpty { throw StartupFailure(failures.joined(separator: "\n")) }
         })
         guard try Data(contentsOf: config) == configBefore else { throw StartupFailure("Configuration changed") }
         guard let pid = state.pid, state.bindings != nil, let start = state.readySince,
@@ -346,6 +428,8 @@ struct StartupAcceptance {
         var receipt: [String: Any] = ["pid": pid, "candidate": candidate.path,
             "touchDevice": state.hasDevice, "enabledSessionTap": true, "observationSeconds": stoppedAt - start,
             "candidateExited": true, "configurationUnchanged": true, "launchChoiceUnchanged": true,
+            "loginItemUnchanged": true, "loginItemDuringTest": true, "loginItemPath": login.path ?? "absent",
+            "loginItemEnabled": login.enabled ?? false,
             "duration": ProcessInfo.processInfo.systemUptime - began]
         for (field, count) in state.bindingCounts { receipt[field] = count }
         if let restoredPID {
@@ -358,6 +442,11 @@ struct StartupAcceptance {
     }
 
     static func main() {
+        if CommandLine.arguments.dropFirst().elementsEqual(["--read-login"]) {
+            do { FileHandle.standardOutput.write(try JSONEncoder().encode(LoginItemSnapshot.read())) }
+            catch { print(error); exit(1) }
+            return
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--read-registration" {
             let candidate = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
             guard let raw = try? JSONEncoder().encode(registration(of: candidate)) else { exit(1) }

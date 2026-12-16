@@ -37,7 +37,8 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
-        if MenuBarPreference.shouldPresentSettingsOnLaunch(defaults: .standard, event: event) {
+        if ListenerLaunch.current?.installed == true &&
+            MenuBarPreference.shouldPresentSettingsOnLaunch(defaults: .standard, event: event) {
             showSettings()
         }
         hotKeys.registerMissing()

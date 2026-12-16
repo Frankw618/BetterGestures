@@ -87,6 +87,7 @@ final class AppState {
     private(set) var inputFilterError: String?
     private(set) var hoverMonitorUnavailable = false
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
+    let managesServices = ListenerLaunch.current?.installed == true
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var keyboardStatus: SMAppService.Status = .notRegistered
     private(set) var keyboardReady = false
@@ -101,6 +102,8 @@ final class AppState {
     private(set) var mouseStatus: MouseMotionMonitor.Status = .disabled
     @ObservationIgnored private let nativeDrag: NativeDragController
     @ObservationIgnored private var sleeping = false
+    @ObservationIgnored private var otherLaunches: NSKeyValueObservation?
+    @ObservationIgnored private var legacyPeers: Set<pid_t> = []
     @ObservationIgnored private let keyboardConnection: KeyboardConnection
     @ObservationIgnored private let pipeline: TouchPipeline
     @ObservationIgnored private lazy var inputFilter = InputFilter(handlePress: pipeline.handlePress,
@@ -227,10 +230,16 @@ final class AppState {
         connection.observeReadiness { [weak self] ready in
             DispatchQueue.main.async { self?.keyboardReady = ready }
         }
-        if ProcessInfo.processInfo.arguments.contains("--register-universal-keyboard") {
-            setKeyboardService(enabled: true)
+        if managesServices {
+            // Refresh from the installed path even when Settings stays closed.
+            if ProcessInfo.processInfo.arguments.contains("--register-universal-keyboard") {
+                setKeyboardService(enabled: true)
+            }
+            refreshLoginItemStatus()
         } else {
-            refreshKeyboardService()
+            // An isolated test can talk to the already approved helper, but must
+            // never ask Service Management about either registration.
+            keyboardConnection.start()
         }
         nativeDrag.didRestoreWhileInactive = { [weak self] in self?.refreshStatus() }
         deviceFocus.observe(pipeline: pipeline, hover: handoff) { [weak self, weak handoff] change in
@@ -248,6 +257,11 @@ final class AppState {
                 if returned && !self.sleeping { self.hoverController.pointerReturned(revision: revision) }
             }
         }
+        // The runningApplications observer also includes accessory apps.
+        otherLaunches = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.checkLegacyListeners() }
+        }
+        checkLegacyListeners()
         reloadConfig()
         if !isAccessibilityTrusted { Accessibility.request() }
 
@@ -315,6 +329,7 @@ final class AppState {
     var launchAtLogin: Bool {
         get { loginItemStatus == .enabled || loginItemStatus == .requiresApproval }
         set {
+            guard managesServices else { return }
             do {
                 if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                 lastError = nil
@@ -341,7 +356,7 @@ final class AppState {
     }
 
     func setKeyboardService(enabled: Bool) {
-        let service = KeyboardConnection.service
+        guard let service = KeyboardConnection.service else { return }
         do {
             if enabled {
                 if service.status != .enabled && service.status != .requiresApproval { try service.register() }
@@ -363,7 +378,7 @@ final class AppState {
     }
 
     private func refreshKeyboardService(force: Bool = false) {
-        let status = KeyboardConnection.service.status
+        guard let status = KeyboardConnection.service?.status else { return }
         guard force || keyboardStatus != status else { return }
         keyboardStatus = status
         if status == .enabled { keyboardConnection.start() }
@@ -404,6 +419,8 @@ final class AppState {
     }
 
     private func refreshLoginItemStatus() {
+        // Even a status read can rebind a shared login item to the caller.
+        guard managesServices else { return }
         let status = SMAppService.mainApp.status
         if status != loginItemStatus { loginItemStatus = status }
         refreshKeyboardService()
@@ -442,7 +459,23 @@ final class AppState {
         return editor.excludedBundleIDs.contains(frontmostBundleID)
     }
 
-    private var gesturesEnabled: Bool { isEnabled && hasUsableConfig }
+    private func checkLegacyListeners() {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: KeyboardBridge.application)
+            .filter { $0.processIdentifier != getpid() && !$0.isTerminated }
+        guard !apps.isEmpty || !legacyPeers.isEmpty else { return }
+        let legacy = apps.filter { legacyPeers.contains($0.processIdentifier) || ListenerLease.signedLegacyCopy($0) }
+        let ids = Set(legacy.map(\.processIdentifier))
+        guard legacyPeers != ids else { return }
+        let previous = legacyPeers
+        legacyPeers = ids
+        // Cancel queued actions and suspend capture until the old listener
+        // actually exits, even if it refuses the quit request.
+        sync()
+        for app in legacy where !previous.contains(app.processIdentifier) { _ = app.terminate() }
+        if ids.isEmpty { refreshLoginItemStatus() }
+    }
+
+    private var gesturesEnabled: Bool { isEnabled && hasUsableConfig && legacyPeers.isEmpty }
     private var inputActive: Bool { gesturesEnabled && isAccessibilityTrusted && !sleeping }
 
     private func stopHover() {
@@ -486,7 +519,7 @@ final class AppState {
                                                (hoverFocus.enabled || hasFocusedShortcut))
         syncNativeDrag()
         syncInputFilter(enabled: settings.capturesClicks)
-        monitoring.setListening(settings.needsTouchFrames || isSettingsOpen)
+        monitoring.setListening(legacyPeers.isEmpty && (settings.needsTouchFrames || isSettingsOpen))
     }
 
     private func syncInputFilter(enabled: Bool) {

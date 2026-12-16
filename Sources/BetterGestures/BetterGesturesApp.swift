@@ -1,6 +1,31 @@
 import SwiftUI
 
 @main
+enum BetterGesturesMain {
+    @MainActor static func main() {
+        // SwiftUI constructs AppState before applicationDidFinishLaunching.
+        // Acquire ownership before constructing *any* scene or input machinery.
+        do {
+            guard let launch = ListenerLaunch.current else {
+                FileHandle.standardError.write(Data("Use the installed app or launch a test copy with --test-candidate.\n".utf8))
+                return
+            }
+            guard let lease = try ListenerLease.acquire(in: launch.directory) else {
+                FileHandle.standardError.write(Data("BetterGestures listener lock is already held.\n".utf8))
+                return
+            }
+            guard !ListenerLease.hasExistingListener() else {
+                FileHandle.standardError.write(Data("Another BetterGestures listener is already running.\n".utf8))
+                return
+            }
+            withExtendedLifetime(lease) { BetterGesturesApp.main() }
+        } catch {
+            FileHandle.standardError.write(Data("BetterGestures cannot secure exclusive access: \(error)\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+    }
+}
+
 struct BetterGesturesApp: App {
     @State private var state = AppState()
     @AppStorage(MenuBarPreference.showIconKey) private var showsMenuBarIcon = true

@@ -5,7 +5,10 @@ import os
 /// One authenticated connection owns the virtual keyboard for the lifetime of the app.
 /// Only connection setup is retried. A failed shortcut is never sent a second time.
 final class KeyboardConnection: @unchecked Sendable {
-    static var service: SMAppService { .daemon(plistName: KeyboardBridge.plist) }
+    static var service: SMAppService? {
+        guard ListenerLaunch.current?.installed == true else { return nil }
+        return .daemon(plistName: KeyboardBridge.plist)
+    }
     static let log = Logger(subsystem: DebugLogger.subsystem, category: "universal-keyboard")
     private static let requirement = KeyboardBridge.requirement(for: KeyboardBridge.service)
 
@@ -38,7 +41,8 @@ final class KeyboardConnection: @unchecked Sendable {
     }
 
     private static func makeSignedConnection() -> NSXPCConnection? {
-        guard let requirement, service.status == .enabled else { return nil }
+        guard let requirement, let launch = ListenerLaunch.current else { return nil }
+        if launch.installed && service?.status != .enabled { return nil }
         let link = NSXPCConnection(machServiceName: KeyboardBridge.service, options: .privileged)
         link.setCodeSigningRequirement(requirement)
         return link

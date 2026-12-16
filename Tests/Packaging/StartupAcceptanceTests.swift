@@ -203,6 +203,46 @@ struct StartupAcceptanceTests {
         } catch is StartupFailure {}
     }
 
+    static func loginItems() throws {
+        let daily = "/Users/test/Applications/BetterGestures.app"
+        let uuid = UUID().uuidString
+        func row(_ path: String, _ flags: String = "enabled") -> String {
+            """
+             #6:
+                     UUID: \(uuid)
+              Disposition: [\(flags), allowed, notified] (0xb)
+               Identifier: 2.dev.ozberk.BetterGestures
+                      URL: \(path)
+            Bundle Identifier: dev.ozberk.BetterGestures
+            """
+        }
+        let header = """
+         Records for UID -2 : system
+        \(row(daily))
+         Records for UID 501 : user
+         #1:
+            Identifier: unrelated
+
+        """
+        func read(_ contents: String) throws -> LoginItemSnapshot {
+            try LoginItemSnapshot.parse(contents, uid: 501, home: "/Users/test")
+        }
+        let before = try read(header + row("/Users/501/Applications/BetterGestures.app"))
+        check(before.path == daily && before.enabled == true, "Normalize only the current UID")
+        try read(header + row(daily)).check(daily: daily, prior: before)
+        let absent = try read(header)
+        check(absent.path == nil, "Do not reuse system login items")
+        try absent.check(daily: daily, prior: absent)
+        for bad in [header + row("/Users/501/build.noindex/BetterGestures.app"),
+                    header + row(daily, "disabled"), header, "", header + row(daily) + "\n" + row(daily),
+                    header + row(daily, "unknown"), header + row(daily).replacingOccurrences(of: uuid, with: UUID().uuidString)] {
+            do {
+                try read(bad).check(daily: daily, prior: before)
+                check(false, "Login registration change or unreadable snapshot accepted")
+            } catch is StartupFailure {}
+        }
+    }
+
     static func main() {
         do {
             try readiness()
@@ -210,6 +250,7 @@ struct StartupAcceptanceTests {
             try sessions()
             try interruptedDailyQuit()
             try registrations()
+            try loginItems()
             print("PASS: offline startup readiness, cleanup and daily listener restoration")
         } catch {
             check(false, "Unexpected startup error: \(error)")

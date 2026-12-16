@@ -11,6 +11,12 @@ Local shortcuts with Focus off still use the macOS event stream. [Universal Cont
 
 [Mappings](#local-multitouch-mappings) · [Settings](#settings-window) · [Configuration](#config) · [Updating the app](#update-the-personal-build) · [Development roadmap](docs/architecture-backlog.md#后续开发计划) · [Build history](#previous-builds)
 
+### Build 81 isolates candidate launches and prevents duplicate listeners
+
+The app takes a per-user lock before initializing SwiftUI, touch capture, haptics or hotkeys. A second launch exits before it can process a gesture. The kernel releases the lock on exit. The file stays in Application Support and should be left in place. The installed app checks its login status at startup. A test copy never queries or changes login or helper registrations. It can connect to the installed keyboard helper through the existing authenticated channel.
+
+Startup checks verified the user login item throughout the test. Eight concurrent launches produced one listener. Installed checks covered attempts from both paths. Gesture timings and Settings preview rules are unchanged.
+
 ### Build 80 protects hover and mouse input during a gesture
 
 A delayed mouse event cannot restart a hover that a gesture superseded. New movements keep a separate window lookup budget. Cancelled Settings activations preserve pending focus returns. Mouse button checks now cover middle and side buttons, simultaneous use of the same button across devices and the virtual button used by Universal Control.
@@ -268,7 +274,7 @@ Use this checkout on an Apple Silicon Mac running macOS 15 or later. Build with 
 
 The first build or Universal Control test needs Git and network access to fetch the pinned Karabiner client headers into `build.noindex/dependencies/`. [The helper builder](Support/UniversalControl/build.zsh) reads the selected source trees from that commit. It does not install a driver or register a system service.
 
-1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. If you launched the app directly from this directory, quit it first or choose a separate `APP_BUILD_DIR`.
+1. Open Terminal in the repository and run `make app`. The signed application is written to `build.noindex/BetterGestures.app`. Use [signed startup verification](#signed-startup-check) to run a test copy before installation.
 2. Quit BetterGestures from its menu. If the installed copy has a hidden menu bar icon, run `make stop` and wait for it to exit. Run `make install-built` to install that signed bundle into `~/Applications`. If you used a separate `APP_BUILD_DIR` in step 1, pass the same directory to `make install-built`.
 3. Open `~/Applications/BetterGestures.app`. Grant that copy access in **System Settings → Privacy & Security → Accessibility**. The menu bar icon is visible by default.
 
@@ -288,7 +294,11 @@ The publisher preserves the source app directory's access permissions even under
 
 Run `make verify` in a logged-in desktop session with a valid existing configuration, enabled gestures, a connected trackpad and Accessibility access. A foreground app on the exclusion list can prevent the listener from becoming ready. Choose a time when a short pause in gesture handling is acceptable.
 
-The [startup verifier](Support/StartupAcceptance.swift) opens the signed candidate through LaunchServices. It checks the process and executable paths, the reported binding count, a detected device and the enabled session event tap. All readiness conditions must persist for three seconds. It consumes new device reports throughout that interval. A stopped listener, empty scan or changed binding count fails the check even if a later report in the same sample shows recovery. It then requests a normal quit and checks that the configuration bytes are unchanged. It generates no test gestures.
+The [startup verifier](Support/StartupAcceptance.swift) opens the signed candidate through LaunchServices with `--test-candidate`. It checks the process and executable paths, the reported binding count, a detected device and the enabled session event tap. All readiness conditions must persist for three seconds. It consumes new device reports throughout that interval. A stopped listener, empty scan or changed binding count fails the check even if a later report in the same sample shows recovery. It then requests a normal quit and checks that the configuration bytes are unchanged. It generates no test gestures.
+
+From build 81, ordinary launches require the personal installation or, if absent, `/Applications/BetterGestures.app`. For a separate interactive trial after quitting the installed listener, use `open "$output/BetterGestures.app" --args --test-candidate --settings`. Quit the candidate before reopening the daily app. The General pane reserves registration controls for the installed app. Avoid launching historical builds that predate the guard in the daily account.
+
+For any desktop trial, check the current user's BetterGestures entry in `sfltool dumpbtm` before testing, while the candidate runs and after restoration. The verifier compares the UUID, path and enabled state separately from LaunchServices. A missing entry must stay absent. A different path or an unreadable snapshot stops verification. A system-wide entry can have a different path from the user entry. Do not reset the background item database.
 
 A running listener blocks the launch unless `VERIFY_RESTART_DAILY=1` is set and the listener belongs to `~/Applications/BetterGestures.app`. With that option, the verifier attempts to restore the daily app even after a failed candidate check. A background listener resumes with the app’s login launch behavior so hiding the menu icon does not open Settings. The verifier checks the LaunchServices default in fresh processes before and after the run. It can remove a newly registered test path only if the candidate has exited and its executable still matches the original file identity. It preserves pre-existing registrations. Restoration failure prevents a full pass.
 
@@ -296,7 +306,7 @@ Each attempt has its own `<APP_BUILD_DIR>/validation/build-<number>/verify.*` di
 
 ## Roll back
 
-The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 80 rotated the complete build 79 into the slot. Check the stored version before restoring it.
+The rollback slot at `~/Applications/.bettergestures-rollback.noindex/BetterGestures.app` holds the previous healthy installation. On December 12, 2026, build 56 replaced the fixed build 36 copy. Installing build 81 rotated the complete build 80 into the slot. Check the stored version before restoring it.
 
 Build, verification, release, installation and rollback commands reject output destinations inside the daily rollback directory before staging files there. This also covers paths reached through directory symlinks.
 
@@ -485,7 +495,7 @@ The optional `tuning` section overrides thresholds; missing fields keep their de
 
 The local build script selects an Apple Development signing identity by default. Use `SIGN_IDENTITY="<name or SHA-1>" make app` to select another identity or `SIGN_IDENTITY=- make app` for ad-hoc signing. A change in the designated requirement can require a new Accessibility grant. Verify access on the copy you actually launch.
 
-From build 57 onward, ordinary launches ignore the old `debug` preference. To diagnose a single session, quit the existing listener first. Launch the chosen signed app with `open -W --stdout /dev/stdout --stderr /dev/stderr "/path/to/BetterGestures.app" --args --debug`. Quit and reopen normally to stop. The diagnostic stream includes raw touch data. Keep it private. `make debug` builds **and installs** the checkout, so avoid that target for an independent candidate.
+From build 57 onward, ordinary launches ignore the old `debug` preference. To diagnose a single session, quit the existing listener first. Launch the installed app with `open -W --stdout /dev/stdout --stderr /dev/stderr "$HOME/Applications/BetterGestures.app" --args --debug`. For a separate build 81 or later test copy, use its path and pass `--args --test-candidate --debug`. Quit and reopen normally to stop. The diagnostic stream includes raw touch data. Keep it private. `make debug` builds **and installs** the checkout, so avoid that target for an independent candidate.
 
 Builds 57 and later send quick successes to Live history without formatting a routine system log entry. Failures, unusual close outcomes and operations taking at least 100 ms from recognition through dispatch or during focus return retain a summary. The stage identifies the last synchronous step, which may be waiting on other queues. A dash means a stage was not reached. `delivery=` measures time through the prepared action, not receipt by another app. `return=` covers later focus handling. Diagnostic timestamps can overlap. The [pipeline benchmark](Support/FocusAcceptance/README.md#pipeline-comparison) measures actual Receiver entry separately. Build 56 still logs routine dispatch details.
 

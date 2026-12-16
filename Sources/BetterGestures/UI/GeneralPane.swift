@@ -130,26 +130,31 @@ struct GeneralPane: View {
 
             Section("Universal Control") {
                 LabeledContent("Karabiner virtual keyboard") {
-                    switch state.keyboardStatus {
-                    case .enabled:
-                        if state.keyboardReady {
-                            Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
-                        } else {
-                            Label("Waiting for keyboard", systemImage: "clock").foregroundStyle(.secondary)
+                    if state.managesServices {
+                        switch state.keyboardStatus {
+                        case .enabled:
+                            if state.keyboardReady {
+                                Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                            } else {
+                                Label("Waiting for keyboard", systemImage: "clock").foregroundStyle(.secondary)
+                            }
+                            Button("Remove Helper") { state.setKeyboardService(enabled: false) }
+                        case .requiresApproval:
+                            Button("Open Login Items for Approval") { state.openLoginItemsSettings() }
+                            Button("Remove Helper") { state.setKeyboardService(enabled: false) }
+                        default:
+                            Button("Enable Helper") { state.setKeyboardService(enabled: true) }
                         }
-                        Button("Remove Helper") { state.setKeyboardService(enabled: false) }
-                    case .requiresApproval:
-                        Button("Open Login Items for Approval") { state.openLoginItemsSettings() }
-                        Button("Remove Helper") { state.setKeyboardService(enabled: false) }
-                    default:
-                        Button("Enable Helper") { state.setKeyboardService(enabled: true) }
+                    } else {
+                        Text(state.keyboardReady ? "Connected to installed helper" : "Managed by installed app")
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Text(state.hoverFocus.enabled
                      ? "With the helper enabled, keyboard focus follows the pointer in both directions after the Focus delay. This uses virtual mouse button 8 only if the keyboard is still on the previous device."
                      : "Shortcuts follow the keyboard. With Focus on, a gesture can move keyboard focus to the other device using virtual mouse button 8. If the transfer fails, the shortcut is skipped.")
                     .font(.callout).foregroundStyle(.secondary)
-                if state.hoverFocus.enabled && state.keyboardStatus == .enabled {
+                if state.hoverFocus.enabled && (state.keyboardStatus == .enabled || state.keyboardReady) {
                     switch state.mouseStatus {
                     case .permissionRequired:
                         Text("External mouse movement on another device requires Input Monitoring access.")
@@ -163,14 +168,18 @@ struct GeneralPane: View {
             }
 
             Section("Startup") {
-                Toggle("Launch at login", isOn: $state.launchAtLogin)
-                    .toggleStyle(.switch)
-                if state.loginItemStatus == .requiresApproval {
-                    HStack {
-                        Text("Waiting for approval in System Settings").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Open Login Items") { state.openLoginItemsSettings() }
+                if state.managesServices {
+                    Toggle("Launch at login", isOn: $state.launchAtLogin)
+                        .toggleStyle(.switch)
+                    if state.loginItemStatus == .requiresApproval {
+                        HStack {
+                            Text("Waiting for approval in System Settings").foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Open Login Items") { state.openLoginItemsSettings() }
+                        }
                     }
+                } else {
+                    Text("Launch at login is managed by the installed app.").foregroundStyle(.secondary)
                 }
                 if let error = state.lastError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
