@@ -261,24 +261,29 @@ static void serviceCallback(void *refcon, io_iterator_t iterator) {
     if (changed && changedHandler && refcon) changedHandler(changedContext);
 }
 
-void MTBObserveDeviceChanges(MTBDevicesChangedHandler handler, void *context) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        changedHandler = handler;
-        changedContext = context;
-        IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
-        if (!port) return;
-        IONotificationPortSetDispatchQueue(port, dispatch_get_main_queue());
+static bool observeService(IONotificationPortRef port, const io_name_t kind, io_iterator_t *iterator) {
+    CFMutableDictionaryRef matching = IOServiceMatching("AppleMultitouchDevice");
+    return matching && IOServiceAddMatchingNotification(port, kind, matching, serviceCallback,
+                                                        (void *)1, iterator) == KERN_SUCCESS && *iterator;
+}
 
-        io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL;
-        // refcon is NULL on the first drain: no handler call for devices already present.
-        IOServiceAddMatchingNotification(port, kIOFirstMatchNotification,
-                                         IOServiceMatching("AppleMultitouchDevice"),
-                                         serviceCallback, (void *)1, &added);
-        if (added) serviceCallback(NULL, added);
-        IOServiceAddMatchingNotification(port, kIOTerminatedNotification,
-                                         IOServiceMatching("AppleMultitouchDevice"),
-                                         serviceCallback, (void *)1, &removed);
-        if (removed) serviceCallback(NULL, removed);
-    });
+bool MTBObserveDeviceChanges(MTBDevicesChangedHandler handler, void *context) {
+    if (!handler || changedHandler) return false;
+    IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
+    if (!port) return false;
+    io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL;
+    if (!observeService(port, kIOFirstMatchNotification, &added) ||
+        !observeService(port, kIOTerminatedNotification, &removed)) {
+        if (added) IOObjectRelease(added);
+        if (removed) IOObjectRelease(removed);
+        IONotificationPortDestroy(port);
+        return false;
+    }
+    changedHandler = handler;
+    changedContext = context;
+    IONotificationPortSetDispatchQueue(port, dispatch_get_main_queue());
+    // Arm both iterators without announcing devices already present.
+    serviceCallback(NULL, added);
+    serviceCallback(NULL, removed);
+    return true;
 }

@@ -61,10 +61,12 @@ verifyPair() {
     unpacked=$(mktemp -d "$work/unpack.XXXXXXXX")
     ditto -x -k "$archive" "$unpacked"
     local -a entries=("$unpacked"/*(DN))
-    [[ $#entries == 1 && ${entries[1]:t} == BetterGestures.app && -d $entries[1] && ! -L $entries[1] &&
-       -x "$unpacked/BetterGestures.app/Contents/MacOS/BetterGestures" ]] || fail "Invalid archived app: $archive"
-    diff -qr "$app" "$unpacked/BetterGestures.app" >/dev/null
-    codesign --verify --deep --strict "$app"
+    [[ $#entries == 1 && ${entries[1]:t} == BetterGestures.app && -d $entries[1] && ! -L $entries[1] ]] ||
+        fail "Invalid archived app: $archive"
+    xcrun swift Support/publish-app.swift --manifest "$app" > "$unpacked/original.json"
+    xcrun swift Support/publish-app.swift --manifest "$unpacked/BetterGestures.app" > "$unpacked/archived.json"
+    [[ -s "$unpacked/original.json" ]] && cmp -s "$unpacked/original.json" "$unpacked/archived.json" ||
+        fail "Archived contents or permissions differ from the signed app: $archive"
     spctl --assess --type execute "$app"
 }
 
@@ -103,16 +105,22 @@ selectLatest() {
 }
 
 verifyReuse() {
-    local candidate=$1
+    local candidate=$1 name original fresh
     verifyPair "$pair" "$BUILD"
     # Only strip disposable copies so notarization timestamps can differ on a retry.
-    cp "$pair/BetterGestures.app/Contents/MacOS/BetterGestures" "$work/saved-code"
-    cp "$candidate/Contents/MacOS/BetterGestures" "$work/new-code"
-    /usr/bin/codesign --remove-signature "$work/saved-code"
-    /usr/bin/codesign --remove-signature "$work/new-code"
-    if ! cmp -s "$work/saved-code" "$work/new-code" || [[ $(<"$pair/build-inputs.sha256") != "$inputs" ]]; then
+    [[ $(<"$pair/build-inputs.sha256") == "$inputs" ]] ||
         fail "Release $VERSION build $BUILD has different or unverifiable build inputs"
-    fi
+    for name in BetterGestures BetterGesturesKeyboard BetterGesturesDrag; do
+        original="$pair/BetterGestures.app/Contents/MacOS/$name"
+        fresh="$candidate/Contents/MacOS/$name"
+        [[ -e $original || -e $fresh ]] || continue
+        cp "$original" "$work/saved-code"
+        cp "$fresh" "$work/new-code"
+        /usr/bin/codesign --remove-signature "$work/saved-code"
+        /usr/bin/codesign --remove-signature "$work/new-code"
+        cmp -s "$work/saved-code" "$work/new-code" ||
+            fail "Release $VERSION build $BUILD has different or unverifiable build inputs ($name)"
+    done
     print "Reusing verified release $pair"
 }
 

@@ -15,8 +15,35 @@ using namespace std::chrono_literals;
 namespace {
 // All commands run on the helper's serial queue. The driver signals readiness
 // on its own thread. A reconnect must never replay a previous gesture.
-std::atomic<bool> ready(false);
 std::unique_ptr<service::client> device;
+
+// A driver reset can revoke readiness without closing the service socket.
+// Connection callbacks and the serial report queue share the next retry time.
+struct KeyboardState {
+    using Clock = std::chrono::steady_clock;
+    std::atomic<bool> ready{false};
+    std::atomic<Clock::time_point> retryAfter{Clock::time_point::max()};
+
+    void connected(Clock::time_point now) {
+        ready = false;
+        retryAfter = now + 2s;
+    }
+    void closed() {
+        retryAfter = Clock::time_point::max();
+        ready = false;
+    }
+    bool needsRetry(Clock::time_point now) {
+        auto deadline = retryAfter.load();
+        return !ready && now >= deadline && retryAfter.compare_exchange_strong(deadline, now + 2s);
+    }
+};
+KeyboardState keyboard;
+
+void initializeKeyboard(service::client& client) {
+    service::virtual_hid_keyboard_parameters params;
+    params.set_country_code(pqrs::hid::country_code::us);
+    client.async_virtual_hid_keyboard_initialize(params, true);
+}
 
 struct FocusPointer {
     using Clock = std::chrono::steady_clock;
@@ -78,34 +105,35 @@ bool chord(uint16_t usage, uint8_t modifiers, bool function, Submit submit, Dela
 }
 
 bool keyboardStart() {
-    if (device) return true;
     try {
+        if (device) {
+            if (keyboard.needsRetry(KeyboardState::Clock::now())) initializeKeyboard(*device);
+            return true;
+        }
         pqrs::dispatcher::extra::initialize_shared_dispatcher(
             pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
         auto client = std::make_unique<service::client>();
         // The library reconnects the socket itself. Initialize this client's
         // keyboard on every new connection, including after a daemon restart.
         client->connected.connect([sender = client.get()] {
-            ready = false;
+            keyboard.connected(KeyboardState::Clock::now());
             pointer.ready = false;
-            service::virtual_hid_keyboard_parameters params;
-            params.set_country_code(pqrs::hid::country_code::us);
-            sender->async_virtual_hid_keyboard_initialize(params);
+            initializeKeyboard(*sender);
             if (pointer.enabled) sender->async_virtual_hid_pointing_initialize();
         });
-        client->closed.connect([] { ready = false; pointer.ready = false; });
-        client->virtual_hid_keyboard_ready.connect([](bool value) { ready = value; });
+        client->closed.connect([] { keyboard.closed(); pointer.ready = false; });
+        client->virtual_hid_keyboard_ready.connect([](bool value) { keyboard.ready = value; });
         client->virtual_hid_pointing_ready.connect([](bool value) { pointer.ready = value && pointer.enabled; });
         client->async_start();
         device = std::move(client);
         return true;
     } catch (...) {
-        ready = false;
+        keyboard.ready = false;
         return false;
     }
 }
 
-bool keyboardReady() { return ready.load(); }
+bool keyboardReady() { return keyboard.ready.load(); }
 
 void enableFocusPointer(bool enabled) {
     if (!pointer.needsUpdate(enabled, FocusPointer::Clock::now()) || !device) return;
@@ -120,7 +148,7 @@ void enableFocusPointer(bool enabled) {
 bool focusPointerReady() { return pointer.enabled && pointer.ready; }
 
 bool requestRemoteFocus() {
-    if (!device || !ready || !focusPointerReady()) return false;
+    if (!device || !keyboardReady() || !focusPointerReady()) return false;
     // Don't issue a side button while a physical mouse press is in progress.
     for (unsigned i = 0; i < 8; ++i) {
         if (CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, static_cast<CGMouseButton>(i))) return false;
@@ -128,7 +156,7 @@ bool requestRemoteFocus() {
     try {
         focusPulse([](const auto& r) { device->async_post_report(r); },
                    [](auto t) { std::this_thread::sleep_for(t); });
-        return ready && focusPointerReady();
+        return keyboardReady() && focusPointerReady();
     } catch (...) {
         try { device->async_virtual_hid_pointing_reset(); } catch (...) {}
         return false;
@@ -137,12 +165,12 @@ bool requestRemoteFocus() {
 
 bool keyboardPost(uint16_t usage, uint8_t modifiers, bool function,
                   bool (^afterFn)(void) __attribute__((noescape))) {
-    if (!device || !ready || !usage || modifiers > 15) return false;
+    if (!device || !keyboardReady() || !usage || modifiers > 15) return false;
     try {
         return chord(usage, modifiers, function,
                      [](const auto& r) { device->async_post_report(r); },
                      [](auto t) { std::this_thread::sleep_for(t); },
-                     [afterFn] { return ready.load() && afterFn(); }) && ready.load();
+                     [afterFn] { return keyboardReady() && afterFn(); }) && keyboardReady();
     } catch (...) {
         try { device->async_virtual_hid_keyboard_reset(); } catch (...) {}
         return false;

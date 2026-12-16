@@ -17,10 +17,18 @@ struct UniversalKeyboard: Sendable {
         return ShortcutSender(prepare: { action, context, deadline in
             guard let state = focus() else { return { .deviceUnknown } }
             func prepareLocal(requiring input: DeviceFocus) -> ShortcutSender.Prepared {
-                let post = local.prepare(action, context, deadline)
+                let ownsInput: @Sendable () -> Bool = { focus()?.contains(input) == false }
+                var localContext = context
+                if input == .keyboard {
+                    localContext.localDeviceIsCurrent = { ownsInput() && context.isCurrent() }
+                } else {
+                    localContext.localDeviceIsCurrent = ownsInput
+                }
+                let post = local.prepare(action, localContext, deadline)
                 return {
                     // The device state can change before its notification runs.
-                    guard focus()?.contains(input) == false else { return .cancelled }
+                    guard ownsInput() else { return .cancelled }
+                    guard context.isCurrent() else { return context.cancellation }
                     return post()
                 }
             }
@@ -91,21 +99,64 @@ struct UniversalKeyboard: Sendable {
 /// One notification registration per app. A transition also retires old
 /// window captures and pending focus returns without resetting finger tracking.
 final class DeviceFocusMonitor: Sendable {
-    private let token: Int32
+    typealias Register = @Sendable (@escaping @Sendable () -> Void) -> Int32?
+    private let token = OSAllocatedUnfairLock<Int32?>(initialState: nil)
+    private let register: Register
+    private let unregister: @Sendable (Int32) -> Void
+    private let read: @Sendable (Int32) -> DeviceFocus?
     private let onChange = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    @MainActor private var retry = RetryDelay()
 
-    init() {
-        let callback = onChange
-        var value: Int32 = -1
-        let status = notify_register_dispatch(DeviceFocus.name(uid: getuid()), &value, .global(qos: .userInteractive)) { _ in
-            callback.withLock { $0 }?()
-        }
-        token = status == NOTIFY_STATUS_OK ? value : -1
+    @MainActor
+    init(register: @escaping Register = DeviceFocusMonitor.subscribe,
+         unregister: @escaping @Sendable (Int32) -> Void = { notify_cancel($0) },
+         read: @escaping @Sendable (Int32) -> DeviceFocus? = DeviceFocus.read,
+         now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        self.register = register
+        self.unregister = unregister
+        self.read = read
+        poll(at: now)
     }
 
-    deinit { if token >= 0 { notify_cancel(token) } }
+    private static func subscribe(_ callback: @escaping @Sendable () -> Void) -> Int32? {
+        var value: Int32 = -1
+        let status = notify_register_dispatch(DeviceFocus.name(uid: getuid()), &value, .global(qos: .userInteractive)) { _ in
+            callback()
+        }
+        return status == NOTIFY_STATUS_OK && value >= 0 ? value : nil
+    }
 
-    func current() -> DeviceFocus? { DeviceFocus.read(token: token) }
+    deinit { if let value = token.withLock({ $0 }) { unregister(value) } }
+
+    func current() -> DeviceFocus? {
+        token.withLock { value in value.flatMap(read) }
+    }
+
+    /// Reuse the status timer. Never wait for registration on an input thread.
+    /// Deliver loss before reacquiring the token, even on a fast reconnect.
+    @MainActor
+    func poll(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard retry.canAttempt(at: now) else { return }
+        // Recover a missed notification or a transient unreadable sample
+        // without replacing a working subscription. The observer deduplicates.
+        if current() != nil { refresh(); return }
+        if let stale = token.withLock({ value in defer { value = nil }; return value }) {
+            refresh()
+            unregister(stale)
+        }
+        guard let fresh = register({ [weak self] in self?.refresh() }) else {
+            retry.failed(at: now)
+            return
+        }
+        guard read(fresh) != nil else {
+            unregister(fresh)
+            retry.failed(at: now)
+            return
+        }
+        token.withLock { $0 = fresh }
+        retry.reset()
+        refresh()
+    }
 
     func observe(pipeline: TouchPipeline, onChange didChange: @escaping @Sendable (DeviceFocus?) -> Void) {
         let callback = Self.observer(for: pipeline, didChange: didChange) { [weak self] in self?.current() }

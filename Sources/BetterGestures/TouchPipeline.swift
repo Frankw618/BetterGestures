@@ -22,6 +22,7 @@ final class TouchPipeline: @unchecked Sendable {
         var nativeThreeFingerDragEnabled = false
         var overview = OverviewBindings()
         var restoreFocusAfterClose = true
+        var pausedFocusGestures: Set<Gesture> = []
 
         var gesturesEnabled: Bool { enabled && !frontmostExcluded }
         var needsTouchFrames: Bool { gesturesEnabled || debug }
@@ -96,6 +97,10 @@ final class TouchPipeline: @unchecked Sendable {
     }
     private var swipes: [UInt64: SwipeSession] = [:]
     private var awaitingLift: Set<UInt64> = []
+    // An MT rescan may deliver the middle of an existing touch as its first
+    // frame. Only an identifiable device and continuing contact can veto it.
+    private var drainedFrames: [UInt64: TouchFrame] = [:]
+    private var transientIDs: Set<UInt64> = []
     // Switching the key Settings window cancels shortcuts, but an already-started
     // native drag can cross that focus change, including on its very first mouse down.
     private var previewDragDevices: Set<UInt64> = []
@@ -239,8 +244,9 @@ final class TouchPipeline: @unchecked Sendable {
         lock.withLock { dragReleaseHandler = handler }
     }
 
-    func setDragSurfaces(_ surfaces: [UInt64: CGSize]) {
+    func setDragSurfaces(_ surfaces: [UInt64: CGSize], transientIDs: Set<UInt64> = []) {
         lock.withLock {
+            self.transientIDs = transientIDs
             if dragSurfaces != surfaces { stationaryPress.removeAll() }
             dragSurfaces = surfaces
         }
@@ -312,13 +318,36 @@ final class TouchPipeline: @unchecked Sendable {
                 // changed mapping must not suppress an unrelated new device.
                 retiredHolds.removeAll { !matchesPublishedDevice($0) }
                 return
+            case .unassigned(let press):
+                guard press.generation == deviceGeneration, matchesPublishedDevice(press) else { return }
+                // Never replace an identified veto with weaker evidence.
+                guard !retiredHolds.contains(where: {
+                    $0.device == press.device && $0.button == press.button && $0.unassignedNumber == nil
+                }) else { return }
+                rememberRetired(press)
+                // A whole click can occur between two touch frames.
+                recognizer.physicalDrag(deviceID: press.device)
+                stationaryPress[press.device]?.cancel()
+                swipes[press.device]?.blockUntilLift()
+                return
             case .interrupted:
                 buttonContinuity = .unavailable
                 for (device, held) in heldButtons where held.tokens[.left] != nil {
                     stationaryPress[device]?.cancel()
                 }
                 resumed = false
-            case .resumed, .nativeUp:
+            case .nativeUp(let button, let sender, let number, let time):
+                if !retiredHolds.isEmpty {
+                    retiredHolds.removeAll { press in
+                        guard press.button == button, let original = press.unassignedNumber,
+                              (time ?? .infinity) >= (press.eventUptime ?? 0) else { return false }
+                        if !hardwareButtonDown(button) { return true }
+                        guard number > 0, number == original else { return false }
+                        return sender == press.sender || currentSenders?[sender] == press.device
+                    }
+                }
+                resumed = true
+            case .resumed:
                 resumed = true
             }
             if unverifiedButtonHeld(streamResumed: resumed) {
@@ -478,6 +507,11 @@ final class TouchPipeline: @unchecked Sendable {
             lock.unlock()
         }
         guard !drainingDevices else { return nil }
+        if !drainedFrames.isEmpty, let prior = drainedFrames.removeValue(forKey: rawFrame.deviceID),
+           prior.builtIn == rawFrame.builtIn, rawFrame.timestamp >= prior.timestamp,
+           rawFrame.pressedTouches.contains(where: { $0.phase == .touching && prior.pressedIDs.contains($0.id) }) {
+            awaitingLift.insert(rawFrame.deviceID)
+        }
         let unverifiedDown = unverifiedButtonHeld() || stillHeldAfterReset(rawFrame)
         let buttonHeld = physicalButtonHeld(in: rawFrame) || unverifiedDown
         let (frame, transition) = palmFilter.process(rawFrame)
@@ -556,8 +590,13 @@ final class TouchPipeline: @unchecked Sendable {
             var session = swipes[id] ?? SwipeSession()
             let landing = OverviewSwipe(destination: .onContact, fingers: pressed, builtIn: frame.builtIn)
             let onContact = focusAtContact && allowsEarlyOverview && settings.overview.permits(landing)
+            // The recognizer can prove a fourth contact is the palm for this
+            // TipTap before it is safe to change physical click counting.
+            let tipTapPalm = pressed == 4 && frame.builtIn && !session.tracker.interrupted && frame.ignoredPalmID == nil &&
+                recognizer.tipTapFrame(for: frame).ignoredPalmID != nil
             if let entry = session.tracker.process(frame, previous: previous, bindings: settings.overview,
-                                                   blocked: buttonHeld || !results.isEmpty, allowEarly: allowsEarlyOverview && !onContact) {
+                                                   blocked: buttonHeld || !results.isEmpty || tipTapPalm,
+                                                   allowEarly: allowsEarlyOverview && !onContact) {
                 recognizer.consumeSwipe(deviceID: id)
                 let prepared = session.preparation?.take()
                 session.preparation = nil
@@ -579,12 +618,17 @@ final class TouchPipeline: @unchecked Sendable {
             } else if onContact, session.contact == nil {
                 // Both directions have the same target. Capture it immediately,
                 // without consuming the touch, posting a key or moving the pointer.
-                session.preparation?.cancel()
+                let prepared = session.preparation?.take()
                 session.preparation = nil
-                let entry = OverviewSwipeTracker.Entry(landing)
-                session.contact = entry
-                work = dispatcher.reserveOverview(entry, started: started, excluded: settings.excludedBundleIDs,
-                                                  capture: focusOverview)
+                if case .exit = prepared {
+                    session.blockUntilLift()
+                } else {
+                    let entry = OverviewSwipeTracker.Entry(landing)
+                    session.contact = entry
+                    let capture = if case .ready(let ready) = prepared { ready } else { focusOverview }
+                    work = dispatcher.reserveOverview(entry, started: started, excluded: settings.excludedBundleIDs,
+                                                      capture: capture)
+                }
             } else if session.contact == nil, session.preparation == nil, let preflightOverview {
                 let preparation = dispatcher.prepareOverview(started: started, excluded: settings.excludedBundleIDs)
                 session.preparation = preparation
@@ -711,6 +755,11 @@ final class TouchPipeline: @unchecked Sendable {
             dragTracker = NativeDragReleaseTracker()
             retireHeldButtons()
             dispatcher.invalidateActions()
+            // A held physical press already has its own retirement and
+            // release rules, including fresh TipTaps with resting anchors.
+            drainedFrames = frames.filter { id, frame in
+                !frame.pressedIDs.isEmpty && !transientIDs.contains(id) && !retiredHolds.contains { $0.device == id }
+            }
             frames.removeAll()
             reloadLiveLocked()
             return resetRedragLocked()
@@ -766,7 +815,8 @@ final class TouchPipeline: @unchecked Sendable {
                 else { outcome = .pending }
             }
             let event = Event(id: nextID, date: date, gesture: gesture, action: settings.bindings[gesture],
-                              outcome: outcome, timing: GestureTiming(recognition: GestureTiming.elapsed(started, recognizedAt)))
+                              outcome: outcome, timing: GestureTiming(recognition: GestureTiming.elapsed(started, recognizedAt)),
+                              focusPausedByHover: settings.pausedFocusGestures.contains(gesture))
             dispatcher.publish(event, debug: settings.debug)
             if outcome == .pending, let action = event.action {
                 captures.append(dispatcher.reserve(event, action: action, recognizedAt: recognizedAt,

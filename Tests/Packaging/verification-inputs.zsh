@@ -36,25 +36,27 @@ done
 print 'OK: changing build or test inputs during verification prevents a passing manifest'
 
 # Exercise the real verifier's decision to publish PASS without launching an app.
+xcrun swiftc Support/publish-app.swift -o bin/publisher
 cat > bin/make <<'STUB'
 #!/bin/sh
 set -eu
 if [ "$1" = app ]; then
     app="$APP_BUILD_DIR/BetterGestures.app"
-    mkdir -p "$app/Contents/MacOS"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp Support/Info.plist "$app/Contents/"
-    echo "inert sender" > "$app/Contents/MacOS/BetterGestures"
+    for name in BetterGestures BetterGesturesKeyboard BetterGesturesDrag; do
+        cp /usr/bin/true "$app/Contents/MacOS/$name"
+    done
+    echo "fixture" > "$app/Contents/Resources/notice"
+    chmod 644 "$app/Contents/Resources/notice"
+    /usr/bin/codesign --force --sign - "$app"
 fi
-STUB
-cat > bin/codesign <<'STUB'
-#!/bin/sh
-exit 0
 STUB
 cat > bin/xcrun <<'STUB'
 #!/bin/sh
 set -eu
 case "$1" in
-    swift) exit 0 ;;
+    swift) shift 2; exec bin/publisher "$@" ;;
     swiftc)
         while [ "$1" != -o ]; do shift; done
         cp bin/fixture-probe "$2"
@@ -71,11 +73,19 @@ case "$TRIAL" in
     missing) exit 0 ;;
     input) echo modified >> Support/helper.swift ;;
     replacement) echo replacement >> "$1/Contents/MacOS/BetterGestures" ;;
+    mode) chmod 600 "$1/Contents/Resources/notice" ;;
+    nonexec) chmod 644 "$1/Contents/MacOS/BetterGesturesKeyboard" ;;
+    helper) cp /usr/bin/false "$1/Contents/MacOS/BetterGesturesDrag" ;;
+    resource) echo replaced >> "$1/Contents/Resources/notice" ;;
+esac
+# Two valid signatures do not imply that the bundle stayed the same.
+case "$TRIAL" in
+    helper|resource) /usr/bin/codesign --force --sign - "$1" ;;
 esac
 echo '{}' > "$2"
 STUB
-chmod +x bin/{make,codesign,xcrun}
-for trial in crash missing input replacement offline success; do
+chmod +x bin/{make,xcrun}
+for trial in crash missing input replacement mode nonexec helper resource offline success; do
     out="$fixture/$trial"
     verify_args=()
     if [[ $trial == offline ]]; then verify_args+=(--build-only); fi
@@ -86,5 +96,10 @@ for trial in crash missing input replacement offline success; do
         success) [[ $result == 0 && -e "$out/started" && -n $(find "$out" -name PASS) ]] ;;
         *) [[ $result != 0 && -e "$out/started" && -z $(find "$out" -name PASS) ]] ;;
     esac || { print -u2 "Unexpected verification result for $trial"; cat check.log >&2; exit 1; }
+    case $trial in
+        mode|helper|resource) grep -q 'signed bundle or its permissions changed' check.log || { cat check.log >&2; exit 1; } ;;
+        nonexec) grep -q 'Missing executable' check.log || { cat check.log >&2; exit 1; } ;;
+        success) cmp "$out"/validation/build-*/verify.*/bundle-{before,after}.json ;;
+    esac
 done
 print 'OK: only a stable, successful launch publishes PASS and offline builds remain distinct'

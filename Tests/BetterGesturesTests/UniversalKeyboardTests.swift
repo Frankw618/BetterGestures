@@ -308,3 +308,57 @@ struct UniversalKeyboardTests {
         #expect(events.withLock { $0.filter(\.requestsHapticFeedback).count } == 1)
     }
 }
+
+extension UniversalKeyboardTests {
+    @Test @MainActor func statusPollRecoversAMissedNotificationWithoutReplacingTheSubscription() {
+        let value = OSAllocatedUnfairLock<DeviceFocus?>(initialState: .pointer)
+        let states = OSAllocatedUnfairLock(initialState: [DeviceFocus?]())
+        let registrations = OSAllocatedUnfairLock(initialState: 0)
+        let monitor = DeviceFocusMonitor(register: { _ in
+            registrations.withLock { $0 += 1 }
+            return 1
+        }, unregister: { _ in }, read: { _ in value.withLock { $0 } }, now: 0)
+        let pipeline = TouchPipeline(captureAction: { _, _, _ in { .cancelled } }, hardwareButtonDown: { _ in false })
+        monitor.observe(pipeline: pipeline) { state in states.withLock { $0.append(state) } }
+        value.withLock { $0 = nil }
+        monitor.refresh()
+        value.withLock { $0 = [] }
+        monitor.poll(at: 2)
+        monitor.poll(at: 4)
+        #expect(states.withLock { $0 } == [.pointer, nil, []])
+        #expect(registrations.withLock { $0 } == 1)
+    }
+
+    @Test @MainActor func retriesFailedAndUnreadableDeviceRegistrationWithoutDuplicateSubscriptions() {
+        let attempts = OSAllocatedUnfairLock(initialState: Int32(0))
+        let stale = OSAllocatedUnfairLock(initialState: false)
+        let retired = OSAllocatedUnfairLock(initialState: [Int32]())
+        let states = OSAllocatedUnfairLock(initialState: [DeviceFocus?]())
+        let pipeline = TouchPipeline(captureAction: { _,_,_ in { .cancelled } }, hardwareButtonDown: { _ in false })
+        do {
+            let monitor = DeviceFocusMonitor(register: { _ in
+                let id = attempts.withLock { $0 += 1; return $0 }
+                return id == 1 ? nil : id
+            }, unregister: { id in retired.withLock { $0.append(id) } }, read: { id in
+                if id == 2 || (id == 3 && stale.withLock({ $0 })) { return nil }
+                return id == 3 ? .pointer : []
+            }, now: 10)
+            monitor.observe(pipeline: pipeline) { state in states.withLock { $0.append(state) } }
+            #expect(monitor.current() == nil)
+            monitor.poll(at: 11)
+            #expect(attempts.withLock { $0 } == 1)
+            monitor.poll(at: 12)
+            monitor.poll(at: 15)
+            #expect(retired.withLock { $0 } == [2])
+            monitor.poll(at: 16)
+            #expect(monitor.current() == .pointer)
+            monitor.poll(at: 20)
+            #expect(attempts.withLock { $0 } == 3)
+            stale.withLock { $0 = true }
+            monitor.poll(at: 21)
+            #expect(monitor.current() == [])
+            #expect(states.withLock { $0 } == [.pointer, nil, []])
+        }
+        #expect(retired.withLock { $0 } == [2, 3, 4])
+    }
+}

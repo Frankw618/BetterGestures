@@ -30,6 +30,14 @@ struct CloseFocusTrail {
 
     init(target: Window) { expected = target }
 
+    /// The exact AX recipient can be ready before NSWorkspace publishes its
+    /// activation. Only registration can accept that still-visible origin.
+    /// Every later drain must see the actual target app in front.
+    func permitsForeground(_ pid: pid_t?, activatingFrom origin: pid_t? = nil) -> Bool {
+        guard let pid, needsObservation else { return false }
+        return pid == expected.pid || pid == origin
+    }
+
     mutating func interrupt(_ reason: String = "stopped") {
         if interruption == nil { interruption = reason }
     }
@@ -108,19 +116,20 @@ final class CloseFocusContinuity: @unchecked Sendable {
         let windows: [AXUIElement: Window]
     }
 
-    @MainActor private init?(target: Window, elements: CapturedElements, request: Request) {
+    @MainActor private init?(target: Window, elements: CapturedElements, activatingFrom origin: pid_t?, request: Request) {
         let history = OSAllocatedUnfairLock(initialState: CloseFocusTrail(target: target))
         trail = history
         registration = Registration(target: target, elements: elements, trail: history, isCurrent: request.isCurrent)
-        guard registration.install(request) else { return nil }
+        guard registration.install(request, activatingFrom: origin) else { return nil }
     }
 
     static func arm(target: Window, element: AXUIElement?, windows: [AXUIElement: Window],
+                    activatingFrom origin: pid_t?,
                     until deadline: DispatchTime, while isCurrent: @escaping @Sendable () -> Bool) -> CloseFocusContinuity? {
         let captured = CapturedElements(original: element, windows: windows)
         let request = Request(deadline: deadline, isCurrent: isCurrent)
         return request.onMain {
-            CloseFocusContinuity(target: target, elements: captured, request: request)
+            CloseFocusContinuity(target: target, elements: captured, activatingFrom: origin, request: request)
         }
     }
 
@@ -203,7 +212,7 @@ final class CloseFocusContinuity: @unchecked Sendable {
             self.isCurrent = isCurrent
         }
 
-        func install(_ request: Request) -> Bool {
+        func install(_ request: Request, activatingFrom origin: pid_t?) -> Bool {
             guard request.current() else { return false }
             let center = NSWorkspace.shared.notificationCenter
             for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.willSleepNotification,
@@ -244,21 +253,21 @@ final class CloseFocusContinuity: @unchecked Sendable {
             let source = AXObserverGetRunLoopSource(observer)
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             CFRunLoopAddSource(CFRunLoopGetMain(), source, CFRunLoopMode(drainMode))
-            guard drain(request) else { remove(); return false }
+            guard drain(request, activatingFrom: origin) else { remove(); return false }
             return true
         }
 
         /// Drain this AX source only. Running the main default mode here would re-enter UI
         /// actions while the dispatch queue is waiting to consume the previous gesture.
-        func drain(_ request: Request) -> Bool {
+        func drain(_ request: Request, activatingFrom origin: pid_t? = nil) -> Bool {
             guard observer != nil else { return false }
             while request.current() && isCurrent() && trail.withLock({ $0.needsObservation }) {
                 switch CFRunLoopRunInMode(CFRunLoopMode(drainMode), 0, true) {
                 case .handledSource: continue
                 case .timedOut:
-                    return request.current() &&
-                        NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid &&
-                        trail.withLock { $0.needsObservation }
+                    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+                    return request.current() && isCurrent() &&
+                        trail.withLock { $0.permitsForeground(front, activatingFrom: origin) }
                 default: return false
                 }
             }

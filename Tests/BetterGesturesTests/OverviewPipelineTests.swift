@@ -188,6 +188,46 @@ struct OverviewPipelineTests {
         #expect(record.captures.withLock { $0.isEmpty })
     }
 
+    @Test(arguments: [4, 5])
+    func aThreeFingerExitStillBlocksContactFocusOnAddingFingers(count: Int) {
+        let record = Recorder()
+        let queue = DispatchQueue(label: "test.overview-exit")
+        let pipeline = record.pipeline(queue: queue, focusAtContact: true) { _ in .exit }
+        pipeline.apply(.init(enabled: true, frontmostPID: 11, overview: bindings))
+        pipeline.handle(frame(1, 3, builtIn: false))
+        queue.sync {}
+        pipeline.handle(frame(2, count, builtIn: false))
+        pipeline.handle(frame(3, count, 0.02, builtIn: false))
+        #expect(record.captures.withLock { $0.isEmpty })
+        pipeline.handle(frame(4, 0, builtIn: false))
+        pipeline.handle(frame(5, count, builtIn: false))
+        #expect(record.captures.withLock { $0.map(\.destination) } == [.onContact])
+    }
+
+    @Test(arguments: [false, true])
+    func aTipTapWithALatePalmCannotTriggerContactFocus(edgeAfterTap: Bool) {
+        let record = Recorder()
+        let pipeline = record.pipeline(focusAtContact: true)
+        pipeline.apply(.init(enabled: true, bindings: [.twoAnchorTipTapLeft: .commandClick],
+                             frontmostPID: 11, overview: bindings))
+        let anchors = [TouchPoint(id: 3, phase: .touching, x: 0.35, y: 0.72),
+                       TouchPoint(id: 4, phase: .touching, x: 0.48, y: 0.74)]
+        let tap = TouchPoint(id: 5, phase: .touching, x: 0.23, y: 0.64)
+        let palm = TouchPoint(id: 7, phase: .touching, x: 0.98, y: 0.05)
+        func send(_ time: Double, _ contacts: [TouchPoint]) {
+            pipeline.handle(.init(timestamp: time, deviceID: 1, builtIn: true, touches: contacts))
+        }
+        send(0, anchors)
+        if edgeAfterTap { send(0.23, anchors + [tap]) }
+        send(0.24, anchors + [tap, palm])
+        #expect(pipeline.liveSnapshot().frames[1]?.ignoredPalmID == palm.id)
+        #expect(pipeline.latestFrames()[1]?.pressedTouches.count == 4)
+        send(0.28, anchors + [palm])
+        send(0.30, [])
+        #expect(record.captures.withLock { $0.isEmpty })
+        #expect(record.gestures.withLock { $0 } == [.commandClick])
+    }
+
     @Test func preparationIsSingleUseBoundedAndScopedToForegroundAndMode() {
         let dispatcher = GestureActionDispatcher(lifetime: .seconds(1),
             captureAction: { _, _, _ in Issue.record("Unexpected shortcut"); return { .cancelled } },

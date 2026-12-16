@@ -7,6 +7,23 @@
 int main() {
     FocusPointer pointerState;
     const auto now = FocusPointer::Clock::now();
+    KeyboardState keyboardState;
+    assert(!keyboardState.needsRetry(now));
+    keyboardState.connected(now);
+    assert(!keyboardState.needsRetry(now + 1999ms));
+    assert(keyboardState.needsRetry(now + 2s));
+    assert(!keyboardState.needsRetry(now + 3s));
+    keyboardState.ready = true;
+    assert(!keyboardState.needsRetry(now + 60s));
+    keyboardState.ready = false;
+    assert(keyboardState.needsRetry(now + 61s));
+    assert(!keyboardState.needsRetry(now + 62s));
+    keyboardState.closed();
+    assert(!keyboardState.needsRetry(now + 90s));
+    keyboardState.connected(now + 91s);
+    assert(!keyboardState.needsRetry(now + 92s));
+    assert(keyboardState.needsRetry(now + 93s));
+    std::cout << "Verified keyboard initialization after loss of readiness without a disconnect\n";
     assert(!pointerState.needsUpdate(false, now));
     assert(pointerState.needsUpdate(true, now));
     assert(!pointerState.needsUpdate(true, now + 1900ms));

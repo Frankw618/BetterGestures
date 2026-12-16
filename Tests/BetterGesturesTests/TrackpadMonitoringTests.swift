@@ -13,6 +13,7 @@ struct TrackpadMonitoringTests {
         var hasFailedDevices = false
         var active = [TrackpadDevice(id: 1, familyID: 1, builtIn: true, width: 155, height: 95)]
         var starts = 0, drains = 0, retries = 0
+        var registrations = 0, registrationFails = false
         var scheduled: [@MainActor @Sendable () -> Void] = []
         var ids: [UInt64: [[UInt64]]] = [1: [[100, 101]]]
         var maps: [([UInt64: UInt64], UInt64)] = []
@@ -20,7 +21,12 @@ struct TrackpadMonitoringTests {
 
         init(pipeline: TouchPipeline = TouchPipeline()) { self.pipeline = pipeline }
 
-        func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) { change = onChange }
+        func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) -> Bool {
+            registrations += 1
+            if registrationFails { return false }
+            change = onChange
+            return true
+        }
         func start() -> [TrackpadDevice] {
             if isListening { stop() }
             starts += 1
@@ -43,10 +49,10 @@ struct TrackpadMonitoringTests {
         }
         func monitor(filter: InputFilter? = nil) -> TrackpadMonitoring {
             TrackpadMonitoring(source: self, pipeline: pipeline,
-                publishSenders: { senders, generation in
+                publishSenders: { senders, generation, gap in
                     self.maps.append((senders, generation))
-                    filter?.setClickDevices(senders, generation: generation)
-                }, readPaths: { self.ids },
+                    filter?.setClickDevices(senders, generation: generation, gap: gap)
+                }, readPaths: { self.ids }, readMice: { [900] },
                 schedule: { work in self.scheduled.append(work); return DispatchWorkItem {} })
         }
     }
@@ -170,6 +176,29 @@ struct TrackpadMonitoringTests {
         #expect(input.pipeline.latestFrames()[1]?.timestamp == 3)
     }
 
+    @Test func notificationRegistrationRecoversWithBackoffAndReconcilesMissedDevicesOnce() {
+        let input = Devices()
+        let monitor = input.monitor()
+        input.registrationFails = true
+        monitor.observeDeviceChanges(at: 1)
+        monitor.setListening(true, at: 1)
+        monitor.poll(at: 2)
+        #expect(input.registrations == 1 && input.starts == 1)
+        monitor.poll(at: 3)
+        input.registrationFails = false
+        input.active.append(.init(id: 2, familyID: 2, builtIn: false, width: 140, height: 80))
+        monitor.poll(at: 6)
+        #expect(input.registrations == 2 && input.scheduled.isEmpty)
+        monitor.poll(at: 7)
+        monitor.poll(at: 20)
+        monitor.observeDeviceChanges(at: 30)
+        #expect(input.registrations == 3 && input.scheduled.count == 1)
+        input.scheduled.first?()
+        #expect(input.starts == 2 && monitor.devices == input.active)
+        input.change?()
+        #expect(input.scheduled.count == 2)
+    }
+
     @Test func deviceAndHIDRetriesDoNotDrainTheWorkingPad() {
         let input = Devices()
         let monitor = input.monitor()
@@ -260,6 +289,77 @@ struct TrackpadMonitoringTests {
         #expect(pipeline.latestEventID() == 2)
     }
 
+    @Test(arguments: [false, true], [CGMouseButton.left, .right])
+    func aNativePressDuringHIDRecoveryVetoesOnlyTheUnresolvedTrackpad(recovered: Bool, button: CGMouseButton) throws {
+        let actions = OSAllocatedUnfairLock(initialState: [GestureAction]())
+        let held = OSAllocatedUnfairLock(initialState: false)
+        let buttonDown: @Sendable (CGMouseButton) -> Bool = { $0 == button && held.withLock { $0 } }
+        let pipeline = TouchPipeline(captureAction: { action, _, _ in
+            actions.withLock { $0.append(action) }
+            return { .sent }
+        }, hardwareButtonDown: buttonDown)
+        let close = try GestureAction(parsing: "focus+cmd+w")
+        pipeline.apply(.init(enabled: true, bindings: [.twoAnchorTipTapLeft: close]))
+        let filter = InputFilter(handlePress: pipeline.handlePress, observeButtons: pipeline.observeButtons,
+                                 hardwareButtonDown: buttonDown)
+        filter.setCaptureClicks(true)
+        let input = Devices(pipeline: pipeline)
+        input.active.append(.init(id: 2, familyID: 2, builtIn: false, width: 140, height: 80))
+        input.ids = [2: [[200]]]
+        let monitor = input.monitor(filter: filter)
+        monitor.setListening(true, at: 0)
+        let anchors = [0.4, 0.5].enumerated().map { TouchPoint(id: $0, phase: .touching, x: $1, y: 0.55) }
+        let tip = TouchPoint(id: 9, phase: .touching, x: 0.24, y: 0.55)
+        func sample(_ time: Double, device: UInt64 = 1, tap: Bool = false) {
+            pipeline.handle(.init(timestamp: time, deviceID: device, builtIn: device == 1,
+                                  touches: tap ? anchors + [tip] : anchors))
+        }
+        func edge(_ down: Bool, sender: Int64 = 300) throws {
+            let event = try #require(CGEvent(source: nil))
+            event.type = button == .left ? (down ? .leftMouseDown : .leftMouseUp) : (down ? .rightMouseDown : .rightMouseUp)
+            event.setIntegerValueField(try #require(CGEventField(rawValue: 87)), value: sender)
+            event.setIntegerValueField(.mouseEventNumber, value: 9)
+            event.setIntegerValueField(.eventSourceUnixProcessID, value: 0)
+            event.setIntegerValueField(.eventSourceStateID, value: Int64(CGEventSourceStateID.hidSystemState.rawValue))
+            held.withLock { $0 = down }
+            #expect(!filter.shouldDrop(event.type, event))
+        }
+        sample(1.1)
+        sample(1.1, device: 2)
+        // Both a positively identified mouse and another pad keep their
+        // native press. Neither can block a TipTap on the missing pad.
+        for sender: Int64 in [900, 200] {
+            let time = sender == 900 ? 1.4 : 1.6
+            try edge(true, sender: sender)
+            sample(time, tap: true)
+            sample(time + 0.04)
+            try edge(false, sender: sender)
+            #expect(actions.withLock { $0 } == [close])
+            actions.withLock { $0.removeAll() }
+        }
+        try edge(true)
+        if recovered {
+            input.ids[1] = [[300, 301]]
+            monitor.poll(at: 2)
+        }
+        sample(2.1, tap: true)
+        sample(2.15)
+        #expect(actions.withLock { $0.isEmpty })
+        #expect(pipeline.liveSnapshot().heldButtons.isEmpty)
+        sample(2.1, device: 2, tap: true)
+        sample(2.15, device: 2)
+        #expect(actions.withLock { $0 } == [close])
+        try edge(false, sender: recovered ? 301 : 300)
+        sample(2.25, tap: true)
+        sample(2.30)
+        #expect(actions.withLock { $0 } == [close, close])
+        sample(2.5, tap: true)
+        try edge(true)
+        try edge(false)
+        sample(2.55)
+        #expect(actions.withLock { $0 } == [close, close])
+    }
+
     @Test(arguments: [true, false], [true, false])
     func aMissedPressStaysBlockedAcrossWakeAndAnEmptyScan(recoverTapFirst: Bool, wake: Bool) throws {
         let held = OSAllocatedUnfairLock(initialState: true)
@@ -307,7 +407,7 @@ struct TrackpadMonitoringTests {
         sample(4.35)
         #expect(actions.withLock { $0.isEmpty })
         held.withLock { $0 = false }
-        pipeline.observeButtons(.nativeUp)
+        pipeline.observeButtons(.nativeUp(button: .left, sender: 0, number: 0, uptime: nil))
         sample(4.4, tap: true)
         sample(4.45)
         #expect(actions.withLock { $0 } == ["f6"])

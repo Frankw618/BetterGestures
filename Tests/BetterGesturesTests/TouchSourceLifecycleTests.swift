@@ -5,6 +5,53 @@ import Testing
 @testable import BetterGestures
 
 struct TouchSourceLifecycleTests {
+    @Test func twoScansCannotIdentifyTheSamePadByItsTemporaryID() {
+        let pipeline = TouchPipeline()
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [.threeFingerTap: .commandClick]))
+        let fingers = (1...3).map { TouchPoint(id: $0, phase: .touching, x: Double($0) / 4, y: 0.5) }
+        pipeline.setDragSurfaces([:], transientIDs: [1])
+        pipeline.handle(.init(timestamp: 1, deviceID: 1, touches: fingers))
+        pipeline.beginDeviceDrain()
+        pipeline.reset()
+        pipeline.handle(.init(timestamp: 1.01, deviceID: 1, touches: fingers))
+        pipeline.handle(.init(timestamp: 1.05, deviceID: 1, touches: []))
+        #expect(pipeline.latestEventID() == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func continuousContactsCannotRestartATapOrHoldAcrossDeviceRescan(hold: Bool) {
+        let pipeline = TouchPipeline()
+        pipeline.apply(.init(enabled: true, previewing: true, bindings: [hold ? .threeFingerHold : .threeFingerTap: .commandClick]))
+        func sample(_ time: Double, device: UInt64 = 1, _ count: Int = 3, phase: TouchPoint.Phase = .touching) {
+            let fingers = (1...3).prefix(count).map { TouchPoint(id: $0, phase: phase, x: Double($0) / 4, y: 0.5) }
+            pipeline.handle(.init(timestamp: time, deviceID: device, builtIn: true, touches: fingers))
+        }
+        sample(1)
+        sample(1.55)
+        let before = pipeline.latestEventID()
+        #expect(before == (hold ? 1 : 0))
+        pipeline.beginDeviceDrain()
+        pipeline.reset()
+        sample(1.56)
+        if hold { sample(2.12) }
+        sample(hold ? 2.14 : 1.60, 0)
+        #expect(pipeline.latestEventID() == before)
+        // The next independent touch still works with exactly the same IDs.
+        sample(3)
+        if hold { sample(3.56) }
+        sample(hold ? 3.60 : 3.04, 0)
+        #expect(pipeline.latestEventID() == before + 1)
+        sample(4)
+        pipeline.beginDeviceDrain()
+        pipeline.reset()
+        sample(4.01, device: 2)
+        sample(4.01, phase: .making)
+        if hold { sample(4.56, device: 2); sample(4.56) }
+        sample(hold ? 4.60 : 4.05, 0)
+        sample(hold ? 4.60 : 4.05, device: 2, 0)
+        #expect(pipeline.latestEventID() == before + 3)
+    }
+
     @Test func rescanDrainsOldFramesBeforeResetAndKeepsTheNewDevicesFirstFrame() {
         let pipeline = TouchPipeline()
         var starts = 0

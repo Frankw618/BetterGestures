@@ -48,13 +48,15 @@ final class TouchSource: @unchecked Sendable {
         init(_ work: @escaping FrameWork) { self.work = work }
     }
 
-    /// called on the main queue when a device is plugged or unplugged. set it once.
-    func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) {
-        let box = Unmanaged.passRetained(ChangeBox(onChange)).toOpaque()
-        MTBObserveDeviceChanges({ context in
+    /// The bridge owns a single process-lifetime callback only after success.
+    @MainActor func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) -> Bool {
+        let box = Unmanaged.passRetained(ChangeBox(onChange))
+        let installed = MTBObserveDeviceChanges({ context in
             let box = Unmanaged<ChangeBox>.fromOpaque(context!).takeUnretainedValue()
             MainActor.assumeIsolated { box.onChange() }
-        }, box)
+        }, box.toOpaque())
+        if !installed { box.release() }
+        return installed
     }
 
     /// call from the main thread. if already listening, rescans the device list.

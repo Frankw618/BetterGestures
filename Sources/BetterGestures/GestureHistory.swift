@@ -8,6 +8,9 @@ struct GestureEvent: Sendable, Identifiable, Equatable {
     let action: GestureAction?
     var outcome: GestureOutcome
     var timing: GestureTiming
+    // Snapshot the feedback policy at recognition, independently of the
+    // effective route. A later settings change cannot alter this pulse.
+    var focusPausedByHover = false
 
     var recognized: Bool { if case .rejected = outcome { false } else { true } }
     var sent: Bool { outcome.sentShortcut }
@@ -22,7 +25,7 @@ struct GestureEvent: Sendable, Identifiable, Equatable {
         guard sent else { return false }
         switch action {
         case .focusedShortcut, .commandClick: return true
-        case .shortcut: return false
+        case .shortcut: return focusPausedByHover
         }
     }
 }

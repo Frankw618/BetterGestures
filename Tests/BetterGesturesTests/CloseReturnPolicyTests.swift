@@ -1,5 +1,7 @@
+import ApplicationServices
 import Dispatch
 import Testing
+import os
 @testable import BetterGestures
 
 struct CloseReturnPolicyTests {
@@ -11,7 +13,7 @@ struct CloseReturnPolicyTests {
         let completed = Step.perform(permits: { step in
             if step == Step.allCases[index] { allowed = false }
             return true
-        }, prepare: { _ in allowed }, write: { writes.append($0) })
+        }, prepare: { _ in allowed }, write: { writes.append($0); return .success })
         #expect(!completed)
         #expect(writes == Array(Step.allCases.prefix(index)))
         #expect(Policy.canRetryDialogRead(.unconfirmed, writes: writes.count,
@@ -22,6 +24,103 @@ struct CloseReturnPolicyTests {
     let a = Policy.Window(id: 3, pid: 9)
     let b1 = Policy.Window(id: 1, pid: 7)
     let b2 = Policy.Window(id: 2, pid: 7)
+
+    @Test func vanishedWindowStopsBeforePromotingItsOwnerButUnsupportedPanelAttributesDoNot() {
+        typealias Write = PointerWindow.ActivationWrite
+        for failure in [AXError.invalidUIElement, .apiDisabled, .attributeUnsupported, .actionUnsupported,
+                        .notImplemented, .noValue, .cannotComplete] {
+            for failedStep in Write.allCases {
+                var writes: [Write] = []
+                let completed = Write.perform(permits: { _ in true }, write: { step in
+                    writes.append(step)
+                    return step == failedStep ? failure : .success
+                })
+                if failure == .invalidUIElement || failure == .apiDisabled {
+                    #expect(!completed)
+                    #expect(writes.last == failedStep)
+                } else {
+                    #expect(completed)
+                    #expect(writes == Write.allCases)
+                }
+            }
+        }
+    }
+
+    @Test func lateClickOrKeyWhileReadingTheOriginCancelsEvenWhenItStillLooksFocused() {
+        typealias Stamp = CloseWindowEnvironment.InputStamp
+        let before = Stamp(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 0)
+        for after in [Stamp(leftDown: 1, rightDown: 0, otherDown: 0, keyDown: 0),
+                      Stamp(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 1)] {
+            let context = ActionContext(excludedBundleIDs: [], frontmostPID: a.pid,
+                                        requiresOriginalForeground: false, isCurrent: { true })
+            let check = DispatchCheck(context, .now() + .seconds(1))
+            let activated = PointerWindow.ActivationWrite.perform(permits: { _ in
+                CloseWindowCoordinator.unchangedInput(since: before, check: check, read: { after })
+            }, write: { _ in
+                Issue.record("User intervention should cancel the first AX write")
+                return .success
+            })
+            #expect(!activated)
+            #expect(check.outcome(false, otherwise: .focusFailed) == .targetChanged)
+        }
+    }
+
+    @Test func deviceOwnershipIsReadAfterTheLastPreparationOfEachActivationStep() {
+        typealias Write = PointerWindow.ActivationWrite
+        for step in Write.allCases {
+            let local = OSAllocatedUnfairLock(initialState: true)
+            var context = ActionContext(excludedBundleIDs: [], frontmostPID: a.pid,
+                                        requiresOriginalForeground: false, isCurrent: { true })
+            context.localDeviceIsCurrent = { local.withLock { $0 } }
+            let check = DispatchCheck(context, .now() + .seconds(1))
+            var writes = [Write]()
+            let activated = Write.perform(permits: { _ in true }, prepare: { preparing in
+                if preparing == step { local.withLock { $0 = false } }
+                return true
+            }, permitsWrite: check.permitsLocalInput, write: { writes.append($0); return .success })
+            #expect(!activated)
+            #expect(writes == Array(Write.allCases.prefix { $0 != step }))
+            #expect(check.outcome(false, otherwise: .focusFailed) == .cancelled)
+        }
+    }
+
+    @Test func retiringTheReturnWhileValidatingAnInheritedTabNeverSkipsTheFreshTargetCheck() {
+        for retireAt in [0, 1, 2, 3] {
+            for targetStillFocused in [false, true] {
+                let enabled = OSAllocatedUnfairLock(initialState: retireAt != 0)
+                let context = ActionContext(excludedBundleIDs: [], frontmostPID: b2.pid,
+                                            requiresOriginalForeground: false, returnEnabled: { enabled.withLock { $0 } },
+                                            isCurrent: { true })
+                var checks = 0
+                let permitted = Policy.permitsDelivery(context, validateChain: {
+                    if retireAt == 1 { enabled.withLock { $0 = false } }
+                    return context.returnIsCurrent()
+                }, verifyRecipient: {
+                    checks += 1
+                    if retireAt == 2 { enabled.withLock { $0 = false } }
+                    return targetStillFocused
+                }, chainStillValid: {
+                    if retireAt == 3 { enabled.withLock { $0 = false } }
+                    return context.returnIsCurrent()
+                })
+                #expect(checks == 1)
+                #expect(permitted == targetStillFocused)
+            }
+        }
+    }
+
+    @Test func aLiveButContradictoryObserverOrRetiredActionStillCancelsDelivery() {
+        for invalidateAt in [0, 1, 2] {
+            let current = OSAllocatedUnfairLock(initialState: true)
+            let context = ActionContext(excludedBundleIDs: [], frontmostPID: b2.pid,
+                                        requiresOriginalForeground: false, isCurrent: { current.withLock { $0 } })
+            let permitted = Policy.permitsDelivery(context, validateChain: { invalidateAt != 0 }, verifyRecipient: {
+                if invalidateAt == 1 { current.withLock { $0 = false } }
+                return true
+            }, chainStillValid: { invalidateAt != 2 })
+            #expect(!permitted)
+        }
+    }
 
     @Test func visibleWindowOrSurvivingTabKeepsFocusInBothApplications() {
         for origin in [a, b1] {
@@ -47,6 +146,23 @@ struct CloseReturnPolicyTests {
             effect: .closed, clicked: false, pressedKey: false, expired: false) == .restore)
         #expect(Policy.decide(target: b2, origin: a, current: b1, front: nil,
             effect: .closed, clicked: false, pressedKey: false, expired: false) == .wait)
+    }
+
+    @Test func aLaggingWorkspaceDelaysOnlyTheReturnUntilTheReceiverIsInFront() {
+        var trail = CloseFocusTrail(target: b2)
+        #expect(trail.permitsForeground(a.pid, activatingFrom: a.pid))
+        trail.observe(.window(b1))
+        func decide(front: pid_t, clicked: Bool = false, expired: Bool = false) -> Policy.Decision {
+            Policy.decide(target: b2, origin: a, current: b1, front: front,
+                          effect: .closed, clicked: clicked, pressedKey: false, expired: expired)
+        }
+        #expect(!trail.permitsForeground(a.pid))
+        #expect(decide(front: a.pid) == .wait)
+        #expect(decide(front: a.pid, expired: true) == .finish(.unconfirmed))
+        #expect(decide(front: a.pid, clicked: true) == .finish(.userChanged))
+        #expect(trail.permitsForeground(b1.pid) && trail.permitsCompletedClose(current: b1))
+        #expect(decide(front: b1.pid) == .restore)
+        #expect(decide(front: 100) == .finish(.userChanged))
     }
 
     @Test(arguments: [false, true])
@@ -99,7 +215,7 @@ struct CloseReturnPolicyTests {
         let result = CloseWindowEnvironment.focusForReturn(readDialog: {
             writes.count >= afterWrites ? dialog : false
         }) { allowed in
-            Write.perform(permits: { _ in allowed() }, write: { writes.append($0) })
+            Write.perform(permits: { _ in allowed() }, write: { writes.append($0); return .success })
         }
         let expected: [Write] = afterWrites == 1 ? [.makeMain] : [.makeMain, .makeFrontmost]
         #expect(writes == expected)
@@ -121,6 +237,7 @@ struct CloseReturnPolicyTests {
             Write.perform(permits: { _ in allowed() }, write: { step in
                 writes.append(step)
                 if step == .makeMain { focused = b1 }
+                return .success
             })
         }
         #expect(result == .prompt)
@@ -156,7 +273,7 @@ struct CloseReturnPolicyTests {
         #expect(alreadyKey == .restored)
         #expect(reads == 0)
         let activated = CloseWindowEnvironment.focusForReturn(readDialog: readDialog) { dialogAllowsWrite in
-            PointerWindow.ActivationWrite.perform(permits: { _ in dialogAllowsWrite() }, write: { _ in })
+            PointerWindow.ActivationWrite.perform(permits: { _ in dialogAllowsWrite() }, write: { _ in .success })
         }
         #expect(activated == .restored)
         #expect(reads == 3)
@@ -169,7 +286,7 @@ struct CloseReturnPolicyTests {
             let result = CloseWindowEnvironment.focusForReturn(readDialog: {
                 CloseWindowEnvironment.hasDialog(in: [b1], state: { _ in false }, additionalTarget: { target })
             }) { allowed in
-                PointerWindow.ActivationWrite.perform(permits: { _ in allowed() }, write: { writes.append($0) })
+                PointerWindow.ActivationWrite.perform(permits: { _ in allowed() }, write: { writes.append($0); return .success })
             }
             if Policy.canRetryDialogRead(result, writes: writes.count, before: deadline,
                                          now: DispatchTime(uptimeNanoseconds: now)) { return nil }

@@ -86,9 +86,11 @@ final class AppState {
     private(set) var lastError: String?
     /// Set when the event filter for physical trackpad clicks couldn't be installed.
     private(set) var inputFilterError: String?
+    private(set) var hoverMonitorUnavailable = false
     private(set) var isAccessibilityTrusted = Accessibility.isTrusted
     private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     private(set) var keyboardStatus: SMAppService.Status = .notRegistered
+    private(set) var keyboardReady = false
     var devices: [TrackpadDevice] { monitoring.devices }
     private var gestureHistory = GestureHistory()
     var history: [GestureEvent] { gestureHistory.entries }
@@ -103,7 +105,7 @@ final class AppState {
         observeButtons: pipeline.observeButtons,
         commitDragRelease: pipeline.commitDragRelease, confirmDragRelease: pipeline.confirmDragRelease,
         claimRedrag: pipeline.claimRedrag, redragStillActive: pipeline.redragStillActive,
-        dragPointerIsLocal: { [deviceFocus] in deviceFocus.current()?.contains(.pointer) != true })
+        dragPointerIsLocal: { [deviceFocus] in deviceFocus.current()?.contains(.pointer) == false })
     @ObservationIgnored private lazy var monitoring = TrackpadMonitoring(
         source: TouchSource(prepare: pipeline.prepare, beginDrain: pipeline.beginDeviceDrain, reset: pipeline.reset),
         pipeline: pipeline, publishSenders: inputFilter.setClickDevices)
@@ -210,6 +212,9 @@ final class AppState {
             }
         }
 
+        connection.observeReadiness { [weak self] ready in
+            DispatchQueue.main.async { self?.keyboardReady = ready }
+        }
         if ProcessInfo.processInfo.arguments.contains("--register-universal-keyboard") {
             setKeyboardService(enabled: true)
         } else {
@@ -347,6 +352,7 @@ final class AppState {
     }
 
     private func refreshStatus(afterWake: Bool = false) {
+        if !sleeping { deviceFocus.poll() }
         refreshOverviewBindings()
         let trusted = Accessibility.isTrusted
         let needsNativeDragState = dragPreferences.needsNativeDragState ||
@@ -361,6 +367,11 @@ final class AppState {
             syncInputFilter(enabled: true)
         }
         monitoring.poll()
+        // A one-off ownership read can fail during a settings change without
+        // producing a notification. Reconcile enabled features on the same
+        // status tick. Healthy monitors keep the current dwell and its timer.
+        if hoverFocus.enabled { syncHover() }
+        if dragPreferences.pauseForUniversalControl { syncNativeDrag() }
         if isGeneralVisible || keyboardStatus == .requiresApproval || afterWake { refreshLoginItemStatus() }
         if afterWake { keyboardConnection.refreshAfterWake() }
     }
@@ -380,6 +391,7 @@ final class AppState {
         let status = SMAppService.mainApp.status
         if status != loginItemStatus { loginItemStatus = status }
         refreshKeyboardService()
+        if isGeneralVisible && keyboardStatus == .enabled { keyboardConnection.refreshWhileVisible() }
     }
 
     // MARK: - touch source
@@ -409,19 +421,22 @@ final class AppState {
     private func syncHover() {
         let enabled = hoverFocus.enabled && isEnabled && hasUsableConfig && isAccessibilityTrusted &&
             !sleeping && !isFrontmostExcluded && deviceFocus.current()?.contains(.pointer) == false
-        hoverController.configure(enabled: enabled, hundredths: hoverFocus.hundredths, excluded: editor.excludedBundleIDs)
+        let failed = !hoverController.configure(enabled: enabled, hundredths: hoverFocus.hundredths,
+                                                 excluded: editor.excludedBundleIDs)
+        if hoverMonitorUnavailable != failed { hoverMonitorUnavailable = failed }
     }
 
     /// Pass the same effective click and drag policy to the recognizer and the event filter.
     private func sync() {
-        let settings = TouchPipeline.Settings(
+        var settings = TouchPipeline.Settings(
             enabled: isEnabled && hasUsableConfig, debug: isDebug, previewing: isSettingsKey,
-            bindings: hoverFocus.effectiveBindings(activeBindings), excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
+            bindings: activeBindings, excludedBundleIDs: editor.excludedBundleIDs, tuning: tuning,
             frontmostPID: frontmostApp?.processIdentifier, accessibilityTrusted: isAccessibilityTrusted,
             frontmostExcluded: isFrontmostExcluded,
             optimizeThreeFingerDrag: dragPreferences.optimizeOnMac && nativeThreeFingerDragEnabled,
             nativeThreeFingerDragEnabled: nativeThreeFingerDragEnabled, overview: overviewBindings,
-            restoreFocusAfterClose: restoreFocusAfterClose && !hoverFocus.enabled)
+            restoreFocusAfterClose: restoreFocusAfterClose)
+        hoverFocus.apply(to: &settings)
         pipeline.apply(settings)
         syncHover()
         let hasFocusedShortcut = settings.bindings.values.contains { action in

@@ -65,16 +65,20 @@ NSInteger readDragPreference(DragPreference preference) {
     return [flag boolValue];
 }
 
-void restoreDragPreference(DragPreference preference, NSInteger original) {
-    if (readDragPreference(preference) == original) return;
+BOOL restoreDragPreference(DragPreference preference, NSInteger original) {
+    BOOL modified = readDragPreference(preference) != original;
     Location p = location(preference);
-    CFPropertyListRef flag = original == DragMissing ? NULL : (original ? kCFBooleanTrue : kCFBooleanFalse);
-    CFPreferencesSetValue(p.key, flag, p.domain, kCFPreferencesCurrentUser, p.host);
-    CFPreferencesSynchronize(p.domain, kCFPreferencesCurrentUser, p.host);
-    if (preference == BluetoothDrag) {
+    if (modified) {
+        CFPropertyListRef flag = original == DragMissing ? NULL : (original ? kCFBooleanTrue : kCFBooleanFalse);
+        CFPreferencesSetValue(p.key, flag, p.domain, kCFPreferencesCurrentUser, p.host);
+    }
+    // A failed write can still be visible in the process's preference cache.
+    if (!CFPreferencesSynchronize(p.domain, kCFPreferencesCurrentUser, p.host)) return NO;
+    if (modified && preference == BluetoothDrag) {
         void *h = dlopen("/System/Library/PrivateFrameworks/BezelServices.framework/BezelServices",
                          RTLD_LOCAL | RTLD_LAZY);
         void (*changed)(CFStringRef) = h ? dlsym(h, "BSKernelPreferenceChanged") : NULL;
         if (changed) changed(p.domain);
     }
+    return YES;
 }

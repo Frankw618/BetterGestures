@@ -44,7 +44,8 @@ if ! cmp -s "$run/inputs-before.sha256" "$run/inputs-after.sha256"; then
 fi
 app="$output/BetterGestures.app"
 [[ $(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist") == "$build" ]]
-codesign --verify --deep --strict "$app"
+xcrun swift Support/publish-app.swift --manifest "$app" > "$run/bundle-before.json"
+[[ -s "$run/bundle-before.json" ]]
 shasum -a 256 -- "$app/Contents/MacOS/BetterGestures" > "$run/executable.sha256"
 if [[ ${1:-} == --build-only ]]; then
     print "Build $build verified without launch" > "$run/BUILD-PASS"
@@ -66,9 +67,9 @@ cmp -s "$run/inputs-before.sha256" "$run/inputs-after.sha256" || {
     print -u2 'Inputs changed during startup verification.'
     exit 1
 }
-codesign --verify --deep --strict "$app"
-shasum -a 256 -- "$app/Contents/MacOS/BetterGestures" | cmp -s "$run/executable.sha256" - || {
-    print -u2 'The signed executable changed during startup verification.'
+xcrun swift Support/publish-app.swift --manifest "$app" > "$run/bundle-after.json"
+cmp -s "$run/bundle-before.json" "$run/bundle-after.json" || {
+    print -u2 'The signed bundle or its permissions changed during startup verification.'
     exit 1
 }
 print "Build $build verified including startup" > "$run/PASS"

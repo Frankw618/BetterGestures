@@ -13,6 +13,9 @@ struct TrackpadPress: Sendable, Equatable {
     var downUptime: TimeInterval? = nil
     var eventUptime: TimeInterval? = nil
     var sender: UInt64? = nil
+    // Temporary HID evidence has no capture or release authority. Keep
+    // its original number so a different mouse up cannot clear the veto.
+    var unassignedNumber: Int64? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.device == rhs.device && lhs.button == rhs.button && lhs.id == rhs.id && lhs.generation == rhs.generation
@@ -21,7 +24,9 @@ struct TrackpadPress: Sendable, Equatable {
 
 /// Availability of native button edges, independent of how the touch pipeline receives them.
 enum TrackpadButtonObservation {
-    case interrupted, resumed, nativeUp
+    case interrupted, resumed
+    case nativeUp(button: CGMouseButton, sender: UInt64, number: Int64, uptime: TimeInterval?)
+    case unassigned(TrackpadPress)
     case routes(generation: UInt64, senders: [UInt64: UInt64])
 }
 
@@ -65,6 +70,7 @@ final class InputFilter: @unchecked Sendable {
     private struct ClickDevices {
         let map: [UInt64: UInt64]
         var generation: UInt64
+        var gap = TrackpadClickSource.Gap()
         let aliases: [UInt64: Set<UInt64>]
         var routes: DragOwnership.Devices { (map, generation) }
 
@@ -182,19 +188,23 @@ final class InputFilter: @unchecked Sendable {
     /// The main-thread retry poll only checks the event tap when click capture was requested.
     var needsInstallation: Bool { dragPolicy.withLock { $0.captureClicks } && !isInstalled }
 
-    func setClickDevices(_ senders: [UInt64: UInt64], generation: UInt64 = 0) {
+    func setClickDevices(_ senders: [UInt64: UInt64], generation: UInt64 = 0, gap: TrackpadClickSource.Gap = .init()) {
         // The reverse lookup changes only on a device scan. Each observed down
         // retains its exact aliases even when the next scan replaces this map.
         var next = clickDevices.withLock { $0 }
+        let recovering = !next.gap.devices.isEmpty
         if next.map == senders {
-            guard next.generation != generation else { return }
+            guard next.generation != generation || next.gap != gap else { return }
             next.generation = generation
         } else {
             next = ClickDevices(senders, generation: generation)
         }
+        next.gap = gap
         let snapshot = next
         clickDevices.withLock { $0 = snapshot }
-        if generation != 0 { observeButtons(.routes(generation: generation, senders: senders)) }
+        if generation != 0 || recovering || !gap.devices.isEmpty {
+            observeButtons(.routes(generation: generation, senders: senders))
+        }
         checkRedragAfterPolicyChange()
     }
 
@@ -342,15 +352,20 @@ final class InputFilter: @unchecked Sendable {
         }
         // Even a release with no attributed token can end a down missed during an outage.
         // Our own generated releases are not independent native button observations.
-        let upTag = type == .leftMouseUp || type == .rightMouseUp ? event.getIntegerValueField(.eventSourceUserData) : nil
-        if let upTag, upTag != CommandClickSender.eventTag, !isReleaseTag(upTag) { observeButtons(.nativeUp) }
         let policy = dragPolicy.withLock { $0 }
-        if !policy.captureClicks, !policy.enabled, presses.isEmpty, ownership.isIdle, redrag == nil {
-            // No native input is owned. A duplicate or superseded up of our own remains private.
-            return type == .leftMouseUp && upTag.map(isReleaseTag) == true
-        }
-        let tag = upTag ?? event.getIntegerValueField(.eventSourceUserData)
+        let idle = !policy.captureClicks && !policy.enabled && presses.isEmpty && ownership.isIdle && redrag == nil
+        let released = type == .leftMouseUp || type == .rightMouseUp
+        if idle && !released { return false }
+        let tag = event.getIntegerValueField(.eventSourceUserData)
         let sample = MouseSample(event, tag: tag)
+        if released, tag != CommandClickSender.eventTag, !isReleaseTag(tag) {
+            observeButtons(.nativeUp(button: type == .leftMouseUp ? .left : .right, sender: sample.sender,
+                                     number: sample.number, uptime: Self.eventTime(event)))
+        }
+        if idle {
+            // No native input is owned. A duplicate or superseded up of our own remains private.
+            return type == .leftMouseUp && isReleaseTag(tag)
+        }
         if type == .leftMouseUp, isReleaseTag(tag) {
             return handleTaggedRelease(sample)
         }
@@ -398,7 +413,6 @@ final class InputFilter: @unchecked Sendable {
             return swallow
         case .leftMouseDragged, .leftMouseUp, .rightMouseDragged, .rightMouseUp:
             let button: CGMouseButton = type == .leftMouseDragged || type == .leftMouseUp ? .left : .right
-            let released = type == .leftMouseUp || type == .rightMouseUp
             let number = released ? sample.number : 0
             if let (key, record) = matching(button, sender: sender, number: number) {
                 guard event.timestamp >= record.timestamp else { return false }
@@ -431,7 +445,17 @@ final class InputFilter: @unchecked Sendable {
         let event = sample.event, sender = sample.sender, number = sample.number
         guard sender != 0, dragPolicy.withLock({ $0.captureClicks }) else { return false }
         let devices = clickDevices.withLock { $0 }
-        guard let device = devices.map[sender], let senders = devices.aliases[device] else { return false }
+        guard let device = devices.map[sender], let senders = devices.aliases[device] else {
+            if !devices.gap.devices.isEmpty, !devices.gap.excludedSenders.contains(sender), belongsToSystem(sample) {
+                for id in devices.gap.devices {
+                    nextPressID &+= 1
+                    observeButtons(.unassigned(.init(device: id, button: button, id: nextPressID,
+                        generation: devices.generation, eventUptime: Self.eventTime(event),
+                        sender: sender, unassignedNumber: number)))
+                }
+            }
+            return false
+        }
         nextPressID &+= 1
         let time = Self.eventTime(event)
         let press = TrackpadPress(device: device, button: button, id: nextPressID, generation: devices.generation,
@@ -707,7 +731,13 @@ final class InputFilter: @unchecked Sendable {
         guard var owned = redrag else { return nil }
         let event = sample.event, sender = sample.sender
         let knownNumber = sample.number == owned.tail.number && belongsToSystem(sample)
-        let same = knownNumber && owned.tail.senders.contains(sender)
+        // Some native releases omit the event number. The same system
+        // sender, still assigned to this pad, can end the active child once.
+        // It cannot authorize a new press or consume another device's up.
+        let unnumberedUp = sample.number == 0 && type == .leftMouseUp && owned.tail.senders.contains(sender) &&
+            clickDevices.withLock { [press = owned.press] in $0.generation == press.generation && $0.map[sender] == press.device } &&
+            belongsToSystem(sample)
+        let same = unnumberedUp || (knownNumber && owned.tail.senders.contains(sender))
         let numberedUp = knownNumber && type == .leftMouseUp && sender == 0
         // The public event number belongs to the original OS stream. An old delivery from that
         // stream cannot end or move the newer logical press which started at this exact drag sample.

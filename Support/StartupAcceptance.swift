@@ -73,15 +73,30 @@ struct StartupSession {
     static func verify(restart: Bool, stopDaily: () throws -> Void, runCandidate: () throws -> Void,
                        stopCandidate: () throws -> Void, resumeDaily: () throws -> Void,
                        restoreRegistration: () throws -> Void) throws {
-        if restart { try stopDaily() }
         var failures: [String] = []
-        do { try runCandidate() } catch { failures.append(String(describing: error)) }
-        do { try stopCandidate() } catch { failures.append(String(describing: error)) }
+        if restart {
+            do { try stopDaily() } catch { failures.append("Stop daily app: \(error)") }
+        }
+        let attempted = failures.isEmpty
+        if attempted {
+            do { try runCandidate() } catch { failures.append(String(describing: error)) }
+            do { try stopCandidate() } catch { failures.append(String(describing: error)) }
+        }
         if restart {
             do { try resumeDaily() } catch { failures.append("Restore daily app: \(error)") }
         }
-        do { try restoreRegistration() } catch { failures.append("Restore launch choice: \(error)") }
+        if attempted {
+            do { try restoreRegistration() } catch { failures.append("Restore launch choice: \(error)") }
+        }
         guard failures.isEmpty else { throw StartupFailure(failures.joined(separator: "\n")) }
+    }
+
+    /// A normal quit can complete after its initial timeout. Only restart once
+    /// the request has settled and the listener slot is still empty.
+    static func restoreDaily(quitRequested: Bool, settle: () throws -> Void,
+                             hasListener: () throws -> Bool, launch: () throws -> Void) throws {
+        if quitRequested { try settle() }
+        if try !hasListener() { try launch() }
     }
 }
 
@@ -180,9 +195,10 @@ struct StartupAcceptance {
         throw StartupFailure(failure)
     }
 
-    private static func stop(_ app: NSRunningApplication) throws {
+    private static func stop(_ app: NSRunningApplication, onRequest: () -> Void = {}) throws {
         guard !app.isTerminated else { throw StartupFailure("Application exited before the requested quit") }
         guard app.terminate() else { throw StartupFailure("App refused normal termination") }
+        onRequest()
         try wait(seconds: 6, failure: "Listener did not exit") { app.isTerminated }
     }
 
@@ -244,11 +260,12 @@ struct StartupAcceptance {
         var owned: NSRunningApplication?
         var restoredPID: pid_t?
         var stoppedAt: TimeInterval?
+        var quitRequested = false
         // Finish normal termination and restoration even if the invoking shell is interrupted.
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
         try StartupSession.verify(restart: original != nil, stopDaily: {
-            if let original { try stop(original) }
+            if let original { try stop(original) { quitRequested = true } }
         }, runCandidate: {
             try launch(candidate, output: output)
             try wait(seconds: 12, failure: "Startup timed out. Check enabled gestures, config, trackpad and Accessibility access.") {
@@ -275,8 +292,18 @@ struct StartupAcceptance {
             }
             guard try listener() == nil else { throw StartupFailure("A listener is still running") }
         }, resumeDaily: {
-            if wasBackground { try resumeBackgroundListener() }
-            else { try launch(daily) }
+            try StartupSession.restoreDaily(quitRequested: quitRequested, settle: {
+                try wait(seconds: 10, failure: "Daily quit is still pending. Check the listener before retrying.") {
+                    original?.isTerminated == true
+                }
+            }, hasListener: {
+                guard let running = try listener() else { return false }
+                guard belongs(running, to: daily) else { throw StartupFailure("Another listener appeared") }
+                return true
+            }, launch: {
+                if wasBackground { try resumeBackgroundListener() }
+                else { try launch(daily) }
+            })
             var readyAt: TimeInterval?
             try wait(seconds: 10, failure: "Daily listener did not return") {
                 guard let app = try listener(), belongs(app, to: daily), app.isFinishedLaunching,

@@ -33,8 +33,10 @@ static BOOL restore(id<DragSettings> settings, NSURL *file, NSArray<NSNumber *> 
     if (readDragPreference(OtherDraggingStyle) != 1) {
         for (unsigned i = 0; i < 3; ++i) {
             if (!settings.threeFingerDrag) [settings setThreeFingerDrag:YES];
-            restoreDragPreference(BluetoothDrag, saved[BluetoothDrag].integerValue);
-            restoreDragPreference(HostDrag, saved[HostDrag].integerValue);
+            BOOL bluetooth = restoreDragPreference(BluetoothDrag, saved[BluetoothDrag].integerValue);
+            BOOL host = restoreDragPreference(HostDrag, saved[HostDrag].integerValue);
+            // Leave the journal for a fresh recovery process on either failure.
+            if (!bluetooth || !host) return NO;
             pump();
             if (settings.threeFingerDrag && [snapshot() isEqual:saved]) break;
         }

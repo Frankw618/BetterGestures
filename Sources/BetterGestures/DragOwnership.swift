@@ -193,6 +193,18 @@ struct DragOwnership {
 
     mutating func routeTail(_ type: CGEventType, sender: UInt64, number: Int64, timestamp: UInt64,
                             devices: Devices, isSystem: () -> Bool, location: () -> CGPoint) -> TailRoute {
+        // A posted up can be acknowledged just before the unnumbered
+        // native up. Only an uninterrupted, attributable tail qualifies.
+        // New input, reassignment or any observation gap ends this proof.
+        if number == 0, type == .leftMouseUp, sender != 0, let restartable,
+           let index = tails.firstIndex(where: { $0.press == restartable }),
+           tails[index].senders.contains(sender), restartable.generation == devices.generation,
+           devices.map[sender] == restartable.device, isSystem() {
+            if timestamp < tails[index].timestamp { return .suppress }
+            tails.remove(at: index)
+            self.restartable = nil
+            return .ended(restartable)
+        }
         guard number > 0, sender != 0, let index = tails.firstIndex(where: {
             $0.number == number && $0.senders.contains(sender) && timestamp >= $0.timestamp
         }) else { return .unrelated }

@@ -96,6 +96,48 @@ struct StartupAcceptanceTests {
         }
     }
 
+    static func interruptedDailyQuit() throws {
+        for scenario in ["late", "already exited", "declined", "replacement", "stuck", "other listener"] {
+            var calls: [String] = []
+            let requested = !["declined", "already exited"].contains(scenario)
+            var running = scenario != "already exited"
+            do {
+                try StartupSession.verify(restart: true, stopDaily: {
+                    throw StartupFailure("quit failed")
+                }, runCandidate: {
+                    check(false, "Never launch a candidate after a failed quit")
+                }, stopCandidate: {
+                    check(false, "No candidate to stop")
+                }, resumeDaily: {
+                    try StartupSession.restoreDaily(quitRequested: requested, settle: {
+                        calls.append("settle")
+                        if scenario == "stuck" { throw StartupFailure("still active") }
+                        if scenario == "late" { running = false }
+                    }, hasListener: {
+                        calls.append("inspect")
+                        if scenario == "other listener" { throw StartupFailure("unexpected listener") }
+                        return running
+                    }, launch: {
+                        calls.append("launch")
+                        check(!running, "Duplicate listener")
+                    })
+                }, restoreRegistration: {
+                    check(false, "No candidate registration to undo")
+                })
+                check(false, "A failed daily quit must invalidate the trial")
+            } catch let error as StartupFailure {
+                check(error.description.contains("quit failed"), "Lost original failure")
+                if scenario == "stuck" || scenario == "other listener" {
+                    check(error.description.contains("Restore daily app"), "Lost cleanup failure")
+                }
+            }
+            var expected = requested ? ["settle"] : []
+            if scenario != "stuck" { expected.append("inspect") }
+            if scenario == "late" || scenario == "already exited" { expected.append("launch") }
+            check(calls == expected, "Bad daily recovery in \(scenario): \(calls)")
+        }
+    }
+
     static func registrations() throws {
         let prior = StartupRegistration(preferred: "/daily.app", candidateListed: false)
         let candidate = "/isolated.app"
@@ -138,6 +180,7 @@ struct StartupAcceptanceTests {
         do {
             try readiness()
             try sessions()
+            try interruptedDailyQuit()
             try registrations()
             print("PASS: offline startup readiness, cleanup and daily listener restoration")
         } catch {

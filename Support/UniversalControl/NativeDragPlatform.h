@@ -14,6 +14,6 @@ enum { DragMissing = -1, DragInvalid = -2 };
 
 id<DragSettings> settingsBackend(void);
 NSInteger readDragPreference(DragPreference preference);
-void restoreDragPreference(DragPreference preference, NSInteger original);
+BOOL restoreDragPreference(DragPreference preference, NSInteger original);
 NSURL *dragSupportDirectory(void);
 NSString *dragFocusName(void);

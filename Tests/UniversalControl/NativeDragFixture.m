@@ -47,11 +47,13 @@ NSInteger readDragPreference(DragPreference preference) {
     }
 }
 
-void restoreDragPreference(DragPreference preference, NSInteger original) {
+BOOL restoreDragPreference(DragPreference preference, NSInteger original) {
     NSMutableString *text = [flags() mutableCopy];
     NSString *flag = original == DragMissing ? @"-" : original ? @"1" : @"0";
     [text replaceCharactersInRange:NSMakeRange(preference, 1) withString:flag];
     save(text);
+    // Simulate a cache that agrees with the request even though persistence failed.
+    return !marker(preference == BluetoothDrag ? @"bluetooth-sync-failure" : @"host-sync-failure");
 }
 
 NSURL *dragSupportDirectory(void) {

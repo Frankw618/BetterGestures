@@ -1,11 +1,19 @@
 import CoreGraphics
 import Foundation
 import IOKit
+import IOKit.hid
 
 /// Quartz mouse events carry their sending I/O Registry service in private field 87.
 /// NSEvent.deviceID is a tablet identifier and is not valid for ordinary trackpad clicks.
 struct TrackpadClickSource {
     private(set) var retry = RetryDelay()
+    /// A temporary gap can only inhibit recognition. It cannot identify
+    /// a device for a click, a drag, or an early release.
+    struct Gap: Equatable, Sendable {
+        var devices: Set<UInt64> = []
+        var excludedSenders: Set<UInt64> = []
+    }
+    private(set) var gap = Gap()
 
     static func sender(of event: CGEvent) -> UInt64 {
         guard let field = CGEventField(rawValue: 87) else { return 0 }
@@ -16,16 +24,55 @@ struct TrackpadClickSource {
     /// an enumerated multitouch endpoint and its own HID driver/interface/device qualify.
     mutating func deviceMap(listeningTo ids: Set<UInt64>, at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
                             readPaths: () -> [UInt64: [[UInt64]]]? = registryPaths) -> [UInt64: UInt64] {
+        gap = Gap()
         guard !ids.isEmpty else { retry.reset(); return [:] }
-        guard let paths = readPaths() else { retry.failed(at: now); return [:] }
+        let paths = readPaths() ?? [:]
         // An identified touch device can start before its HID service publishes a registry path.
         // Present but conflicting endpoints stay excluded until a new device scan.
-        let missing = ids.contains { id in
+        gap.devices = ids.filter { id in
             guard let candidates = paths[id] else { return true }
-            return candidates.count == 1 && candidates[0].isEmpty
+            return candidates.isEmpty || (candidates.count == 1 && candidates[0].isEmpty)
         }
-        if missing { retry.failed(at: now) } else { retry.reset() }
+        if gap.devices.isEmpty { retry.reset() }
+        else {
+            // A known but inactive or ambiguous endpoint cannot supply
+            // evidence about any other pad's temporarily missing sender.
+            gap.excludedSenders = Set(paths.values.joined().joined())
+            retry.failed(at: now)
+        }
         return Self.uniqueSenders(in: paths, listeningTo: ids)
+    }
+
+    /// Enumerate only while a trackpad path is missing, outside the event tap.
+    /// A trackpad itself can advertise mouse usage alongside touch pad usage.
+    static func mouseSenders() -> Set<UInt64> {
+        var devices: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOHIDDevice"), &devices)
+                == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(devices) }
+        var result: Set<UInt64> = []
+        func include(_ service: io_object_t) {
+            var id: UInt64 = 0
+            if IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS { result.insert(id) }
+        }
+        while case let device = IOIteratorNext(devices), device != 0 {
+            defer { IOObjectRelease(device) }
+            guard let usages = IORegistryEntryCreateCFProperty(device, "DeviceUsagePairs" as CFString,
+                kCFAllocatorDefault, 0)?.takeRetainedValue() as? [[String: Int]],
+                usages.contains(where: { $0["DeviceUsagePage"] == kHIDPage_GenericDesktop && $0["DeviceUsage"] == kHIDUsage_GD_Mouse }),
+                !usages.contains(where: { $0["DeviceUsagePage"] == kHIDPage_Digitizer && $0["DeviceUsage"] == kHIDUsage_Dig_TouchPad })
+            else { continue }
+            include(device)
+            var children: io_iterator_t = 0
+            guard IORegistryEntryCreateIterator(device, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively),
+                                                 &children) == KERN_SUCCESS else { continue }
+            defer { IOObjectRelease(children) }
+            while case let child = IOIteratorNext(children), child != 0 {
+                include(child)
+                IOObjectRelease(child)
+            }
+        }
+        return result
     }
 
     static func registryPaths() -> [UInt64: [[UInt64]]]? {

@@ -1,8 +1,39 @@
 // Exercise the production callback and device lifecycle with inert MT devices.
-#include "../../Sources/MultitouchBridge/MultitouchBridge.c"
+#include <IOKit/IOKitLib.h>
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
+
+// Fail either half of a registration without opening an IOKit port.
+static int port, failedStep, registrationStep, released, destroyed, attached, changes;
+static kern_return_t notification(CFDictionaryRef matching, io_iterator_t *iterator) {
+    CFRelease(matching);
+    if (++registrationStep == failedStep) return KERN_FAILURE;
+    *iterator = registrationStep;
+    return KERN_SUCCESS;
+}
+#define IONotificationPortCreate(...) (failedStep ? (IONotificationPortRef)&port : NULL)
+#define IONotificationPortDestroy(...) ((void)++destroyed)
+#define IONotificationPortSetDispatchQueue(...) ((void)++attached)
+#define IOServiceAddMatchingNotification(port, kind, matching, callback, context, iterator) notification(matching, iterator)
+#define IOObjectRelease(...) ((void)++released)
+#define IOIteratorNext(...) IO_OBJECT_NULL
+#include "../../Sources/MultitouchBridge/MultitouchBridge.c"
+
+static void notify(void *context) { changes++; }
+static void testRegistration(void) {
+    for (failedStep = 0; failedStep <= 2; failedStep++) {
+        registrationStep = 0;
+        assert(!MTBObserveDeviceChanges(notify, &port));
+        assert(!changedHandler && !changedContext && !attached);
+    }
+    assert(destroyed == 2 && released == 1);
+    registrationStep = 0;
+    assert(MTBObserveDeviceChanges(notify, &port));
+    assert(changedHandler == notify && changedContext == &port && attached == 1 && !changes);
+    assert(!MTBObserveDeviceChanges(notify, NULL) && attached == 1);
+    puts("Hotplug observer: failed port, partial registration cleanup and retry passed");
+}
 
 _Static_assert(sizeof(MTTouch) == 96, "Preserve the private contact array stride");
 
@@ -53,6 +84,7 @@ static void waitFor(dispatch_semaphore_t sem) {
     assert(dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)) == 0);
 }
 int main(void) {
+    testRegistration();
     loadFramework();
     MT = (typeof(MT)){.loaded = true, .createList = listDevices, .registerCallback = reg,
                       .unregisterCallback = reg, .start = fakeStart, .stop = fakeStop, .getDeviceID = getID,

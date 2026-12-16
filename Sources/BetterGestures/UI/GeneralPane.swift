@@ -64,7 +64,10 @@ struct GeneralPane: View {
                     Text(verbatim: delay).monospacedDigit()
                 }
             } footer: {
-                if state.hoverFocus.enabled {
+                if state.hoverMonitorUnavailable {
+                    Label("Pointer monitoring failed. BetterGestures will retry automatically. Turn off Focus Follows Mouse to resume gesture focus.",
+                          systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else if state.hoverFocus.enabled {
                     Text("Turn off Focus Follows Mouse to resume your saved focus settings for gestures and ⌘W.")
                 }
             }
@@ -141,7 +144,11 @@ struct GeneralPane: View {
                 LabeledContent("Karabiner virtual keyboard") {
                     switch state.keyboardStatus {
                     case .enabled:
-                        Label("Enabled", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                        if state.keyboardReady {
+                            Label("Ready", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                        } else {
+                            Label("Waiting for keyboard", systemImage: "clock").foregroundStyle(.secondary)
+                        }
                         Button("Remove Helper") { state.setKeyboardService(enabled: false) }
                     case .requiresApproval:
                         Button("Open Login Items for Approval") { state.openLoginItemsSettings() }

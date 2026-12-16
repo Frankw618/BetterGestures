@@ -220,6 +220,55 @@ struct StrictDragInputFilterTests {
         #expect(f.signals.withLock { $0.children == [child] })
     }
 
+    @Test(arguments: [false, true], [Int64(100), 101])
+    func unnumberedUpFromAnActiveRedragBalancesItOnce(pending: Bool, sender: Int64) throws {
+        let f = try releasedFixture()
+        let stale = try f.event(.leftMouseUp, sender: sender, number: 0)
+        f.signals.withLock { $0.allowRedrag = true }
+        var inserted: [CGEventType] = []
+        #expect(try !motion(f) { inserted.append($0.type) })
+        let child = try #require(f.signals.withLock { $0.children.only })
+        #expect(f.filter.shouldDrop(.leftMouseUp, stale, insertBefore: { inserted.append($0.type) }))
+        #expect(f.signals.withLock { !$0.retired.contains(child) })
+        if pending { f.filter.releaseDragOnEventThread(child, requestedAt: ProcessInfo.processInfo.systemUptime) }
+        let up = try f.event(.leftMouseUp, sender: sender, number: 0)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, up, insertBefore: { inserted.append($0.type) }))
+        #expect(inserted == [.leftMouseDown])
+        #expect(f.signals.withLock { $0.retired.filter { $0 == child }.count } == 1)
+        if pending {
+            let duplicate = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+            #expect(f.filter.shouldDrop(.leftMouseUp, duplicate))
+        }
+    }
+
+    @Test(arguments: [Int64(0), 200, 999])
+    func unknownUpDoesNotClaimAResumedDrag(sender: Int64) throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        var inserted: [CGEventType] = []
+        #expect(try !motion(f) { inserted.append($0.type) })
+        let other = try f.event(.leftMouseUp, sender: sender, number: 0)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, other, insertBefore: { inserted.append($0.type) }))
+        #expect(inserted == [.leftMouseDown, .leftMouseUp]) // Balance our own down before the unrelated native up.
+    }
+
+    @Test(arguments: [false, true])
+    func unnumberedNaturalUpCannotDuplicateAConfirmedReleaseOrStealANewPress(newDown: Bool) throws {
+        let f = try releasedFixture()
+        f.signals.withLock { $0.allowRedrag = true }
+        #expect(try !motion(f) { _ in })
+        let child = try #require(f.signals.withLock { $0.children.only })
+        f.filter.releaseDragOnEventThread(child, requestedAt: ProcessInfo.processInfo.systemUptime)
+        let synthetic = try #require(f.signals.withLock { $0.pairedUps.only }?.value)
+        #expect(!f.filter.shouldDrop(.leftMouseUp, synthetic))
+        if newDown {
+            #expect(try !f.send(.leftMouseDown, number: 81))
+            f.signals.withLock { $0.held = false }
+        }
+        #expect(try f.send(.leftMouseUp, sender: 101, number: 0) == !newDown)
+        #expect(try !f.send(.leftMouseUp, sender: 101, number: 0))
+    }
+
     @Test func delayedSameNumberEventsFromBeforeTheNewDownCannotDisplaceOrEndIt() throws {
         let f = try releasedFixture()
         let oldUp = try f.event(.leftMouseUp, sender: 101)

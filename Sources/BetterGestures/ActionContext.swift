@@ -118,6 +118,9 @@ struct ActionContext: Sendable {
     private let revocations: AccessibilityRevocations
     private let permissionGeneration: UInt64
     let isCurrent: @Sendable () -> Bool
+    /// Read live ownership only at the final boundary of a local operation.
+    /// AX polling and cancellation checks never need a device round trip.
+    var localDeviceIsCurrent: @Sendable () -> Bool = { true }
     var cancellation: GestureOutcome {
         revocations.generation == permissionGeneration ? .cancelled : .permissionDenied
     }
@@ -201,6 +204,11 @@ struct DispatchCheck: Sendable {
     func current() -> Bool {
         if DispatchTime.now() >= deadline { return reject(.timedOut) }
         return context.isCurrent() || reject(.cancelled)
+    }
+
+    func permitsLocalInput() -> Bool {
+        guard context.localDeviceIsCurrent() else { return reject(.cancelled) }
+        return current()
     }
 
     /// Only a still-unsettled activation takes this path. A click during the

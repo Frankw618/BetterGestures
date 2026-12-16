@@ -53,6 +53,26 @@ struct CloseFocusContinuityTests {
     let survivingTab = Window(id: 2, pid: 15)
     let separateWindow = Window(id: 3, pid: 15)
 
+    @Test func workspaceMayLagOnlyWhileArmingTheExactTarget() {
+        var trail = CloseFocusTrail(target: originalTab)
+        let origin = Window(id: 7, pid: 20)
+        #expect(trail.permitsForeground(origin.pid, activatingFrom: origin.pid))
+        #expect(trail.permitsForeground(originalTab.pid, activatingFrom: origin.pid))
+        #expect(!trail.permitsForeground(nil, activatingFrom: origin.pid))
+        #expect(!trail.permitsForeground(99, activatingFrom: origin.pid))
+        #expect(!trail.permitsForeground(nil))
+        // A verified whole close can hand off to a sibling before the
+        // workspace catches up. No return or continuation while it still lags.
+        trail.observe(.window(separateWindow))
+        #expect(!trail.permitsForeground(origin.pid))
+        #expect(trail.permitsForeground(originalTab.pid))
+        #expect(trail.permitsCompletedClose(current: separateWindow))
+        #expect(!trail.permitsCompletedClose(current: survivingTab))
+        trail.interrupt()
+        #expect(!trail.permitsForeground(origin.pid, activatingFrom: origin.pid))
+        #expect(!trail.permitsForeground(originalTab.pid))
+    }
+
     @Test func repeatedFocusOnTheSameWindowKeepsTheOrigin() {
         var trail = CloseFocusTrail(target: originalTab)
         trail.observe(.window(originalTab))

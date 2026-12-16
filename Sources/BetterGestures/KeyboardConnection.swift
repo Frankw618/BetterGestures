@@ -19,6 +19,8 @@ final class KeyboardConnection: @unchecked Sendable {
     private var connection: NSXPCConnection?
     private var generation: UInt64 = 0
     private var probing = false
+    private var ready = false
+    private var readinessChanged: (@Sendable (Bool) -> Void)?
     private var retryDelay = 250
     private var scheduled: DispatchWorkItem?
 
@@ -56,6 +58,28 @@ final class KeyboardConnection: @unchecked Sendable {
         }
     }
 
+    func observeReadiness(_ receive: @escaping @Sendable (Bool) -> Void) {
+        queue.async { [self] in
+            readinessChanged = receive
+            receive(ready)
+        }
+    }
+
+    private func updateReadiness(_ value: Bool) {
+        guard ready != value else { return }
+        ready = value
+        readinessChanged?(value)
+        if value { Self.log.notice("Virtual keyboard ready on persistent connection") }
+    }
+
+    /// Only the visible General pane requests a fresh successful probe.
+    /// Missing connections and cold keyboards keep their own normal backoff.
+    func refreshWhileVisible() {
+        queue.async { [self] in
+            if enabled && ready { prepare() }
+        }
+    }
+
     /// Prewarm the virtual pointer only for a configured Focus shortcut.
     /// Configuration changes never submit a report or repeat an old chord.
     func setHandoffEnabled(_ value: Bool) {
@@ -75,6 +99,7 @@ final class KeyboardConnection: @unchecked Sendable {
     }
 
     private func retire() {
+        updateReadiness(false)
         generation &+= 1
         probing = false
         scheduled?.cancel()
@@ -147,9 +172,9 @@ final class KeyboardConnection: @unchecked Sendable {
                     prepare()
                     return
                 }
+                updateReadiness(ready)
                 if ready {
                     retryDelay = 250
-                    Self.log.notice("Virtual keyboard ready on persistent connection")
                 } else {
                     // A connected Karabiner client initializes asynchronously.
                     // Keep it alive while waiting for the driver to report ready.
@@ -194,6 +219,23 @@ final class KeyboardConnection: @unchecked Sendable {
             disconnected(attempt)
             return .expired
         }
-        return result.withLock { $0 }
+        let outcome = result.withLock { $0 }
+        if outcome == .posted || outcome == .disconnected {
+            queue.async { [weak self] in
+                guard let self, enabled, generation == attempt else { return }
+                if outcome == .posted && !ready && !probing {
+                    // A real delivery may succeed before the next cold-start
+                    // retry. Do not cancel a pending probe's own timeout.
+                    scheduled?.cancel()
+                    scheduled = nil
+                    retryDelay = 250
+                    updateReadiness(true)
+                } else if outcome == .disconnected && ready {
+                    updateReadiness(false)
+                    prepare()
+                }
+            }
+        }
+        return outcome
     }
 }

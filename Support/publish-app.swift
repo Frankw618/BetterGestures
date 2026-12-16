@@ -1,5 +1,6 @@
 // Run with xcrun swift. Both the candidate and the rollback copy live on the destination volume.
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -19,17 +20,20 @@ private func sameLocation(_ first: URL, _ second: URL) -> Bool {
         a.st_dev == b.st_dev && a.st_ino == b.st_ino
 }
 
-private func run(_ command: String, _ arguments: [String], quiet: Bool = false) throws -> Int32 {
+private func run(_ command: String, _ arguments: [String]) throws -> Int32 {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: command)
     process.arguments = arguments
-    if quiet { process.standardOutput = FileHandle.nullDevice }
     try process.run()
     process.waitUntilExit()
+    guard process.terminationReason == .exit else {
+        throw PublishError("\(command) interrupted by signal \(process.terminationStatus)")
+    }
     return process.terminationStatus
 }
 
-private func requireIdentity(_ bundle: URL) throws {
+@discardableResult
+private func requireIdentity(_ bundle: URL) throws -> Int? {
     let kind = try bundle.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     guard kind.isDirectory == true, kind.isSymbolicLink != true else {
         throw PublishError("Unrecognized item at \(bundle.path)")
@@ -40,15 +44,75 @@ private func requireIdentity(_ bundle: URL) throws {
           info?["CFBundlePackageType"] as? String == "APPL",
           info?["CFBundleExecutable"] as? String == "BetterGestures"
     else { throw PublishError("Expected a BetterGestures application bundle at \(bundle.path)") }
+    // A damaged version field still permits repair of an identified app.
+    let version = info?["CFBundleVersion"] as? String ?? ""
+    return Int(version.prefix(while: { $0.isNumber }))
+}
+
+private func healthy(_ bundle: URL) throws -> Bool {
+    guard let build = try requireIdentity(bundle) else { return false }
+    // Older local releases predate one or both helpers. Always check a
+    // bundled helper even when testing a build with a lower version number.
+    for (name, firstBuild) in [("BetterGestures", 0), ("BetterGesturesKeyboard", 61), ("BetterGesturesDrag", 64)] {
+        let path = bundle.appendingPathComponent("Contents/MacOS/" + name).path
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            if errno == ENOENT {
+                if build < firstBuild { continue }
+                return false
+            }
+            throw PublishError("Cannot inspect executable at \(path)")
+        }
+        guard info.st_mode & S_IFMT == S_IFREG, files.isExecutableFile(atPath: path) else { return false }
+    }
+    switch try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle.path]) {
+    case 0: return true
+    case 1: return false
+    default: throw PublishError("Could not complete signature verification for \(bundle.path)")
+    }
 }
 
 private func verify(_ bundle: URL) throws {
-    try requireIdentity(bundle)
-    guard files.isExecutableFile(atPath: bundle.appendingPathComponent("Contents/MacOS/BetterGestures").path) else {
-        throw PublishError("Missing executable at \(bundle.path)")
+    guard try healthy(bundle) else {
+        throw PublishError("Missing executable or invalid signature at \(bundle.path)")
     }
-    guard try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle.path]) == 0 else {
-        throw PublishError("Signature verification failed for \(bundle.path)")
+}
+
+// A failed listing or read must never count as a difference that can evict
+// the previous daily version. Keep permission-only repairs distinct.
+private struct BundleInventory: Equatable, Encodable {
+    enum Item: Equatable, Encodable {
+        case directory
+        case file(sha256: String)
+        case link(target: String)
+    }
+    private(set) var contents: [String: Item] = [:]
+    private var modes: [String: mode_t] = [:]
+
+    init(_ bundle: URL) throws {
+        try record(bundle, as: ".")
+    }
+
+    private mutating func record(_ url: URL, as name: String) throws {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, contents[name] == nil else {
+            throw PublishError("Could not identify bundle item at \(url.path)")
+        }
+        modes[name] = info.st_mode & 0o7777
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR:
+            contents[name] = .directory
+            for child in try files.contentsOfDirectory(atPath: url.path) {
+                try record(url.appendingPathComponent(child), as: name == "." ? child : name + "/" + child)
+            }
+        case S_IFREG:
+            let digest = SHA256.hash(data: try Data(contentsOf: url))
+            contents[name] = .file(sha256: digest.map { String(format: "%02x", $0) }.joined())
+        case S_IFLNK:
+            contents[name] = .link(target: try files.destinationOfSymbolicLink(atPath: url.path))
+        default:
+            throw PublishError("Unexpected bundle item at \(url.path)")
+        }
     }
 }
 
@@ -282,7 +346,7 @@ private struct Publisher {
 
     // ditto preserves the permissions of a pre-existing destination directory.
     // Correct only the directory we created, without changing the process umask.
-    private func stageCopy(from source: URL) throws -> mode_t {
+    private func stageCopy(from source: URL) throws -> BundleInventory {
         let permissions = try bundlePermissions(source)
         let id = try prepareStaging()
         guard try run("/usr/bin/ditto", [source.path, staged.path]) == 0 else {
@@ -290,25 +354,27 @@ private struct Publisher {
         }
         try verify(staged)
         try setStagingPermissions(permissions, inode: id)
-        return permissions
+        let copied = try BundleInventory(staged)
+        guard try copied == BundleInventory(source) else {
+            throw PublishError("The staged app does not match \(source.path)")
+        }
+        return copied
     }
 
     private func update(from source: URL) throws {
         try files.createDirectory(at: transaction, withIntermediateDirectories: false)
         do {
-            let permissions = try stageCopy(from: source)
+            let candidate = try stageCopy(from: source)
             if files.fileExists(atPath: target.path) {
-                try requireIdentity(target)
-                let healthy = (try? verify(target)) != nil
-                let sameContents = try healthy && run("/usr/bin/diff", ["-qr", staged.path, target.path], quiet: true) == 0
-                if sameContents, try bundlePermissions(target) == permissions {
+                let installed = try healthy(target) ? BundleInventory(target) : nil
+                if installed == candidate {
                     try finishTransaction()
                     return
                 }
                 try requireStopped(target)
-                // Repairing a damaged bundle or just the directory mode must
+                // Repairing a damaged bundle or just its permissions must
                 // leave the last distinct rollback copy in place.
-                if healthy && !sameContents {
+                if let installed, installed.contents != candidate.contents {
                     try requireAvailableRollbackSlot()
                     try fileNumber(target).write(to: journal, atomically: true, encoding: .utf8)
                 }
@@ -327,7 +393,7 @@ private struct Publisher {
         }
         try verify(previous)
         try requireStopped(target)
-        if (try? verify(target)) == nil {
+        if try !files.fileExists(atPath: target.path) || !healthy(target) {
             // Repair a missing or damaged installation without displacing the good copy.
             try update(from: previous)
             return
@@ -358,10 +424,17 @@ private struct Publisher {
 
 do {
     let args = CommandLine.arguments
-    guard args.count == 3 else { throw PublishError("Usage: publish-app.swift SOURCE|--rollback|--quit|--check-debug|--check-destination DESTINATION.app") }
+    guard args.count == 3 else { throw PublishError("Usage: publish-app.swift SOURCE|--rollback|--quit|--check-debug|--check-destination|--manifest DESTINATION.app") }
     let target = URL(fileURLWithPath: args[2]).standardizedFileURL
     guard target.lastPathComponent == "BetterGestures.app" else {
         throw PublishError("Destination must be named BetterGestures.app")
+    }
+    if args[1] == "--manifest" {
+        try verify(target)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        try FileHandle.standardOutput.write(contentsOf: encoder.encode(BundleInventory(target)))
+        exit(0)
     }
     if args[1] == "--check-debug" {
         guard NSRunningApplication.runningApplications(withBundleIdentifier: "dev.ozberk.BetterGestures").isEmpty else {

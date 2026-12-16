@@ -68,7 +68,7 @@ struct CommandClickSender: Sendable {
               let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
             return check.outcome(false, otherwise: .eventCreationFailed)
         }
-        guard canClick(), check.current() else { return check.outcome(false, otherwise: .targetChanged) }
+        guard canClick(), check.permitsLocalInput() else { return check.outcome(false, otherwise: .targetChanged) }
         // Command belongs to this mouse pair only. Once down is posted, always send its up.
         check.context.trace?.mark("click.begin")
         for event in [down, up] {

@@ -117,8 +117,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         }
         let origin = inherited?.origin ?? actualOrigin
         var attempted = false
-        func permitsInput() -> Bool {
-            let stamp = Environment.inputStamp()
+        func permitsInput(_ stamp: Environment.InputStamp) -> Bool {
             guard !stamp.hasMouseChange(since: input), let live = env.foregroundPID(),
                   check.allowed(foreground: { (live, NSRunningApplication(processIdentifier: live)?.bundleIdentifier) })
             else { return false }
@@ -130,13 +129,20 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         check.context.enter(.focus)
         let ready = pointer.focus(while: check.current, permitsActivation: {
             check.context.enter(.activation)
-            guard permitsInput(), permitsRoute() else { return false }
+            let before = Environment.inputStamp()
+            guard permitsInput(before), permitsRoute() else { return false }
             if !attempted {
-                if let actualOrigin { return env.focusedWindow() == actualOrigin.window }
-                // With no proven origin, a keyboard window switch cannot be distinguished from typing.
-                return !Environment.inputStamp().hasKeyChange(since: input)
+                if let actualOrigin {
+                    guard env.focusedWindow() == actualOrigin.window else { return check.reject(.targetChanged) }
+                } else if before.hasKeyChange(since: input) {
+                    // With no proven origin, we cannot distinguish a keyboard window switch from typing.
+                    return check.reject(.targetChanged)
+                }
             }
-            return true
+            return Self.unchangedInput(since: before, check: check)
+        }, permitsWrite: {
+            guard check.permitsLocalInput() else { return false }
+            return !Environment.inputStamp().hasMouseChange(since: input) || check.reject(.targetChanged)
         }, beforeRetry: { check.permitsFocusRetry($0, since: input, presence: env.targetPresence) }, willWrite: { step in
             check.context.trace?.mark("activation.write")
             guard step == .makeMain else { return }
@@ -169,6 +175,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             check.context.trace?.mark("observer.begin")
             defer { check.context.trace?.mark("observer.end") }
             return CloseFocusContinuity.arm(target: target, element: $0.observedElement, windows: $0.observedWindows,
+                                            activatingFrom: attempted && actualOrigin?.window.pid == front ? front : nil,
                                             until: check.deadline, while: check.context.returnIsCurrent)
         }
         let flags = ShortcutRoutingPlatform.closeModifierFlags
@@ -177,26 +184,24 @@ final class CloseWindowCoordinator: @unchecked Sendable {
             check.context.enter(.verify)
             defer { check.context.trace?.mark("verify.end") }
             let before = Environment.inputStamp()
-            if let inherited, !inherited.observation.isValid(allowing: target, until: check.deadline,
-                                                             while: check.context.isCurrent) {
-                return check.reject(.targetChanged)
-            }
-            // A floating panel can already own the keyboard while another app
-            // still owns the menu bar. Verify the same recipient as other keys.
-            guard permitsInput(), permitsRoute(), pointer.isFocused(), target.isOnScreen(), check.current(),
-                  inherited?.observation.stillPermitsCompletedClose(current: target) != false,
-                  Environment.inputStamp() == before else { return check.reject(.targetChanged) }
+            guard CloseReturnPolicy.permitsDelivery(check.context, validateChain: {
+                inherited?.observation.isValid(allowing: target, until: check.deadline, while: check.context.returnIsCurrent) != false
+            }, verifyRecipient: {
+                // A floating panel can own the keyboard while another app still owns the menu bar.
+                permitsInput(before) && permitsRoute() && pointer.isFocused() && target.isOnScreen()
+            }, chainStillValid: {
+                inherited?.observation.stillPermitsCompletedClose(current: target) != false
+            }) else { return check.reject(.targetChanged) }
             verifiedInput = before
             guard ShortcutRoutingPlatform.closeModifierFlags.contains(.maskCommand) == flags.contains(.maskCommand)
             else { return check.reject(.cancelled) }
             check.context.enter(.send)
-            return check.current()
+            return check.permitsLocalInput() && Self.unchangedInput(since: before, check: check)
         }
         let sent = KeyboardEventSender.postShortcut(.commandW, heldFlags: flags, beforeModifiers: readyToPost,
             beforeKey: { ownsModifiers in
                 guard ownsModifiers else { return readyToPost() }
-                guard Environment.inputStamp() == verifiedInput else { return check.reject(.targetChanged) }
-                return check.current()
+                return check.permitsLocalInput() && Self.unchangedInput(since: verifiedInput, check: check)
             }, trace: check.context.trace, post: { event in
                 event.timestamp = DispatchTime.now().uptimeNanoseconds
                 ShortcutRoutingPlatform.post(event, recipient: target.pid)
@@ -218,6 +223,14 @@ final class CloseWindowCoordinator: @unchecked Sendable {
         active = job
         schedulePoll(job)
         return .pending
+    }
+
+    /// A click or key during the last blocking lookup supersedes the gesture
+    /// even if that lookup still reports the expected recipient.
+    static func unchangedInput(since stamp: Environment.InputStamp, check: DispatchCheck,
+                               read: () -> Environment.InputStamp = Environment.inputStamp) -> Bool {
+        guard read() == stamp else { return check.reject(.targetChanged) }
+        return check.current()
     }
 
     private func clearContinuation() {
@@ -261,7 +274,10 @@ final class CloseWindowCoordinator: @unchecked Sendable {
     }
 
     private func inspect(_ job: Return) {
-        guard job.context.returnIsCurrent(), Accessibility.isTrusted else { finish(job, .userChanged); return }
+        guard job.context.returnIsCurrent(), job.context.localDeviceIsCurrent(), Accessibility.isTrusted else {
+            finish(job, .userChanged)
+            return
+        }
         let limit = job.deadline + .milliseconds(200)
         guard .now() < limit else { finish(job, .unconfirmed); return }
         let observer = environment(job.target, until: min(limit, .now() + .milliseconds(80)), while: job.context.returnIsCurrent)
@@ -345,6 +361,8 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                              allowRetainedExit: job.origin.window.pid != job.target.pid) == .closed,
                   env.keyboardPermitsReturn(from: current) else { return false }
             return stillCurrent()
+        }, permitsWrite: {
+            context.localDeviceIsCurrent() && Environment.inputStamp() == input && context.returnIsCurrent()
         }) {
             CloseReturnPolicy.permitsReturn(while: stillCurrent) {
                 guard Accessibility.isTrusted, let pid = env.foregroundPID() else { return false }
@@ -355,7 +373,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                 return pid == target.pid || pid == origin.window.pid
             }
         }
-        guard context.returnIsCurrent() else { return .userChanged }
+        guard context.returnIsCurrent(), context.localDeviceIsCurrent() else { return .userChanged }
         if let stoppedBeforeWrite { return stoppedBeforeWrite }
         if outcome == .unconfirmed || outcome == .restoreFailed {
             let reason = [env.dialogFailure?.description ?? env.observationDetail, retryJob?.observation?.diagnostic ?? "noObserver"].joined(separator: " ")
@@ -381,7 +399,7 @@ final class CloseWindowCoordinator: @unchecked Sendable {
                                          input: Environment.InputStamp, context: ActionContext) -> CloseFocusResult {
         guard let origin else { return .originUnavailable }
         let env = environment(target, until: .now() + .milliseconds(150), while: context.returnIsCurrent)
-        guard context.returnIsCurrent(), Environment.inputStamp() == input else { return .userChanged }
+        guard context.returnIsCurrent(), context.localDeviceIsCurrent(), Environment.inputStamp() == input else { return .userChanged }
         let current = env.focusedWindow()
         if current == origin.window && env.foregroundPID() == origin.window.pid { return .restored }
         switch env.activeDialog() {
@@ -413,6 +431,16 @@ final class CloseWindowCoordinator: @unchecked Sendable {
 enum CloseReturnPolicy {
     typealias Window = PendingWindowShortcut.Window
     enum Decision: Equatable { case wait, restore, finish(CloseFocusResult), endOnVisibleTarget(CloseFocusResult) }
+
+    /// A settings change can retire the old observer during either read. It
+    /// cannot authorize a different recipient or cancel the new chord by itself.
+    static func permitsDelivery(_ context: ActionContext, validateChain: () -> Bool,
+                                verifyRecipient: () -> Bool, chainStillValid: () -> Bool) -> Bool {
+        if !validateChain(), context.returnIsCurrent() { return false }
+        guard context.isCurrent(), verifyRecipient() else { return false }
+        if !chainStillValid(), context.returnIsCurrent() { return false }
+        return context.isCurrent()
+    }
 
     /// The foreground read may wait on the main queue. Revalidate the gesture after that wait.
     static func permitsReturn(while current: () -> Bool, foregroundAllowed: () -> Bool) -> Bool {

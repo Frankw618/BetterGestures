@@ -467,6 +467,7 @@ final class CloseWindowEnvironment {
     }
 
     func restore(_ origin: Origin, beforeFirstWrite: () -> Bool = { true },
+                 permitsWrite: @escaping @Sendable () -> Bool,
                  while permitted: () -> Bool) -> CloseFocusResult {
         guard permitted(), canRestore(origin) else { observationDetail = "restore.originOrPermission"; return .restoreFailed }
         let pointer = PointerWindow(target: origin.window, until: deadline, canContinue: current)
@@ -479,7 +480,7 @@ final class CloseWindowEnvironment {
                     return false
                 }
                 return permitted()
-            }, willWrite: { _ in returnWrites += 1 })
+            }, permitsWrite: permitsWrite, willWrite: { _ in returnWrites += 1 })
         }
         if firstWriteDenied { return .unconfirmed }
         guard result == .restored else {

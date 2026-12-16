@@ -10,6 +10,7 @@ struct KeyboardConnectionTests {
     private final class Service: NSObject, NSXPCListenerDelegate, VirtualKeyboardProtocol, @unchecked Sendable {
         let listener = NSXPCListener.anonymous()
         let prepared = DispatchSemaphore(value: 0)
+        let driverReady = OSAllocatedUnfairLock(initialState: true)
         let detached = DispatchSemaphore(value: 0)
         let attempted = DispatchSemaphore(value: 0)
         private let lock = NSLock()
@@ -62,7 +63,7 @@ struct KeyboardConnectionTests {
             if stallFirstProbe && index == 1 {
                 lock.withLock { heldReply = reply }
             } else {
-                reply(index > coldProbes)
+                reply(index > coldProbes && driverReady.withLock { $0 })
             }
             prepared.signal()
         }
@@ -125,6 +126,45 @@ struct KeyboardConnectionTests {
 
     private func wait(_ signal: DispatchSemaphore) -> Bool {
         signal.wait(timeout: .now() + 4) == .success
+    }
+
+    @Test func registrationAloneDoesNotMeanTheKeyboardIsReady() throws {
+        let service = Service()
+        let link = KeyboardConnection(makeConnection: service.make)
+        defer { link.stop(); service.end() }
+        let states = OSAllocatedUnfairLock(initialState: [Bool]())
+        let changed = DispatchSemaphore(value: 0)
+        link.observeReadiness { ready in
+            states.withLock { $0.append(ready) }
+            changed.signal()
+        }
+        try #require(wait(changed))
+        link.start()
+        try #require(wait(changed))
+        service.driverReady.withLock { $0 = false }
+        link.refreshWhileVisible()
+        try #require(wait(changed))
+        service.driverReady.withLock { $0 = true }
+        try #require(wait(changed))
+        link.stop()
+        try #require(wait(changed))
+        #expect(states.withLock { $0 } == [false, true, false, true, false])
+        #expect(service.connections == 1 && service.sent.isEmpty)
+    }
+
+    @Test func successfulDeliveryDuringColdRetryPublishesReadinessWithoutReplaying() throws {
+        let service = Service(cold: 100)
+        let link = KeyboardConnection(makeConnection: service.make)
+        defer { link.stop(); service.end() }
+        let ready = DispatchSemaphore(value: 0)
+        link.observeReadiness { if $0 { ready.signal() } }
+        link.start()
+        try #require(wait(service.prepared))
+        // Wait for a second probe so the client has definitely entered backoff.
+        try #require(wait(service.prepared))
+        #expect(link.send(key: 17, modifiers: 8, timestamp: KeyboardBridge.now) == .posted)
+        try #require(wait(ready))
+        #expect(service.sent == [17])
     }
 
     enum Change: CaseIterable, Sendable {

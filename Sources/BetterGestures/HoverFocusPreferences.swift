@@ -31,11 +31,16 @@ struct HoverFocusPreferences: Equatable, Sendable {
         if delay != old.delay { defaults.set(delay, forKey: Self.delayKey) }
     }
 
-    func effectiveBindings(_ bindings: [Gesture: GestureAction]) -> [Gesture: GestureAction] {
-        guard enabled else { return bindings }
-        return bindings.mapValues { action in
-            if case .focusedShortcut(let key) = action { return .shortcut(key) }
-            return action
+    /// Apply to a fresh snapshot of the saved settings. Keep ordinary keys
+    /// distinct from focused bindings that temporarily use keyboard routing.
+    func apply(to settings: inout TouchPipeline.Settings) {
+        guard enabled else { return }
+        settings.overview = .init()
+        settings.restoreFocusAfterClose = false
+        for (gesture, action) in settings.bindings {
+            guard case .focusedShortcut(let key) = action else { continue }
+            settings.pausedFocusGestures.insert(gesture)
+            settings.bindings[gesture] = .shortcut(key)
         }
     }
 }

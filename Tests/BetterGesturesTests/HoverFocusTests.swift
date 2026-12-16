@@ -100,9 +100,16 @@ struct HoverFocusTests {
                 .twoAnchorTipTapRight: try .init(parsing: "focus+cmd+t")
             ]
             var prefs = HoverFocusPreferences(defaults: defaults)
-            #expect(prefs.effectiveBindings(saved) == saved)
+            func snapshot() -> TouchPipeline.Settings {
+                var settings = TouchPipeline.Settings(bindings: saved)
+                prefs.apply(to: &settings)
+                return settings
+            }
+            #expect(snapshot().bindings == saved)
             prefs.enabled = true
-            let effective = prefs.effectiveBindings(saved)
+            let effective = snapshot().bindings
+            #expect(!snapshot().restoreFocusAfterClose)
+            #expect(snapshot().pausedFocusGestures == Set(saved.keys).subtracting([.threeFingerTap]))
             #expect(effective.count == saved.count)
             for (gesture, action) in saved {
                 if case .focusedShortcut(let key) = action { #expect(effective[gesture] == .shortcut(key)) }
@@ -110,8 +117,74 @@ struct HoverFocusTests {
             }
             #expect(effective[.twoAnchorTipTapLeft]?.isPointerClose == false)
             prefs.enabled = false
-            #expect(prefs.effectiveBindings(saved) == saved)
+            #expect(snapshot().bindings == saved)
+            #expect(snapshot().restoreFocusAfterClose && snapshot().pausedFocusGestures.isEmpty)
             #expect(saved[.twoAnchorTipTapLeft]?.isPointerClose == true)
         }
+    }
+}
+
+extension HoverFocusTests {
+    @Test(arguments: [true,false], [true,false])
+    func feedbackFollowsTheSavedGestureAndDeliveryUsesTheEffectiveRoute(hover: Bool, focused: Bool) throws {
+        try withPreferences { defaults in
+            var prefs = HoverFocusPreferences(defaults: defaults)
+            prefs.enabled = hover
+            let saved: GestureAction = focused ? .focusedShortcut(.commandW) : .shortcut(.commandW)
+            let effective: GestureAction = hover ? .shortcut(.commandW) : saved
+            let done = DispatchSemaphore(value: 0)
+            let events = OSAllocatedUnfairLock(initialState: [GestureEvent]())
+            let pipeline = TouchPipeline(captureAction: { action, _, _ in
+                #expect(action == effective)
+                return { .sent }
+            }, hardwareButtonDown: { _ in false })
+            pipeline.setEventHandler { event in
+                events.withLock { $0.append(event) }
+                if event.outcome != .pending { done.signal() }
+            }
+            var settings = TouchPipeline.Settings(enabled: true, bindings: [.tipTapLeft: saved])
+            prefs.apply(to: &settings)
+            pipeline.apply(settings)
+            let anchor = TouchPoint(id: 1, phase: .touching, x: 0.5, y: 0.5)
+            let tap = TouchPoint(id: 2, phase: .touching, x: 0.25, y: 0.5)
+            pipeline.handle(.init(timestamp: 1, touches: [anchor]))
+            pipeline.handle(.init(timestamp: 1.3, touches: [anchor,tap]))
+            pipeline.handle(.init(timestamp: 1.35, touches: [anchor]))
+            try #require(done.wait(timeout: .now() + 2) == .success)
+            let recognized = events.withLock { $0.filter(\.recognized) }
+            #expect(recognized.map(\.outcome) == [.pending, .sent])
+            #expect(recognized.map(\.requestsHapticFeedback) == [false, focused])
+            #expect(recognized.allSatisfy { $0.action == effective })
+        }
+    }
+}
+
+extension HoverFocusTests {
+    @Test @MainActor func monitorInstallationRetriesWithoutDuplicateListeners() {
+        let focus = OverviewFocus(coordinator: .init(), pointerIsLocal: { false })
+        var attempts = 0
+        var removals = 0
+        let controller = HoverFocusController(focus: focus) { _ in
+            attempts += 1
+            guard attempts > 2 else { return nil }
+            return { removals += 1 }
+        }
+        func sync(_ time: Double, enabled: Bool = true) -> Bool {
+            controller.configure(enabled: enabled, hundredths: 5, excluded: [], now: time)
+        }
+        #expect(!sync(10))
+        #expect(!sync(11))
+        #expect(!sync(12))
+        #expect(!sync(15))
+        #expect(attempts == 2)
+        #expect(sync(16))
+        #expect(sync(18))
+        #expect(attempts == 3)
+        #expect(sync(19, enabled: false))
+        #expect(sync(20, enabled: false))
+        #expect(removals == 1)
+        #expect(sync(21))
+        controller.stop()
+        #expect(attempts == 4 && removals == 2)
     }
 }

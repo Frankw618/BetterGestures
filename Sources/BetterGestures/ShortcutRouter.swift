@@ -118,8 +118,17 @@ struct ShortcutRouter: Sendable {
         case .shortcut(let shortcut):
             return { [postGlobal] in
                 context.enter(.send)
+                // Event creation can wait on WindowServer. Confirm keyboard
+                // ownership once at the first edge, then finish the chord.
+                var cancelled = false
+                func beginChord() -> Bool {
+                    cancelled = !context.localDeviceIsCurrent()
+                    return !cancelled
+                }
                 let sent = KeyboardEventSender.postShortcut(shortcut, heldFlags: CGEventSource.flagsState(.combinedSessionState),
+                                                            beforeModifiers: beginChord, beforeKey: { $0 || beginChord() },
                                                             trace: context.trace, post: postGlobal)
+                if cancelled { return context.cancellation }
                 return sent ? .sent : .eventCreationFailed
             }
         case .commandClick:
@@ -231,7 +240,7 @@ struct ShortcutRouter: Sendable {
                 return window.focus(while: current, permitsActivation: {
                     check.context.enter(.activation)
                     return allowed() && route.permitsRoute(check, coordinator: coordinator, input: input)
-                }, beforeRetry: { miss in
+                }, permitsWrite: check.permitsLocalInput, beforeRetry: { miss in
                     check.permitsFocusRetry(miss, since: input) {
                         CloseWindowEnvironment(target: target, until: check.deadline, canContinue: check.current).targetPresence()
                     }
@@ -266,18 +275,18 @@ struct ShortcutRouter: Sendable {
         func readyToPost() -> Bool {
             check.context.enter(.verify)
             defer { check.context.trace?.mark("verify.end") }
-            guard let verifyRoute else { return permitsInput() }
+            guard let verifyRoute else { return permitsInput() && check.permitsLocalInput() }
             let before = CloseWindowEnvironment.inputStamp()
             if let capturedInput, before.hasMouseChange(since: capturedInput) { return check.reject(.targetChanged) }
             guard verifyRoute(), permitsInput(), CloseWindowEnvironment.inputStamp() == before else { return check.reject(.targetChanged) }
             verifiedInput = before
             check.context.enter(.send)
-            return check.current()
+            return check.permitsLocalInput()
         }
         let sent = KeyboardEventSender.postShortcut(shortcut, heldFlags: heldFlags(), beforeModifiers: readyToPost, beforeKey: { ownsModifiers in
             guard ownsModifiers else { return readyToPost() }
             if let verifiedInput, CloseWindowEnvironment.inputStamp() != verifiedInput { return check.reject(.targetChanged) }
-            return check.current()
+            return check.permitsLocalInput()
         }, keyboard: keyboard, trace: check.context.trace, post: post)
         return check.outcome(sent, otherwise: .eventCreationFailed)
     }

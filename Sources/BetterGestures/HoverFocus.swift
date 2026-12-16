@@ -37,8 +37,10 @@ final class HoverFocusController {
     private let focus: OverviewFocus
     private let worker = DispatchQueue(label: "dev.ozberk.BetterGestures.hover", qos: .userInitiated)
     private let generation = OSAllocatedUnfairLock(initialState: UInt64(0))
-    private var global: Any?
-    private var local: Any?
+    typealias Install = @MainActor (@escaping @MainActor (NSEvent) -> Void) -> (() -> Void)?
+    private let install: Install
+    private var uninstall: (() -> Void)?
+    private var retry = RetryDelay()
     private var timer: DispatchSourceTimer?
     private var pending = false
     private var dwell = HoverDwell()
@@ -46,32 +48,55 @@ final class HoverFocusController {
     private var excluded = Set<String>()
     private var input: CloseWindowEnvironment.InputStamp?
 
-    init(focus: OverviewFocus) { self.focus = focus }
+    init(focus: OverviewFocus, install: @escaping Install = HoverFocusController.installMonitors) {
+        self.focus = focus
+        self.install = install
+    }
 
-    func configure(enabled: Bool, hundredths: Int, excluded: Set<String>) {
-        guard enabled else { stop(); return }
+    /// False only for an installation failure. Intentional pauses, including
+    /// a remote pointer, keep the user's chosen routing policy.
+    func configure(enabled: Bool, hundredths: Int, excluded: Set<String>,
+                   now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard enabled else { stop(); return true }
         let newDelay = DispatchTimeInterval.milliseconds(hundredths * 10)
         if delay != newDelay || self.excluded != excluded {
             cancel()
             delay = newDelay
             self.excluded = excluded
         }
-        guard timer == nil else { return }
-        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
-                                          .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-                                          .scrollWheel, .beginGesture, .magnify, .rotate, .swipe]
-        global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
-            MainActor.assumeIsolated { self?.receive(event) }
+        guard timer == nil else { return true }
+        guard retry.canAttempt(at: now) else { return false }
+        guard let remove = install({ [weak self] event in self?.receive(event) }) else {
+            retry.failed(at: now)
+            return false
         }
-        local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            MainActor.assumeIsolated { self?.receive(event) }
-            return event
-        }
-        guard global != nil, local != nil else { stop(); return }
+        uninstall = remove
+        retry.reset()
         let source = DispatchSource.makeTimerSource(queue: .main)
         source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.wake() } }
         timer = source
         source.resume()
+        return true
+    }
+
+    private static func installMonitors(receive: @escaping @MainActor (NSEvent) -> Void) -> (() -> Void)? {
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                          .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                                          .scrollWheel, .beginGesture, .magnify, .rotate, .swipe]
+        guard let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
+            MainActor.assumeIsolated { receive(event) }
+        }) else { return nil }
+        guard let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { event in
+            MainActor.assumeIsolated { receive(event) }
+            return event
+        }) else {
+            NSEvent.removeMonitor(global)
+            return nil
+        }
+        return {
+            NSEvent.removeMonitor(global)
+            NSEvent.removeMonitor(local)
+        }
     }
 
     func cancel() {
@@ -92,10 +117,9 @@ final class HoverFocusController {
 
     func stop() {
         cancel()
-        if let global { NSEvent.removeMonitor(global) }
-        if let local { NSEvent.removeMonitor(local) }
-        global = nil
-        local = nil
+        uninstall?()
+        uninstall = nil
+        retry.reset()
         timer?.cancel()
         timer = nil
     }

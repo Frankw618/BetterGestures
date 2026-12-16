@@ -483,14 +483,15 @@ struct LocalWindowFocus: Sendable {
         } ?? .unavailable(.timedOut)
     }
 
-    func activate(since input: CloseWindowEnvironment.InputStamp) -> Bool {
+    func activate(since input: CloseWindowEnvironment.InputStamp,
+                  permitsWrite: @escaping @Sendable () -> Bool) -> Bool {
         request.onMain {
-            guard let window = self.window(), CloseWindowEnvironment.inputStamp() == input,
+            guard let window = self.window(), permitsWrite(), CloseWindowEnvironment.inputStamp() == input,
                   self.request.current() else { return false }
             if window.isKeyWindow { return true }
             window.makeKeyAndOrderFront(nil)
-            if !NSApp.isActive, self.request.current(), window.isVisible,
-               CloseWindowEnvironment.inputStamp() == input {
+            if !NSApp.isActive, window.isVisible, permitsWrite(),
+               CloseWindowEnvironment.inputStamp() == input, self.request.current() {
                 NSApp.activate()
             }
             return true
@@ -516,10 +517,15 @@ final class PointerWindow {
         case makeMain, makeFrontmost, raise
 
         static func perform(permits: (Self) -> Bool, prepare: (Self) -> Bool = { _ in true },
-                            write: (Self) -> Void) -> Bool {
+                            permitsWrite: () -> Bool = { true }, write: (Self) -> AXError) -> Bool {
             for step in allCases {
-                guard permits(step), prepare(step) else { return false }
-                write(step)
+                guard permits(step), prepare(step), permitsWrite() else { return false }
+                // A panel can lack AXMain and still receive the shortcut. Only
+                // a stale object or a revoked grant ends the sequence here.
+                switch write(step) {
+                case .invalidUIElement, .apiDisabled: return false
+                default: break
+                }
             }
             return true
         }
@@ -538,6 +544,7 @@ final class PointerWindow {
 
     func focus(while isCurrent: () -> Bool, overviewForeground: pid_t? = nil,
                preparedWindow: AXUIElement? = nil, permitsActivation: () -> Bool,
+               permitsWrite: @escaping @Sendable () -> Bool = { true },
                beforeRetry: (WindowFocusResult) -> Bool = { _ in true },
                willWrite: (ActivationWrite) -> Void = { _ in },
                missingSurface: () -> Void = {}) -> Bool {
@@ -549,7 +556,7 @@ final class PointerWindow {
                 let input = CloseWindowEnvironment.inputStamp()
                 guard permitsActivation(), isCurrent(), lookup.isCurrent else { return false }
                 willWrite(.makeMain)
-                return local.activate(since: input)
+                return local.activate(since: input, permitsWrite: permitsWrite)
             }, beforeRetry: { !Thread.isMainThread && beforeRetry($0) }, wait: lookup.waitForFocusPoll)
         }
         // A native overview needs the target app itself in front. The keyboard
@@ -562,8 +569,8 @@ final class PointerWindow {
                 lookup.isCurrent && (step != .makeMain || target.isOnScreen()) && permitsActivation()
             }, prepare: { step in
                 // Permission checks can wait for AX or AppKit. Use the budget left after them.
-                lookup.prepare(step == .makeFrontmost ? app : window) && lookup.isCurrent
-            }, write: { step in
+                lookup.prepare(step == .makeFrontmost ? app : window)
+            }, permitsWrite: { permitsWrite() && lookup.isCurrent }, write: { step in
                 willWrite(step)
                 let status: AXError = switch step {
                 case .makeMain:
@@ -573,7 +580,7 @@ final class PointerWindow {
                 case .raise:
                     AXUIElementPerformAction(window, kAXRaiseAction as CFString)
                 }
-                AccessibilityRevocations.shared.observe(status, current: lookup.isCurrent)
+                return AccessibilityRevocations.shared.observe(status, current: lookup.isCurrent)
             })
             guard activated, lookup.isCurrent else { return false }
             geometryProof.activationAttempted(on: surface.element)

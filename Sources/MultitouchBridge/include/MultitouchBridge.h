@@ -54,8 +54,9 @@ void MTBStop(void);
 /// writes the devices being listened to into `out`, returns the total count.
 int MTBGetDevices(MTBDeviceInfo *out, int capacity);
 
-/// turns on iokit plug/unplug notifications. call once.
-void MTBObserveDeviceChanges(MTBDevicesChangedHandler handler, void *context);
+/// Install both IOKit notifications on the main thread. A failed attempt
+/// retains no callback or context and can be retried.
+bool MTBObserveDeviceChanges(MTBDevicesChangedHandler handler, void *context);
 
 #ifdef __cplusplus
 }

@@ -74,7 +74,7 @@ struct OverviewFocus: Sendable {
         // Cold WindowManager, AppKit and WindowServer reads need not wait
         // for one another. Only this speculative worker waits for its result.
         let mode = captureBeforeDeadline(on: .global(qos: .userInteractive), until: check.deadline,
-                                         while: check.current) { Self.overviewIsOpen(check) }
+                                         while: check.current) { OverviewReader()?.isOpen(check) }
         let hit = PendingWindowShortcut.captureOnMain(until: check.deadline, while: check.current) {
             PendingWindowShortcut.interactiveWindow(at: point)
         }
@@ -117,7 +117,7 @@ struct OverviewFocus: Sendable {
             // No ready snapshot for this position. Use the original parallel
             // lookup with the full recognition budget, never wait for preflight.
             entering = captureBeforeDeadline(on: .global(qos: .userInteractive), until: check.deadline,
-                                              while: check.current) { Self.overviewIsOpen(check).map { !$0 } }
+                                              while: check.current) { OverviewReader()?.isOpen(check).map { !$0 } }
             guard let fresh = Snapshot.read(at: point), check.current() else { return nil }
             snapshot = fresh
         }
@@ -136,18 +136,15 @@ struct OverviewFocus: Sendable {
 
             return coordinator.performWindowAction(check: check, endsCloseSequence: true) {
                 var started = false
+                lazy var overview = OverviewReader()
                 guard ActionContext.foreground().0 == original else { return .targetChanged }
                 func permitsActivation() -> Bool {
                     // Stop even a partially completed activation when macOS
                     // opens the overview. Never raise a thumbnail on exit.
-                    guard Self.overviewIsOpen(check) == false else { return false }
-                    let front = ActionContext.foreground().0
-                    guard front == original || (started && front == target.pid),
-                          pointerIsLocal(), ShortcutRoutingPlatform.point == point, check.allowed(),
-                          !CGEventSource.buttonState(.hidSystemState, button: .left),
-                          !CGEventSource.buttonState(.hidSystemState, button: .right),
-                          CloseWindowEnvironment.inputStamp() == input else { return false }
-                    return check.current()
+                    guard overview?.isOpen(check) == false else { return false }
+                    let front = ActionContext.foreground()
+                    guard front.0 == original || (started && front.0 == target.pid) else { return false }
+                    return check.allowed(foreground: { front })
                 }
                 // A detached toolbar may have a WindowServer ID but no AX
                 // surface of its own. Resolve a host only in this case, never
@@ -162,6 +159,11 @@ struct OverviewFocus: Sendable {
                         if !started, let toolbar,
                            !toolbar.isCurrent(until: check.deadline, while: check.current) { return false }
                         return permitsActivation()
+                    }, permitsWrite: {
+                        ShortcutRoutingPlatform.point == point && pointerIsLocal() &&
+                            !CGEventSource.buttonState(.hidSystemState, button: .left) &&
+                            !CGEventSource.buttonState(.hidSystemState, button: .right) &&
+                            CloseWindowEnvironment.inputStamp() == input && check.current()
                     }, beforeRetry: { _ in false }, willWrite: { _ in started = true }, missingSurface: { missing = true })
                 }
                 if focus(target) { return .sent }
@@ -175,23 +177,34 @@ struct OverviewFocus: Sendable {
         }
     }
 
-    static func overviewIsOpen(_ check: DispatchCheck) -> Bool? {
-        let owner: String
-        if #available(macOS 27, *) { owner = "com.apple.WindowManager" }
-        else { owner = "com.apple.dock" }
-        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: owner).first?.processIdentifier,
-              check.current() else { return nil }
-        let lookup = WindowLookup(until: check.deadline, canContinue: check.current)
-        guard case .value(let children) = lookup.elements(AXUIElementCreateApplication(pid), kAXChildrenAttribute)
-        else { return nil }
-        for child in children {
-            guard case .value(let role) = lookup.readRole(child) else { return nil }
-            if role == kAXGroupRole {
-                guard case .value(let identifier) = lookup.readString(child, kAXIdentifierAttribute) else { return nil }
-                if isOverview(identifier) { return true }
-            }
+    /// One activation can perform three writes. Reuse only its process
+    /// handle on that queue, never an earlier open/closed decision.
+    private struct OverviewReader {
+        let owner: NSRunningApplication
+        let app: AXUIElement
+
+        init?() {
+            let bundle: String
+            if #available(macOS 27, *) { bundle = "com.apple.WindowManager" }
+            else { bundle = "com.apple.dock" }
+            guard let process = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return nil }
+            owner = process
+            app = AXUIElementCreateApplication(process.processIdentifier)
         }
-        return check.current() ? false : nil
+
+        func isOpen(_ check: DispatchCheck) -> Bool? {
+            guard check.current(), !owner.isTerminated else { return nil }
+            let lookup = WindowLookup(until: check.deadline, canContinue: check.current)
+            guard case .value(let children) = lookup.elements(app, kAXChildrenAttribute) else { return nil }
+            for child in children {
+                guard case .value(let role) = lookup.readRole(child) else { return nil }
+                if role == kAXGroupRole {
+                    guard case .value(let identifier) = lookup.readString(child, kAXIdentifierAttribute) else { return nil }
+                    if OverviewFocus.isOverview(identifier) { return true }
+                }
+            }
+            return check.current() && !owner.isTerminated ? false : nil
+        }
     }
 
     static func isOverview(_ identifier: String) -> Bool {

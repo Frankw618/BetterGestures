@@ -23,7 +23,7 @@ cp /usr/bin/true "$FIXTURE_BIN/BetterGestures"
 # Keep publisher fixtures offline. The full verifier compiles the real helper.
 cat > "$project/Support/UniversalControl/build.zsh" <<'STUB'
 set -eu
-cp /usr/bin/true "$1/BetterGesturesKeyboard"
+cp "${FIXTURE_KEYBOARD:-/usr/bin/true}" "$1/BetterGesturesKeyboard"
 cp /usr/bin/true "$1/BetterGesturesDrag"
 STUB
 cat > "$toolsDir/swift" <<'STUB'
@@ -38,6 +38,9 @@ exec /usr/bin/codesign "$@"
 STUB
 cat > "$toolsDir/xcrun" <<'STUB'
 #!/bin/zsh
+if [[ $1 == swift && $3 == --check-debug && -n ${MOCK_DEBUG_DIR:-} ]]; then
+    [[ ! -e "$MOCK_DEBUG_DIR/running" ]]; exit
+fi
 if [[ $1 == swift && ${2:t} == publish-app.swift && -n ${FIXTURE_PUBLISHER:-} ]]; then
     shift 2
     exec "$FIXTURE_PUBLISHER" "$@"
@@ -49,9 +52,6 @@ case $1 in
         print "status: ${MOCK_NOTARY_STATUS:-Invalid}"; exit 0 ;;
     stapler) [[ ${MOCK_NOTARY_STATUS:-} == Accepted ]]; exit ;;
 esac
-if [[ $1 == swift && $3 == --check-debug && -n ${MOCK_DEBUG_DIR:-} ]]; then
-    [[ ! -e "$MOCK_DEBUG_DIR/running" ]]; exit
-fi
 exec /usr/bin/xcrun "$@"
 STUB
 cat > "$toolsDir/spctl" <<'STUB'
@@ -61,6 +61,10 @@ STUB
 chmod +x "$toolsDir"/{swift,codesign,xcrun,spctl}
 cd "$project"
 ./Support/build-app.sh >"$fixture/build.log" 2>&1 || { cat "$fixture/build.log"; exit 1; }
+# Exercise the interpreted publisher above. Compile that same script once for
+# the remaining transactions, which all run against this frozen source copy.
+export FIXTURE_PUBLISHER="$fixture/publisher"
+/usr/bin/xcrun swiftc Support/publish-app.swift -o "$FIXTURE_PUBLISHER"
 live="$project/build.noindex/BetterGestures.app"
 [[ -x "$live/Contents/MacOS/BetterGesturesKeyboard" ]]
 [[ -x "$live/Contents/MacOS/BetterGesturesDrag" ]]
@@ -126,6 +130,78 @@ install_fixture "$fixture/build-2" second
 install_fixture "$fixture/build-2" retry
 [[ $(version "$previous") == 1 ]]
 print 'OK: verified install and identical retry preserve the previous version'
+
+# A failed read while comparing two signed apps used to evict the rollback.
+# Finder metadata is ignored by the signature verifier but included in a copy.
+if (( EUID != 0 )); then
+    unreadable="$target/Contents/Resources/.DS_Store"
+    target_inode=$(stat -f '%i' "$target")
+    previous_inode=$(stat -f '%i' "$previous")
+    touch "$unreadable"
+    chmod 000 "$unreadable"
+    /usr/bin/codesign --verify --strict --deep "$target"
+    if install_fixture "$fixture/build-3" comparison-error > "$fixture/expected-error" 2>&1; then
+        print -u2 'Rotated an installation after a failed comparison'; exit 1
+    fi
+    [[ $(stat -f '%i' "$target") == "$target_inode" && $(stat -f '%i' "$previous") == "$previous_inode" &&
+       ! -e "${previous:h}/transaction" ]]
+    unlink "$unreadable"
+    print 'OK: incomplete inventory preserves both signed apps and the rollback slot'
+fi
+
+(
+    installed="$fixture/Helper checks"
+    target="$installed/BetterGestures.app"
+    previous="$installed/.bettergestures-rollback.noindex/BetterGestures.app"
+    install_fixture "$fixture/build-1" helpers-first
+    install_fixture "$fixture/build-2" helpers-second
+    previous_inode=$(stat -f '%i' "$previous")
+    for name in BetterGesturesDrag BetterGesturesKeyboard; do
+        ditto "$fixture/build-3" "$fixture/bad-$name"
+        chmod 644 "$fixture/bad-$name/BetterGestures.app/Contents/MacOS/$name"
+        if install_fixture "$fixture/bad-$name" broken-source > "$fixture/expected-error" 2>&1; then
+            print -u2 "Published non-executable $name"; exit 1
+        fi
+        chmod 644 "$target/Contents/MacOS/$name"
+        install_fixture "$fixture/build-2" repair-helper
+        check_bundle_copy "$fixture/build-2/BetterGestures.app" "$target"
+        [[ $(stat -f '%i' "$previous") == "$previous_inode" ]]
+    done
+    chmod 600 "$target/Contents/Resources/LICENSE"
+    install_fixture "$fixture/build-2" repair-resource-mode
+    check_bundle_copy "$fixture/build-2/BetterGestures.app" "$target"
+    [[ $(stat -f '%i' "$previous") == "$previous_inode" ]]
+    /usr/libexec/PlistBuddy -c 'Delete CFBundleVersion' "$target/Contents/Info.plist"
+    install_fixture "$fixture/build-2" repair-version
+    check_bundle_copy "$fixture/build-2/BetterGestures.app" "$target"
+    [[ $(stat -f '%i' "$previous") == "$previous_inode" ]]
+
+    # Re-sign each fixture so it is the bundle layout, not a broken seal,
+    # that distinguishes a genuinely old app from a missing modern helper.
+    old="$fixture/historical/BetterGestures.app"
+    ditto "$fixture/build-3" "${old:h}"
+    for number in 64 63 61 60; do
+        case $number in
+            64) unlink "$old/Contents/MacOS/BetterGesturesDrag" ;;
+            61) unlink "$old/Contents/MacOS/BetterGesturesKeyboard" ;;
+        esac
+        /usr/libexec/PlistBuddy -c "Set CFBundleVersion $number" "$old/Contents/Info.plist"
+        /usr/bin/codesign -f -s - "$old" 2>/dev/null
+        if [[ $number == 64 || $number == 61 ]]; then
+            if install_fixture "${old:h}" missing-helper > "$fixture/expected-error" 2>&1; then
+                print -u2 "Published build $number with a missing helper"; exit 1
+            fi
+        else
+            install_fixture "${old:h}" historical
+            check_bundle_copy "$old" "$target"
+        fi
+    done
+    ln -s LICENSE "$old/Contents/Resources/LicenseAlias"
+    /usr/bin/codesign -f -s - "$old" 2>/dev/null
+    xcrun swift Support/publish-app.swift --manifest "$old" > "$fixture/alias.json"
+    grep -q '"target" : "LICENSE"' "$fixture/alias.json"
+)
+print 'OK: nested permission repairs preserve rollback, helper checks accept legacy apps and manifests record link targets'
 
 # The transaction pre-creates the app directory. ditto leaves an existing
 # directory's mode alone, even while copying all child modes correctly.
@@ -503,6 +579,21 @@ APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted MOCK_REFU
 [[ -L "$archive" && $(shasum -a 256 "$archive") == "$archiveHash" ]]
 (( $(wc -l < "$MOCK_NOTARY_LOG") == submitsBefore + 1 ))
 print 'OK: identical concurrent releases submit once and a verified retry restores the alias without notarizing'
+# Codesign alone does not check all modes. Both the archive and the app
+# must have the same resource and helper permissions before reuse.
+licenseMode=$(stat -f '%Lp' "$fixture/unpacked/BetterGestures.app/Contents/Resources/LICENSE")
+if [[ $licenseMode == 600 ]]; then changedMode=640; else changedMode=600; fi
+chmod "$changedMode" "$releasePair/BetterGestures.app/Contents/Resources/LICENSE"
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/release-permissions.log" 2>&1; then
+    print -u2 'a release was reused after its resource mode diverged from the archive'; exit 1
+fi
+grep -q 'Archived contents or permissions differ' "$fixture/release-permissions.log"
+chmod "$licenseMode" "$releasePair/BetterGestures.app/Contents/Resources/LICENSE"
+if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted FIXTURE_KEYBOARD=/usr/bin/false ./Support/release.sh >"$fixture/changed-helper.log" 2>&1; then
+    print -u2 'a different keyboard helper was reported as the original release'; exit 1
+fi
+grep -q 'different or unverifiable build inputs (BetterGesturesKeyboard)' "$fixture/changed-helper.log"
+print 'OK: release retry verifies archive permissions and the helper binaries'
 # Reusing a build number for different code must not silently return an older signed release.
 cp /usr/bin/false "$FIXTURE_BIN/BetterGestures"
 if APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted ./Support/release.sh >"$fixture/conflicting-release.log" 2>&1; then

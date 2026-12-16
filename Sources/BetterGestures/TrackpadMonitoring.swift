@@ -4,7 +4,7 @@ import Observation
 @MainActor protocol TrackpadDeviceSource: AnyObject {
     var isListening: Bool { get }
     var hasFailedDevices: Bool { get }
-    func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void)
+    func observeDeviceChanges(_ onChange: @escaping @MainActor () -> Void) -> Bool
     func start() -> [TrackpadDevice]
     func stop()
     func retryFailedDevices() -> [TrackpadDevice]
@@ -19,8 +19,9 @@ final class TrackpadMonitoring {
     typealias Schedule = (@escaping @MainActor @Sendable () -> Void) -> DispatchWorkItem
     private let source: any TrackpadDeviceSource
     private let pipeline: TouchPipeline
-    private let publishSenders: ([UInt64: UInt64], UInt64) -> Void
+    private let publishSenders: ([UInt64: UInt64], UInt64, TrackpadClickSource.Gap) -> Void
     private let readPaths: () -> [UInt64: [[UInt64]]]?
+    private let readMice: () -> Set<UInt64>
     private let schedule: Schedule
     private(set) var devices: [TrackpadDevice] = []
     @ObservationIgnored private var pending: DispatchWorkItem?
@@ -28,11 +29,14 @@ final class TrackpadMonitoring {
     @ObservationIgnored private var sleeping = false
     @ObservationIgnored private var requested = false
     @ObservationIgnored private var deviceRetry = RetryDelay()
+    @ObservationIgnored private var notificationRetry = RetryDelay()
+    @ObservationIgnored private var observingChanges = false
     @ObservationIgnored private var clicks = TrackpadClickSource()
 
     init(source: any TrackpadDeviceSource, pipeline: TouchPipeline,
-         publishSenders: @escaping ([UInt64: UInt64], UInt64) -> Void,
+         publishSenders: @escaping ([UInt64: UInt64], UInt64, TrackpadClickSource.Gap) -> Void,
          readPaths: @escaping () -> [UInt64: [[UInt64]]]? = TrackpadClickSource.registryPaths,
+         readMice: @escaping () -> Set<UInt64> = TrackpadClickSource.mouseSenders,
          schedule: @escaping Schedule = { action in
              let item = DispatchWorkItem { MainActor.assumeIsolated { action() } }
              // A Bluetooth service can appear in IOKit before its touch stream is ready.
@@ -43,11 +47,14 @@ final class TrackpadMonitoring {
         self.pipeline = pipeline
         self.publishSenders = publishSenders
         self.readPaths = readPaths
+        self.readMice = readMice
         self.schedule = schedule
     }
 
-    func observeDeviceChanges() {
-        source.observeDeviceChanges { [weak self] in self?.devicesDidChange() }
+    func observeDeviceChanges(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard !observingChanges, notificationRetry.canAttempt(at: now) else { return }
+        observingChanges = source.observeDeviceChanges { [weak self] in self?.devicesDidChange() }
+        if observingChanges { notificationRetry.reset() } else { notificationRetry.failed(at: now) }
     }
 
     func setListening(_ enabled: Bool, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -61,7 +68,7 @@ final class TrackpadMonitoring {
         devices = []
         deviceRetry.reset()
         clicks = TrackpadClickSource()
-        publishSenders([:], pipeline.clickDeviceGeneration)
+        publishSenders([:], pipeline.clickDeviceGeneration, .init())
     }
 
     /// Revoke input immediately. Stopping the driver waits for callbacks, so
@@ -102,6 +109,12 @@ final class TrackpadMonitoring {
 
     func poll(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard !sleeping, source.isListening else { return }
+        if notificationRetry.isDue(at: now) {
+            observeDeviceChanges(at: now)
+            // Registration drains the initial notifications. Reconcile
+            // anything attached while the observer was unavailable.
+            if observingChanges { devicesDidChange() }
+        }
         if deviceRetry.isDue(at: now) {
             if source.hasFailedDevices {
                 record(source.retryFailedDevices(), at: now)
@@ -121,7 +134,9 @@ final class TrackpadMonitoring {
     private func refreshClickDevices(at now: TimeInterval) {
         let ids = Set(devices.filter(\.hasUniqueHardwareID).map(\.id))
         let senders = clicks.deviceMap(listeningTo: ids, at: now, readPaths: readPaths)
-        publishSenders(senders, pipeline.clickDeviceGeneration)
+        var gap = clicks.gap
+        if !gap.devices.isEmpty { gap.excludedSenders.formUnion(readMice()) }
+        publishSenders(senders, pipeline.clickDeviceGeneration, gap)
     }
 
     private func record(_ active: [TrackpadDevice], at now: TimeInterval) {
@@ -130,7 +145,7 @@ final class TrackpadMonitoring {
         for device in active where device.builtIn && device.hasUniqueHardwareID {
             surfaces[device.id] = CGSize(width: device.width, height: device.height)
         }
-        pipeline.setDragSurfaces(surfaces)
+        pipeline.setDragSurfaces(surfaces, transientIDs: Set(active.filter { !$0.hasUniqueHardwareID }.map(\.id)))
         if devices.isEmpty || source.hasFailedDevices { deviceRetry.failed(at: now) } else { deviceRetry.reset() }
         refreshClickDevices(at: now)
         for d in devices {

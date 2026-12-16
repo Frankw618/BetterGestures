@@ -56,9 +56,9 @@ final class Worker {
         }
     }
 
-    func close() throws {
+    func close(expecting status: Int32 = 0) throws {
         try pipe.fileHandleForWriting.close()
-        expectExit()
+        expectExit(status)
     }
 }
 
@@ -98,6 +98,21 @@ func run() throws {
 
     try hold("10-").close()
     try verify("10-", "pipe EOF restores mixed and unset flags")
+
+    for domain in ["bluetooth", "host"] {
+        let failure = directory.appendingPathComponent("\(domain)-sync-failure")
+        let worker = try hold("1-0")
+        let original = try Data(contentsOf: directory.appendingPathComponent(journal))
+        try Data().write(to: failure)
+        try worker.close(expecting: 8)
+        check(try String(contentsOf: values, encoding: .utf8) == "1-0", "fixture did not mimic a matching cache")
+        try Worker(recover: true).expectExit(4)
+        check(try Data(contentsOf: directory.appendingPathComponent(journal)) == original,
+              "failed \(domain) sync lost the recovery journal")
+        try FileManager.default.removeItem(at: failure)
+        try Worker(recover: true).expectExit()
+        try verify("1-0", "fresh recovery after \(domain) sync failure")
+    }
 
     let stopped = try hold()
     stopped.child.terminate()

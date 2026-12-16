@@ -154,7 +154,7 @@ struct StationaryPressInterruptionTests {
         pipeline.observeButtons(.interrupted)
         pipeline.observeButtons(.resumed)
         down.withLock { _ = $0.remove(.left) }
-        pipeline.observeButtons(.nativeUp)
+        pipeline.observeButtons(.nativeUp(button: .left, sender: 0, number: 0, uptime: nil))
         sample(1.3, true); sample(1.35, false)
         #expect(seen.withLock { $0 }.isEmpty)
         down.withLock { $0.removeAll() }
