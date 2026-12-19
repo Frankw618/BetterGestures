@@ -53,7 +53,7 @@ function install(page = new URL(location)) {
 function recommendation(section = "rec-list", cardClass = "video-page-card-small") {
     const card = new Element("div", new Element("div", null, [section]), [cardClass]);
     const anchor = (parent, classes) => Object.assign(new Element("a", parent, classes), {
-        href: "/video/BV1example/"
+        href: "/video/second-example/"
     });
     const coverLink = anchor(new Element("div", card, ["framepreview-box"]), ["video-awesome-img"]);
     const titleLink = anchor(new Element("div", card, ["info"]));
@@ -89,7 +89,7 @@ test("other links, controls, surfaces and SPA routes keep their handlers", () =>
     }
     titleLink.href = "/bangumi/";
     assert.equal(click(titleLink), false);
-    titleLink.href = "https://example.com/video/BV1example/";
+    titleLink.href = "https://example.com/video/second-example/";
     assert.equal(click(titleLink), false);
     page.pathname = "/";
     assert.equal(click(cover), false);

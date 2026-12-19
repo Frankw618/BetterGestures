@@ -120,12 +120,12 @@ public struct GestureConfig: Sendable, Equatable, Codable {
         tuning = try c.decodeIfPresent(RecognizerTuning.self, forKey: .tuning) ?? RecognizerTuning()
     }
 
-    /// New configurations start with the three personal bindings.
+    /// New configurations start with three gesture bindings and no app-specific exclusions.
     public static let `default` = GestureConfig(gestures: [
         Gesture.threeFingerTap.rawValue: "cmd+click",
         Gesture.twoAnchorTipTapLeft.rawValue: "focus+cmd+w",
         Gesture.twoAnchorTipTapRight.rawValue: "focus+cmd+t",
-    ], excludedBundleIDs: ["com.example.ExcludedApp"])
+    ])
 
     public struct Resolved: Sendable, Equatable {
         /// All editable, valid assignments, including any paused by a conflict.

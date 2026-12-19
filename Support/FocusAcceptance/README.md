@@ -1,56 +1,21 @@
-# Controlled window-focus acceptance
+# Window targeting and shortcut delivery
 
-The default fixture supplies a shortcut and a coordinate to `ShortcutSender.capture` after gesture
-recognition. The optional pipeline benchmarks start with synthetic touches. Both check the exact AppKit window that receives the event and measure delivery
-time. Use the [close and return fixture](../RestoreCloseAcceptance/README.md) for actual
-close behavior and the [Finder trial](../QuickLookAcceptance/README.md) for Quick Look.
+This fixture checks which AppKit window receives a keyboard shortcut. The sender passes
+a shortcut and a point to `ShortcutSender.capture` after gesture recognition.
+A separate Receiver process records events. It consumes the test shortcuts, so the
+[close and return fixture](../RestoreCloseAcceptance/README.md) and the
+[Finder trial](../QuickLookAcceptance/README.md) cover actual window closure.
 
-**Build 56 coverage.** The local verification record
-for `df566b4` covers signed startup and five binding cases in the close and return fixture.
-The Focus builder, runner and report passed their offline tests.
-The original controlled comparison
-used builds 53 and 54. The [engineering follow-up](../../docs/architecture-backlog.md)
-tracks separate build 56 measurements and their scope.
-Evidence under `build.noindex/` is local and excluded from Git.
+## Build from a full Git clone
 
-## Choose a baseline and compile
+Use a Mac with Xcode, Ruby and an Apple Development signing identity. Run the following
+commands from the repository root in the same shell. Compilation signs four helpers
+and opens no windows. The builder accepts `SIGN_IDENTITY` as a signing override.
+The candidate includes local edits in the working tree.
 
-Run **one** of the following examples from the repository root. Keep the shell open for
-the corresponding desktop commands. Building signs the helpers without launching them.
-The builder uses an Apple Development identity by default and accepts `SIGN_IDENTITY`.
-The candidate always comes from the working tree, including uncommitted changes.
-
-| Baseline | Required local input | Supported modes |
-|---|---|---|
-| 31 (default) | Git commit `81af6f9677eec061e9a7d8a78a90bdef77f52f2c` | `full`, `benchmark`, `benchmark-reverse` |
-| 33, 34, 35, 36 | Corresponding Git commit pinned in [protocol.rb](protocol.rb) | `benchmark`, `benchmark-reverse` |
-| 53 | Local `build.noindex/validation/build-53/source-inputs.zip` | `full`, `benchmark`, `benchmark-reverse` |
-| 56 | Local `build.noindex/validation/build-56/source-inputs.zip` | Full matrix, benchmarks and interactions |
-| 57 | Local `build.noindex/validation/build-57/source-inputs.zip` | Full matrix, benchmarks and interactions |
-| 58 | Local `build.noindex/validation/build-58/source-inputs.zip` | Full matrix, benchmarks and interactions |
-| 59 | Local `build.noindex/validation/build-59/source-inputs.zip` | Full matrix, benchmarks and interactions |
-
-### Pipeline comparison
-
-For builds 56, 57, 58 and 59, append `--pipeline` to **both** build commands to include the
-recognizer, TouchPipeline, dispatcher, history callback and normal logging policy. For example
-`ruby Support/FocusAcceptance/build.rb "$pair_root/forward" 59 --pipeline`. Prepare a fresh
-reverse package the same way. Use a matching pair of benchmark or interaction modes below. Keep the full matrix in
-separate default packages. A pair must use a single measurement mode.
-
-[PipelineTrial](PipelineTrial.swift) supplies two resting contacts, a left tap and a lift.
-It requires exactly one capture and a pending-to-terminal transition in one history row.
-Only the input value declarations are extracted from InputFilter. No event tap, trackpad listener,
-global event sink, user configuration or haptic feedback is used. The same restricted
-platform and independent Receiver ledger checks apply to both variants.
-
-The `pipelineMS` fields include processing of the lift, capture, queue, execution and
-lift-to-Receiver time. In this mode `startToReceiver` starts at recognition, `elapsedMS`
-ends at the terminal history callback and `firstKeyReceiptMS` includes the lift. Logging
-is asynchronous and may finish afterwards. The times overlap. Do not add them together.
-P99 is descriptive and equals the maximum for a 20-sample group.
-
-For the default comparison with build 31, prepare one package.
+The default baseline is build 31 at
+`81af6f9677eec061e9a7d8a78a90bdef77f52f2c`. It requires Git history.
+A source ZIP or a shallow checkout missing that revision cannot build the comparison.
 
 ```sh
 mkdir -p build.noindex/validation &&
@@ -59,128 +24,45 @@ focus_package="$focus_root/controlled" &&
 ruby Support/FocusAcceptance/build.rb "$focus_package"
 ```
 
-For the frozen build 59 reference, prepare two packages for the two benchmark orders.
-Set `baseline` to 53, 56, 57 or 58 for an earlier direct routing comparison.
-Each archive has its own routing source list. A fresh Git clone needs
-the original ZIP at the path above. The builder copies it into each package and checks
-its pinned SHA-256 before reading the source list. Missing or mismatched archives stop
-the build. The `baseline` and `productionArchiveSHA256` fields both record this digest.
+The [builder](build.rb) creates a new output directory, snapshots the fixture and both
+source sets, and records digests in `inputs.json`. A failed build preserves diagnostics.
+Use a new directory on retry. To inspect the planned trial order without launching helpers, run
 
 ```sh
-mkdir -p build.noindex/validation &&
-baseline=59 &&
-pair_root=$(mktemp -d "$PWD/build.noindex/validation/focus-pair.XXXXXXXX") &&
-ruby Support/FocusAcceptance/build.rb "$pair_root/forward" "$baseline" &&
-ruby Support/FocusAcceptance/build.rb "$pair_root/reverse" "$baseline"
+ruby "${focus_package:?Build the package first}/fixture/protocol.rb" "$focus_package/inputs.json" full
 ```
 
-Each builder claims a fresh output directory, snapshots `fixture/`, `baseline/` and
-`candidate/` before compilation, then writes `inputs.json` with source, fixture and executable
-hashes. Failed builds retain partial output and diagnostics. Use a new directory for a retry.
-Builds 31 and 33 use the historical adapter and event shim. Later baselines and the candidate
-compile their routing sources unchanged with the restricted `FixtureRoutingPlatform.swift`.
+The [protocol](protocol.rb) also pins Git baselines 33 through 36. To use one, pass its
+number after the output directory to `build.rb` and replace `full` in the preview and
+desktop commands with `benchmark` or `benchmark-reverse`. Builds 31 and 33 use a
+historical adapter and event shim. Later baselines and the candidate compile the
+routing code with [restricted event delivery](../Acceptance/FixtureRoutingPlatform.swift).
 
-Before comparing the two benchmark orders, check that their `inputs.json` files have
-identical `variants` and `fixture` digests. To associate a result with a signed app,
-match candidate routing hashes against its `inputs-after.sha256` from
-`make verify-build` or `make verify`. Record any later instrumentation and documentation
-changes separately. Only claim identical fixtures when those hashes also match. The fixture keys are filenames. Look up
-`routing_source.rb` and `FixtureRoutingPlatform.swift` under `Support/Acceptance/`
-and the remaining files under `Support/FocusAcceptance/`.
-The Focus runner checks the helper package directly and takes no app verification directory.
-Only [full verification](../../README.md#signed-startup-check) launches the signed app.
+## Run the desktop trial
 
-## Run with desktop permission
+> [!WARNING]
+> The next command opens Host and Receiver, changes the foreground app and sends
+> tagged key events to Receiver. Use an idle desktop where you can run input tests.
+> Release modifiers and turn off Caps Lock. Run only one fixture at a time.
 
-Get authorization to open Host and Receiver, change focus and send tagged keyboard events and, for interactions, tagged mouse events.
-Keep the desktop idle. The sender verifies the target window and Receiver PID and bundle
-path before directing input to that process. A rejected target or post fails the trial.
+The runner verifies its saved scripts, helper signatures and executable hashes.
+Both senders check Accessibility and event-posting permission without prompting.
+The sender verifies the recipient PID, bundle path and target window before posting.
 The fixture rejects global posts and leaves the physical pointer in place.
 
-Release keyboard modifiers before running. Each trial checks the physical and session modifiers,
-records the non-key session bits, and verifies that the two Command transitions preserve them.
-The main key events must still carry exactly Command.
-
-For the build 31 package, use its saved runner.
-
 ```sh
-zsh "${focus_package:?Prepare the build 31 package first}/fixture/run.zsh" "$focus_package" full
+zsh "${focus_package:?Build the package first}/fixture/run.zsh" "$focus_package" full
 ```
 
-For the two archive-based packages, run these sequentially in the authorized desktop session.
-
-```sh
-zsh "${pair_root:?Prepare the two packages first}/forward/fixture/run.zsh" "$pair_root/forward" full &&
-zsh "$pair_root/reverse/fixture/run.zsh" "$pair_root/reverse" benchmark-reverse
-```
-
-### Five gesture interactions
-
-Prepare two new packages with `--pipeline`. For the original three-path TipTap
-comparison use `benchmark` and `benchmark-reverse`. For the five bindings run the
-following two commands in the authorized desktop session. A completed package
-cannot be reused.
-
-```sh
-zsh "${pair_root:?Build two pipeline packages}/forward/fixture/run.zsh" "$pair_root/forward" interactions &&
-zsh "$pair_root/reverse/fixture/run.zsh" "$pair_root/reverse" interactions-reverse
-```
-
-Each of four sender processes starts one pipeline with five fixed actions,
-one unrelated exclusion and a 100 ms resting-finger threshold. Both versions have
-the same 100 ms interval after the fixture activates. There are 11 rounds per process. Each round exercises ⌘W, ⌘T,
-⌘[, ⌘] and Command-click twice on the same receiver window. Each TipTap pair
-keeps the same anchors. The last gesture in every round sends ⌘] to a window
-while a sibling initially owns the keyboard. Before that lift the receiver
-confirms the same key window twice, then the sender compares fresh AppKit
-and AX observations. Setup is outside the measured interval. If the window
-changes during setup, the trial stops before any shortcut is sent.
-A new pair starts at least 330 ms
-after the previous onset. Repeats are scheduled 160 ms after the first onset.
-The ledger checks actual start times, receiver monitor entry, the input sequence
-and the complete history transition. Each order produces 484 observations.
-Only the first close in each process is a process-first sample. The other
-first-round observations are warmups. Report both separately from warm timings.
-
-Mouse trials validate the original command flag, count, tag and captured point
-before adapting each edge to a window-numbered AppKit event for the verified
-Receiver PID. Neither the live global sink nor the physical pointer is used.
-The receiver must report down then up in the exact expected window. For clicks
-the primary event is mouse-down, `targetResolved` ends at the adapter after the
-final hit check, and `firstKeyReceiptMS` measures lift to its monitor entry.
-These samples do not time macOS global mouse delivery. Neither mode measures
-drawing, browser navigation or a physical haptic pulse.
-
-After both orders, revalidate the completed runs and print one JSON report.
-
-```sh
-ruby "$pair_root/forward/fixture/report.rb" --pair "$pair_root/forward" "$pair_root/reverse"
-```
-
-This checks the pinned baseline, matching source and fixture digests in both manifests,
-the local report and protocol hashes, run order, completion markers and original receipt
-ledgers. The output retains both source lists. The pair report does not reread source ZIPs. Exit status 0 means both
-orders passed their timing gates. Status 2 lists the orders requiring a fresh measurement
-in `repeatOrders`. An invalid or incomplete comparison fails with status 1. The two orders
-stay separate. This command accepts builds 53, 56, 57, 58 and 59 as baselines. It does not infer
-a candidate version from the checkout. Compare its source hashes with the intended archive.
-
-Before opening windows, the runner verifies all four executable hashes, the actual and saved
-runner scripts, the saved protocol and report, and the helper bundle signatures. Both the runner
-and the offline report check that a frozen baseline matches the recorded archive digest and
-that the requested mode is supported by the package.
-
-A held modifier or Caps Lock stops input generation. Both
-apps record and swallow tagged events before any shortcut can close a window. Any Host receipt
-fails acceptance. Successful delivery requires Command-down, main-key down and up, Command-up, exact
-device-independent modifier flags, the expected source/recipient PID, and both main-key events
-in the precise target window.
+A successful keyboard delivery requires Command-down, the main key down and up, and
+Command-up in order, with the correct sender, recipient and modifier flags. Both
+main-key events must reach the expected window. A tagged event in Host fails the trial.
 
 ## Functional matrix
 
-Each of the 17 cases runs three times on each version. The archive builds and the candidate follow the
-same expectations, including delivery in all four cases below where build 31 refuses.
-Both use the close outcome for pointer-targeted ⌘W and the ordinary sent outcome for ⌘T.
+In `full` mode, each version runs 17 cases three times before the benchmark.
+The build 31 baseline rejects four cases that the candidate can safely target.
+The optional archive baselines follow the candidate's expected results.
 
 | Case | Independently established condition | Expected receipt |
 |---|---|---|
@@ -199,100 +81,89 @@ Both use the close outcome for pointer-targeted ⌘W and the ordinary sent outco
 | noValue-host-panel | Host panel key while Receiver stays foreground | Classified from independent AX/key-window facts before dispatch |
 | noValue-unlisted | Exact ordinary key window exposed by AXFocusedWindow while AXWindows is unavailable | Both builds deliver the complete chord with `windowListReads == 0` |
 
-For noValue cases, a fixture `NSApplication` subclass returns nil from
-`accessibilityApplicationFocusedUIElement`. The sender independently reads system-wide
-and app AX across processes and requires raw `AXError.noValue` for both.
-Success plus nil or malformed output never qualifies. It verifies window owner/number and
-strictly typed frontmost, role, subrole, modal and minimized metadata where available. Both sheet cases
-require a valid focused `AXSheet` identity. Sheets need not provide ordinary-window
-subrole/modal/minimized attributes. The ordinary/sibling
-cases must agree with Receiver's independently reported actual key window. Unestablished
-premises abort with evidence instead of PASS. System focused-application PID is recorded for
-inspection, never used as a substitute for target identity.
+The `noValue` cases use an `NSApplication` subclass that returns nil for the
+focused UI element. The sender independently checks for the raw `AXError.noValue`
+on both system and application reads. It compares the focused window’s PID and
+number to the Receiver's own key-window observation. A sheet must expose a focused
+`AXSheet` identity. Missing evidence fails the trial.
 
-For the competing Host panel, delivery is expected only if Receiver still reports the exact
-target as both actual and AX focused window, is frontmost, and exposes valid standard,
-nonmodal, nonminimized window metadata. Otherwise rejection is expected. Classification never
-uses the candidate outcome. Host must receive no event either way. Both versions must deliver
-the existing positive noValue cases to the exact target window. In the unlisted case, Receiver
-returns nil for its accessibility window list. Sender reads AXWindows and AXFocusedWindow from
-the separate process before dispatch. A successful list read, including an empty list, fails
-the precondition. `windowListReads` counts target-surface enumeration in the router.
-The independent fixture observation and separate window-list reads during close observation
-are outside that counter.
+In `noValue-host-panel`, a competing Host panel is key. Delivery requires Receiver
+to be frontmost and to report the exact ordinary target as both its actual and AX
+focused window. The target must also be standard, nonmodal and visible. Classification
+uses the independent observations before dispatch. In `noValue-unlisted`, even a
+successful empty list would invalidate the setup. The `windowListReads` counter
+measures target enumeration in the router, excluding the fixture's own checks.
 
-## Timing and interpretation
+## Interpreting results
 
-The `full` mode runs the matrix and ABBA for 234 trials. The two benchmark-only modes
-run 132 trials each. ABBA runs baseline, candidate, candidate, baseline. BAAB reverses
-the roles. Each block has one excluded first iteration plus ten measured iterations
-on ordinary, panel and noValue. This gives **20 warm
-samples per path per version**. Two first-iteration samples per path are listed separately.
-Timings cover production capture through dispatch and monotonic first-main-key receipt.
-Setup activation, sender result writes and receipt polling are outside the measured interval.
+A `PASS` marker for `full` or `BENCHMARK-PASS` for a benchmark confirms the selected
+cases, receipt ledgers, sample completeness and cleanup. Inspect `performance.json`
+separately for timing regressions. The [report](report.rb) keeps each run's order intact.
 
-`performance.json` reports median and p95 for dispatch and first main-key receipt. The
-archive-based comparison gates three metrics independently on each path. `startToReceiver` ends
-on entry to the Receiver's key-down monitor. `firstKeyReceipt` includes the following
-event metadata reads. `dispatch` ends when the prepared action returns. Older comparisons
-retain the dispatch gate. An increase in any gated statistic above
-`max(2 ms, 20% of the corresponding baseline statistic)` sets `needsRepeat: true` and
-`meetsThreshold: false`. For any archive, confirm in an authorized desktop session with a new package from identical inputs
-and the same benchmark order. For a BAAB repeat, use `benchmark-reverse` on the last line.
+- `full` runs 234 trials, including 132 timing observations. Each benchmark-only mode
+  runs 132 observations across ordinary windows, panels and the missing-focus case.
+- The forward order is baseline, candidate, candidate, baseline (ABBA). The reverse
+  order is BAAB. For each path, the report excludes the first iteration of each block
+  and measures 20 warm samples per version. With 20 samples, p99 equals the maximum.
+- `stagesMS.startToReceiver` ends at the Receiver's key-down monitor.
+  `firstKeyReceiptMS` includes the following event metadata reads. `dispatch` ends
+  when the prepared action returns, which can include close observation. These times
+  overlap. The default fixture excludes physical recognition, display updates,
+  setup activation and file writes.
+- The report flags a repeat when the median or p95 increases by more than
+  `max(2 ms, 20% of baseline)` for a gated metric. Git baselines gate dispatch.
+  The archive baselines also gate first key receipt and start-to-Receiver time.
+  Repeat a flagged order with identical source inputs in a fresh package.
 
-```sh
-mkdir -p build.noindex/validation &&
-repeat_root=$(mktemp -d "$PWD/build.noindex/validation/focus-repeat.XXXXXXXX") &&
-repeat_package="$repeat_root/controlled" &&
-ruby Support/FocusAcceptance/build.rb "$repeat_package" "${baseline:?Choose 53, 56, 57, 58 or 59}" &&
-zsh "$repeat_package/fixture/run.zsh" "$repeat_package" benchmark
-```
+To compare a trial with a signed build, match the candidate routing hashes against
+`inputs-after.sha256` from [build verification](../../docs/validation.md).
+The Focus runner takes its own package as input and does not verify a full app.
 
-The runner writes `PASS` for `full` and `BENCHMARK-PASS` for benchmark-only runs.
-These markers cover the requested cases, receipt checks, sample completeness and cleanup.
-Review `performance.json` separately. A confirmed regression blocks delivery.
-Twenty warm samples provide limited information about the slowest events.
+## Historical experiments requiring local archives
 
-For a timing-only baseline, substitute its build number in the two preparation
-commands above and use `benchmark` for the forward package. The close path can keep observing
-the target after the key arrives. Use `startToReceiver` for delivery latency and
-`dispatch` for the whole operation.
+A public clone contains the Git comparisons above. The original build 53 and 56–59
+ZIPs were local captures and are excluded from Git. The archive modes are useful
+only with the exact `build.noindex/validation/build-<number>/source-inputs.zip`
+matching the SHA-256 in [protocol.rb](protocol.rb). A checkout of the same version
+cannot replace those bytes.
 
-To preview block order and starting trial IDs without launching helpers, run
-`ruby "$pair_root/reverse/fixture/protocol.rb" "$pair_root/reverse/inputs.json" benchmark-reverse`
-after preparing the pair.
+The builder accepts the archive build number after the output directory. Use two
+fresh packages with matching fixture and source digests for a paired comparison.
 
-Successful benchmark rows contain `stagesMS`. Both processes use the monotonic uptime clock.
-`captureCall` ends when the initial capture call returns. `targetResolved` includes
-`captureCall` and ends at entry to the final `Probe.permits` check, after any toolbar
-lookup. `targetToFirstPost` includes the fixture target guard, focus and permission checks
-and event creation. `firstPostToMainPost` ends immediately before posting the main key.
-`mainPostToReceiver` ends on entry to the receiver's local event monitor.
-`startToReceiver` covers that entire route from capture. These measurements exclude
-gesture recognition and do not measure visual completion.
+| Comparison | Forward run | Reverse run | Build options |
+|---|---|---|---|
+| Direct routing | `full` or `benchmark` | `benchmark-reverse` | 53 or 56–59 |
+| Synthetic TipTap | `benchmark` | `benchmark-reverse` | 56–59 with `--pipeline` |
+| Five gesture bindings | `interactions` | `interactions-reverse` | 56–59 with `--pipeline` |
+
+[PipelineTrial](PipelineTrial.swift) checks synthetic touches, the recognizer,
+dispatcher and history callback without a live trackpad listener. In pipeline mode,
+`startToReceiver` starts at recognition. The `pipelineMS` fields include lift
+processing, capture, queue, execution and lift-to-Receiver timing.
+
+Interaction mode adds tagged mouse input and exercises ⌘W, ⌘T, ⌘[, ⌘] and Command-click
+twice per round, plus a sibling-window activation case. Four blocks of 11 rounds yield
+484 observations per order. The mouse adapter checks the original Command flag, click
+count, location and tag before creating a window-specific AppKit event. These trials
+measure directed input and exclude global mouse delivery, physical haptics and navigation.
+
+Run the archived `report.rb --pair FORWARD_DIRECTORY REVERSE_DIRECTORY` with Ruby.
+It checks both manifests, order, completion markers and ledgers. Exit status 0 means
+both orders passed timing checks. Status 2 lists the requested repeats in
+`repeatOrders`. Status 1 indicates an invalid or incomplete comparison.
 
 ## Cleanup and saved evidence
 
-The runner claims `active/` before preflight. Missing permissions stop the run before
-windows open, without requesting permission dialogs. A preflight failure that releases
-`active/` and leaves no `done` marker allows a retry. Once `done` exists, prepare a fresh
-package. A cleanup failure leaves `active/` for investigation. Original foreground
-PID/path is saved before either helper opens. Setup uses cooperative activation and verifies
-actual foreground/key-window state. Helpers restore the validated original app where possible
-and quit on completion or their 180-second lifetime limit. Cleanup first waits for normal exit,
-then force-terminates only remaining helpers matching this run's exact PID, bundle ID and path.
-Signals use the same cleanup path. Once both helpers have exited, the report compares the complete event ledger with the individual trial records. A PASS marker requires successful cleanup and a matching ledger.
+The runner claims `active/` before preflight. If preflight fails and releases the
+lock before `done` exists, resolve the cause and retry. A remaining `active/` needs
+investigation. After `done`, prepare a fresh package.
 
-Retain `inputs.json`, `run-mode.json`, per-block `*-results.json`, `receipts.jsonl`,
-`host-receipts.jsonl`, `performance.json`, any precondition failure and `cleanup.json`. Use the
-saved runner and report with matching helpers. Historical evidence belongs to its saved
-protocol and source snapshots. A package built from the current HEAD is a new comparison.
-The helper bundle IDs stay at `local.bettergestures.focus29.{host,receiver,baseline,candidate}`
-to reuse their existing signing and Accessibility identities. They are never
-installed in Applications. Archiving helpers and retiring registrations are separate
-maintenance steps. The runner leaves the compiled helpers in their package.
+The helpers try to restore the original foreground app, exit on completion and
+have a 180-second lifetime limit. Cleanup only force-terminates helpers matching
+this run's PID, bundle ID and path. Inspect `cleanup.json`, the per-block results,
+`receipts.jsonl`, `host-receipts.jsonl` and `performance.json` together. The package
+can include the original foreground app path and process identifiers. Keep these
+artifacts local. The helpers remain in the package, outside Applications.
 
-The Focus tests in `make test-tools` use inert compiler, signer and app substitutes.
-They cover pinned Git and archive inputs, ownership, both benchmark orders, warm-up
-counts, performance gates, report failures, signals and cleanup. They also run as part
-of `make test-packaging` and open no desktop windows.
+The Focus portion of `make test-tools` exercises the builder, runner and report
+with inert compiler, signing and app substitutes. It opens no desktop windows.

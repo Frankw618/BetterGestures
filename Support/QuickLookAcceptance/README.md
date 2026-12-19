@@ -10,18 +10,13 @@ samples in Finder Quick Look and sends ⌘W from five supplied coordinates.
 | `article.pdf` | Page center, upper page, title bar, left edge |
 | `README.txt` | Text center |
 
-**Build 56 coverage.** The offline builder tests
-passed for `df566b4`. Its desktop checks
-covered signed startup and five binding cases in the close and return fixture.
-The subsequent Finder trial
-used build 56’s original fixture, verified input manifest and signed app. It passed all five
-positions with Finder in front. The build 54 observations
-remain separate. Paths under
-`build.noindex/` refer to local evidence outside Git.
+The [builder tests](../../Tests/QuickLookAcceptance/build-tests.rb) in `make test-tools`
+use synthetic samples and an inert compiler. Running the desktop trial requires a full Git
+clone, the system samples below and a matching signed startup check. All results are local.
 
 ## Build the trial without opening Finder
 
-Use Xcode with Swift 6, Ruby and a checkout containing the build 31 commit. The builder
+Use Xcode with Swift 6, Ruby and a full checkout containing the build 31 commit. The builder
 copies `/usr/share/doc/bash/article.pdf` and the last sorted match for
 `/usr/share/vim/vim*/compiler/README.txt`. Run from the repository root and keep this
 shell open for the steps below.
@@ -44,15 +39,15 @@ digest of the actual inputs, including local edits.
 The runner requires the **full** `make verify` directory. If you already have matching
 evidence, set `verified` to the exact `<APP_BUILD_DIR>/validation/build-<number>/verify.*`
 directory printed by that run. Keep the signed app at the absolute path recorded in
-`executable.sha256`. An offline `make verify-build` produces only `BUILD-PASS` and cannot
+`executable.sha256`. A headless `make verify-build` produces only `BUILD-PASS` and cannot
 satisfy this check.
 
-For a fresh verification, get permission for the [signed startup check](../../README.md#signed-startup-check).
-It launches the candidate with the existing configuration and needs enabled gestures, a
-connected trackpad and Accessibility access. The command below assumes no listener is
-running. If explicitly authorized to pause and reopen the daily listener, add
-`VERIFY_RESTART_DAILY=1` to the `make verify` command. Otherwise an existing listener
-stops the startup check.
+> [!WARNING]
+> The [signed startup check](../../docs/validation.md) launches the candidate on your
+> desktop using the existing BetterGestures configuration. The original app and this
+> version share a configuration path. Back it up before testing. Run only in a test
+> session with enabled gestures, a connected trackpad, Accessibility access and no
+> other listener running. The default command stops the check if a listener is active.
 
 ```sh
 app_output="${quick_root:?Prepare the Quick Look package first}/app" &&
@@ -70,14 +65,15 @@ It also checks the app signature, executable digest, helper digests and package 
 
 ## Run with permission to use Finder
 
-This step opens real Finder windows, changes focus and sends ⌘W to Finder. Use an idle,
-visible desktop and leave the keyboard and trackpad alone until both variants finish.
-Release modifiers and turn off Caps Lock first. Start with Finder in the foreground on the
-test desktop when possible. In the build 56 follow-up, a sample browser that was absent
-from a background inventory reappeared when Finder came forward. After each run, bring
-Finder to the front and check for sample browsers named by the package’s `sampleFolder`.
-Resolve any leftover sample window before another attempt, preserving unrelated windows. Each helper checks Accessibility and event
-posting access without requesting a permission dialog.
+> [!WARNING]
+> This command opens real Finder windows, changes focus and sends ⌘W to Finder.
+> Use an idle desktop with no unsaved work. Release modifiers and turn off Caps Lock.
+> Leave the keyboard and trackpad idle until both variants finish.
+
+Each helper checks Accessibility and event-posting access without requesting a permission
+dialog. Finder can hide sample windows from a background inventory. Bring Finder to the
+front after each run and check for windows matching the package’s `sampleFolder`.
+Resolve any leftover sample window before retrying. Leave unrelated windows untouched.
 
 Use an English-language Finder session with the **File** menu, **Quick Look** command
 and a Finder-owned accessibility window with subrole **Quick Look**. Close any existing
@@ -129,6 +125,7 @@ ruby "$quick_package/fixture/Support/QuickLookAcceptance/run.rb" "$quick_package
   "${verified:?Set the full verification directory}" "$repeat_root/run"
 ```
 
+The manifests record local paths and the trial inspects window identifiers. Keep raw output private.
 Keep historical packages paired with their original manifests. Rebuilding from today's
 HEAD or editing a fixture changes the inputs. Prepare a new package and matching
 verification evidence for the new comparison.

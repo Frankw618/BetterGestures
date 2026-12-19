@@ -1,9 +1,7 @@
-# 上游更新
+# Maintaining TrackpadGestures
 
-每次为本项目开发功能、修复问题或重构前，先查看 [BetterGestures 上游](https://github.com/ozberkdicle/BetterGestures) 的最新提交和发行记录。对照本地分支和本次需求查看相关差异，包括已经选择性移植过的改动。
+Before changing behavior, check [BetterGestures](https://github.com/ozberkdicle/BetterGestures) commits and releases against the v1.1 base and changes already incorporated here. Keep local gesture mappings and focus checks intact. Credit the upstream commit for any code you reuse and test the affected behavior.
 
-优先复用能解决本次问题、且兼容现有映射的实现。一个提交混有无关改动时，只移植需要的部分。采用上游代码时在本地提交说明中注明来源提交，并验证受影响的行为。其余更新跳过，继续本次开发。
+Use a full clone for the historical comparison fixtures. Keep the Git revisions in the builders and their tests consistent. Check the [validation guide](docs/validation.md) before running desktop trials. Keep raw captures, diagnostics, settings, signed packages and machine-specific verification records out of Git.
 
-# 日常版回滚
-
-正式回滚槽按普通方式轮换，保留上一个完整、签名有效且内容不同的日常安装版本。重复安装内容相同的 App 不轮换。不要从历史候选目录自动补回旧版本，也不要自行固定新版本。更新或回滚后核对完整 App、实际运行版本和回滚副本。
+Preserve the last complete, validly signed, distinct installation for rollback. Reinstalling identical contents must leave it intact. Never choose an archived candidate as a new rollback version automatically. After an authorized install or rollback, check the complete installed bundle, running version and backup.

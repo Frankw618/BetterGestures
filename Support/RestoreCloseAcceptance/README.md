@@ -1,6 +1,6 @@
 # Close and return to the original window
 
-This fixture checks which AppKit window receives a shortcut, what the application does with it, and where keyboard focus ends up. The `production` sender starts at `ShortcutSender.capture` with a supplied gesture action and pointer coordinate. It compiles the checked-out [routing sources](../Acceptance/routing_source.rb) with a [restricted event platform](../Acceptance/FixtureRoutingPlatform.swift). Physical gesture recognition, the daily listener and real application behavior need separate checks.
+This fixture checks which AppKit window receives a shortcut, what the application does with it, and where keyboard focus ends up. The `production` sender starts at `ShortcutSender.capture` with a supplied gesture action and pointer coordinate. It compiles the checked-out [routing sources](../Acceptance/routing_source.rb) with a [restricted event platform](../Acceptance/FixtureRoutingPlatform.swift). Physical gesture recognition, the installed listener and real application behavior need separate checks.
 
 Host has two windows so the test can identify the original key window, usually A2. Receiver creates two to four windows depending on the case. Third can take focus independently. Host, Receiver and Third stay open across the selected cases. The runner starts a separate sender process for each case.
 
@@ -9,12 +9,20 @@ Host has two windows so the test can identify the original key window, usually A
 From the project root in zsh, choose an unused output directory. The [builder](build.rb) uses Xcode command-line tools and an Apple Development signing identity. It creates the output directory, snapshots the sources under `source/`, signs four helper apps and writes `inputs.json` with source and executable SHA-256 digests. Compilation opens no windows.
 
 ```zsh
-build=$(plutil -extract CFBundleVersion raw Support/Info.plist)
-p="$PWD/build.noindex/validation/build-$build/restore/new-run"
-ruby Support/RestoreCloseAcceptance/build.rb "$p" production
+mkdir -p build.noindex/validation &&
+  restore_root=$(mktemp -d "$PWD/build.noindex/validation/restore.XXXXXXXX") &&
+  p="$restore_root/package" &&
+  ruby Support/RestoreCloseAcceptance/build.rb "$p" production
 ```
 
-For a desktop run, obtain authorization to open controlled windows and send test input. CandidateSender checks Accessibility and event-posting permission without prompting. Release modifier keys, turn off Caps Lock and leave the keyboard and pointer idle. Run one desktop fixture at a time. Several helper bundle IDs are shared with [FocusAcceptance](../FocusAcceptance/README.md).
+> [!WARNING]
+> The desktop trial opens controlled windows, changes focus and sends input. Use an idle
+> session where you can test input. Release modifiers and turn off Caps Lock. Run one
+> desktop fixture at a time. Several helper bundle IDs are shared with
+> [FocusAcceptance](../FocusAcceptance/README.md).
+
+Keep the same zsh session open for the following steps. CandidateSender checks
+Accessibility and event-posting permission without prompting.
 
 ## Select the cases before launching
 
@@ -43,7 +51,7 @@ For a narrower check, replace the array with the desired subset. For example, th
 Use the [runner](run.rb) saved in the prepared package. Pass the complete selection in one invocation.
 
 ```zsh
-ruby "$p/source/Support/RestoreCloseAcceptance/run.rb" "$p" "${cases[@]}" &&
+ruby "${p:?Prepare the package first}/source/Support/RestoreCloseAcceptance/run.rb" "$p" "${cases[@]}" &&
   diff -u <(printf '%s\n' "${cases[@]}") "$p/PASS"
 ```
 
@@ -94,7 +102,6 @@ Choose a build mode in place of `production` and select compatible cases before 
 | `baseline44` | Local build 44 source archive. The builder routes one counter read in a separate copy of the close environment through the fixture and records both checksums. Only this mode and `production` support `during-input-*`. |
 | `prototype` | Use only `unprotected`. The control deliberately reselects the source before a delayed action and expects the source to close. |
 
-The builder checks the pinned SHA-256 of each required `build.noindex/validation/build-<number>/source-inputs.zip` for builds 43 and 44. The 42-case production selection excludes the three retired cases and the `unprotected` control.
+A full Git clone includes the revision required for `baseline39`. The original builds 43 and 44 used local source archives excluded from Git. These two modes require `build.noindex/validation/build-<number>/source-inputs.zip` with the exact SHA-256 pinned in the builder. Use `production` for the current implementation. The 42-case production selection excludes the three retired cases and the `unprotected` control.
 
-Local examples show how coverage differs. The build 54 routing run covered 42 cases. The build 56 delivery run covered the five binding cases. The subsequent build 56 run
-covered all 42 cases with the current test harness. The build 40 physical trial used Messages and ChatGPT. The build 44 real-window trial used Messages and Finder starting after gesture recognition.
+Keep raw logs and manifests local. They can include the original foreground application path and process identifiers.

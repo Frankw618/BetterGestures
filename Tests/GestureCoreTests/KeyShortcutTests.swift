@@ -43,6 +43,7 @@ struct KeyShortcutTests {
     }
 
     @Test func defaultConfigResolvesToTheThreeMultitouchActions() throws {
+        #expect(GestureConfig.default.excludedBundleIDs.isEmpty)
         let resolved = GestureConfig.default.resolve()
         #expect(resolved.warnings.isEmpty)
         let close = try KeyShortcut(parsing: "cmd+w")
