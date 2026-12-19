@@ -1,6 +1,6 @@
 # Input routing architecture
 
-[TrackpadGestures](../README.md) routes an input through three stages. The recognizer identifies a gesture on one device, the dispatcher captures its target, and the sender verifies that target before posting an event. A recognized gesture can therefore end in cancellation.
+[BetterGestures](../README.md) routes an input through three stages. The recognizer identifies a gesture on one device, the dispatcher captures its target, and the sender verifies that target before posting an event. A recognized gesture can therefore end in cancellation.
 
 [Contact recognition](#contact-recognition) · [Native overview gestures](#native-overview-gestures) · [Three-finger drag](#three-finger-drag) · [Window targeting](#window-targeting) · [Hover focus](#hover-focus) · [Universal Control](#universal-control)
 

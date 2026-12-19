@@ -1,4 +1,4 @@
-# Maintaining TrackpadGestures
+# Maintaining BetterGestures
 
 Before changing behavior, check [BetterGestures](https://github.com/ozberkdicle/BetterGestures) commits and releases against the v1.1 base and changes already incorporated here. Keep local gesture mappings and focus checks intact. Credit the upstream commit for any code you reuse and test the affected behavior.
 

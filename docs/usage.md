@@ -1,4 +1,4 @@
-# Using TrackpadGestures
+# Using BetterGestures
 
 ## Build requirements
 

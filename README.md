@@ -1,6 +1,6 @@
-# TrackpadGestures
+# BetterGestures
 
-TrackpadGestures extends [BetterGestures v1.1](https://github.com/ozberkdicle/BetterGestures/tree/v1.1) with window-specific shortcuts, support for native macOS drag and overview gestures, and optional Mac–iPad keyboard handoff through Universal Control.
+This independently maintained version of [ozberkdicle/BetterGestures v1.1](https://github.com/ozberkdicle/BetterGestures/tree/v1.1) adds window-specific shortcuts, support for native macOS drag and overview gestures, and optional Mac–iPad keyboard handoff through Universal Control.
 
 [Configuration](#configuration) · [Build and test](#build-and-test) · [Architecture](docs/architecture.md) · [Test results](docs/validation.md#build-82-results)
 
