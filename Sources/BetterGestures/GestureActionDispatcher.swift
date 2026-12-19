@@ -67,7 +67,7 @@ final class GestureActionDispatcher: Sendable {
     private let actionQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.shortcuts", qos: .userInteractive)
     private let eventQueue = DispatchQueue(label: "dev.ozberk.BetterGestures.events", qos: .userInitiated)
     private static let log = Logger(subsystem: DebugLogger.subsystem, category: "gesture")
-    private let eventHandler = OSAllocatedUnfairLock<(@Sendable (GestureEvent) -> Void)?>(initialState: nil)
+    private let eventHandler = CallbackSlot<@Sendable (GestureEvent) -> Void>()
     // Workers can check a queued action without acquiring the recognizer lock.
     private struct ActionState {
         var modeGeneration: UInt64 = 0
@@ -129,7 +129,7 @@ final class GestureActionDispatcher: Sendable {
     }
 
     func setEventHandler(_ handler: @escaping @Sendable (GestureEvent) -> Void) {
-        eventHandler.withLock { $0 = handler }
+        eventHandler.set(handler)
     }
 
     typealias CaptureOverview = @Sendable (OverviewSwipe, DispatchCheck, CloseWindowEnvironment.InputStamp) -> ShortcutSender.Prepared?
@@ -339,7 +339,7 @@ final class GestureActionDispatcher: Sendable {
     /// Preserve pending → terminal order without running observers or formatting log text in the input callback.
     func publish(_ event: GestureEvent, debug: Bool, trace: RouteTrace? = nil, stage: RouteStage = .capture) {
         eventQueue.async { [self] in
-            eventHandler.withLock { $0 }?(event)
+            eventHandler.current?(event)
             guard let line = Self.logLine(event, debug: debug, stage: stage) else { return }
             if debug { logger.enqueue(line + (trace.map { " stages(ms from recognition) " + $0.summary() } ?? "")) }
             else { Self.log.notice("\(line, privacy: .public)") }

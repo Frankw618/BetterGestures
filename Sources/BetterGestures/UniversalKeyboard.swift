@@ -127,7 +127,7 @@ final class DeviceFocusMonitor: Sendable {
     private let register: Register
     private let unregister: @Sendable (Int32) -> Void
     private let read: @Sendable (Int32) -> DeviceFocus?
-    private let onChange = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    private let onChange = CallbackSlot<@Sendable () -> Void>()
     @MainActor private var retry = RetryDelay()
 
     @MainActor
@@ -186,11 +186,11 @@ final class DeviceFocusMonitor: Sendable {
     func observe(pipeline: TouchPipeline, hover: DeviceHover? = nil,
                  onChange didChange: @escaping @Sendable (DeviceFocus.Change) -> Void) {
         let callback = Self.observer(for: pipeline, hover: hover, didChange: didChange) { [weak self] in self?.current() }
-        onChange.withLock { $0 = callback }
+        onChange.set(callback)
         callback()
     }
 
-    func refresh() { onChange.withLock { $0 }?() }
+    func refresh() { onChange.current?() }
 
     static func observer(for pipeline: TouchPipeline, hover: DeviceHover? = nil,
                          didChange: @escaping @Sendable (DeviceFocus.Change) -> Void = { _ in },

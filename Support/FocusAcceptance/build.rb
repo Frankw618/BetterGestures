@@ -127,7 +127,7 @@ begin
     if pipeline
       names += %w[TouchPipeline TouchPipeline+Live GestureHistory GestureActionDispatcher DebugLogger
                   NativeDragReleaseTracker StationaryThreeAnchorPress TrackpadFrameSample InputFilter]
-      names += %w[OverviewSwipe] if variant == 'candidate'
+      names += %w[OverviewSwipe CallbackSlot] if variant == 'candidate'
     end
     sources = names.map do |name|
       relative = "Sources/BetterGestures/#{name}.swift"

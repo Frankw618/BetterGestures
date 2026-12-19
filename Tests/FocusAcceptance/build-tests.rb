@@ -223,7 +223,10 @@ failures = 0
           system('/usr/bin/zip', '-q', archive, *extra_files, chdir: repo) or raise 'Could not add input files'
           File.write(protocol, File.read(protocol).sub(digest, Digest::SHA256.file(archive).hexdigest))
           File.write(File.join(repo, extra_files.first), '// candidate TouchPipeline')
-          File.write(File.join(repo, 'Sources/BetterGestures/OverviewSwipe.swift'), '// candidate overview swipe')
+          candidate_only = %w[OverviewSwipe CallbackSlot]
+          candidate_only.each do |name|
+            File.write(File.join(repo, "Sources/BetterGestures/#{name}.swift"), "// candidate #{name}")
+          end
           dir = File.join(root, 'pipeline')
           _, error, result = invoke(loader, repo, dir, trace, 'BG_TEST_BASELINE' => build, 'BG_TEST_PIPELINE' => '1')
           assert(result.success?, "Failed to build both pipeline variants: #{error}")
@@ -236,7 +239,9 @@ failures = 0
             args = JSON.parse(File.read(trace)).find { |c| c['arguments'].include?(File.join(dir, "#{variant.capitalize}Sender.app/Contents/MacOS/sender")) }
             assert(args['arguments'].include?('PIPELINE_ACCEPTANCE'), 'Missing pipeline condition')
             assert(args['inputs'].fetch(File.join(dir, variant, 'TouchPipeline.swift')).include?('candidate') == (variant == 'candidate'), 'Wrong input snapshot')
-            assert(args['inputs'].key?(File.join(dir, variant, 'OverviewSwipe.swift')) == (variant == 'candidate'), 'Wrong overview inputs')
+            candidate_only.each do |name|
+              assert(args['inputs'].key?(File.join(dir, variant, "#{name}.swift")) == (variant == 'candidate'), "Wrong #{name} inputs")
+            end
             assert(!args['inputs'].fetch(File.join(dir, variant, 'InputFilter.swift')).include?('post(tap:'), 'Real event filter linked')
           end
         else

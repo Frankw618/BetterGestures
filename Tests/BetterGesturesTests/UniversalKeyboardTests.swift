@@ -148,13 +148,13 @@ struct UniversalKeyboardTests {
     @Test func expectedKeyboardTransferCompletesItsGestureOnce() throws {
         let focus = OSAllocatedUnfairLock<DeviceFocus?>(initialState: .pointer)
         let read: @Sendable () -> DeviceFocus? = { focus.withLock { $0 } }
-        let notify = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+        let notify = CallbackSlot<@Sendable () -> Void>()
         let calls = OSAllocatedUnfairLock(initialState: [KeyboardBridge.Target]())
         let sender = UniversalKeyboard(focus: read, send: { _, _, _, target in
             calls.withLock { $0.append(target) }
             if target == .handoff {
                 focus.withLock { $0 = [.keyboard, .pointer] }
-                notify.withLock { $0 }?()
+                notify.current?()
             }
             return .posted
         }).route(.init(prepare: { _, _, _ in
@@ -168,7 +168,7 @@ struct UniversalKeyboardTests {
             if event.outcome != .pending { done.signal() }
         }
         let observe = DeviceFocusMonitor.observer(for: pipeline, read: read)
-        notify.withLock { $0 = observe }
+        notify.set(observe)
         observe()
         let capture = try prepareTipTap(pipeline, action: .focusedShortcut(.commandW))
         capture()
