@@ -2,7 +2,7 @@
 
 ## Automated checks
 
-Use a full clone with [the build prerequisites](../README.md#build-and-test). The first run needs network access to populate the pinned Karabiner source cache unless it is already present. Run this command at the repository root to exercise the checks below and build an ad hoc signed app without installing or launching it.
+Use a full clone with [the build prerequisites](usage.md#build-requirements). The first run needs network access to populate the pinned Karabiner source cache unless it is already present. Run this command at the repository root to exercise the checks below and build an ad hoc signed app without installing or launching it.
 
 ```sh
 SIGN_IDENTITY=- make verify-build
@@ -19,6 +19,26 @@ The verifier writes a new directory beneath `build.noindex/validation/build-<num
 
 To isolate the build 82 regression, run `swift test --filter CallbackLifetimeTests`. The two [tests](../Tests/BetterGesturesTests/CallbackLifetimeTests.swift) sample call depth at a fixed call site across repeated focus refreshes and queued gesture notifications. They catch the callback chain growing before it can exhaust the stack.
 
+## Build 82 results
+
+On December 19, 2026, a full local clone at `68f18c7` passed `SIGN_IDENTITY=- make verify-build` on Apple Silicon with macOS 27.3, Xcode 27.3 and Swift 6.4.4. The run used a local copy of the pinned Karabiner Git dependency with network fetches disabled.
+
+| Check | Observed result |
+| --- | --- |
+| Swift Testing | 125 GestureCore tests and 584 BetterGestures tests passed, including both callback regressions. |
+| Browser integration | Both Node.js tests passed with a simulated DOM. Safari was not launched. |
+| Keyboard reports | 4,544 in-memory press and release sequences passed without starting the driver. |
+| Device and packaging fixtures | Hotplug, cancellation, drag recovery, historical fixture selection, installation and rollback simulations passed. |
+| Bundle inspection | The release-mode app and both helpers passed strict ad hoc signature verification. The license and third-party notices matched the checkout. |
+
+This run produced `BUILD-PASS`. It did not launch or install the app, exercise a physical trackpad, perform a live device transfer or submit a notarization request.
+
+## Why overview timing matters
+
+An earlier build 70 desktop trace recorded 56 App Exposé entries. Sixteen selected the previous app. In one example the foreground process changed 26.6 ms before entry, but the active Space updated 0.3 ms after entry. The overview still showed the previous app. This trace explains the decision to start focus earlier when both directions are enabled. It measures one session on an earlier implementation. It does not estimate the current error rate.
+
+For a live retest, place the pointer over a background app, begin the assigned swipe, and record the app selected **at entry**. Track the process and the current Space separately. Looking only at the final Accessibility focus can miss a late switch. [Swipe tests](../Tests/BetterGesturesTests/OverviewSwipeTests.swift) cover direction. [Pipeline tests](../Tests/BetterGesturesTests/OverviewPipelineTests.swift) cover conflicts with other bindings. Neither observes the system animation.
+
 ## Historical comparisons
 
 Some fixtures extract code with Git from builds 31, 33–36 and 39. Keep those revisions available. A ZIP download or a shallow clone may lack them. The [focus protocol](../Support/FocusAcceptance/protocol.rb), [Quick Look builder](../Support/QuickLookAcceptance/build.rb) and [close builder](../Support/RestoreCloseAcceptance/build.rb) identify the exact revisions. The public history retains the original upstream commits and uses privacy-safe contributor metadata for the derivative work. Local commit IDs from the private checkout can differ.
@@ -27,9 +47,9 @@ Additional comparisons used frozen source archives for builds 43, 44, 53 and 56�
 
 ## Desktop checks
 
-Only proceed in a desktop session where the following effects are acceptable. Use disposable documents, close unrelated windows and check the [shared installation and settings](usage.md#before-installing). The test fixtures can raise windows, post shortcuts, change the clipboard or pointer position and close test windows. Save any work first.
+Only proceed in a desktop session where the following effects are acceptable. Use disposable documents, close unrelated windows and check the [shared installation and settings](usage.md#before-installing). These checks can activate apps, select sample files in Finder, send shortcuts and close test windows. Save any work first.
 
-- **Signed startup**. With a development signing identity, a valid configuration, gestures enabled, a trackpad connected, Accessibility granted and other copies stopped, `make verify` performs the automated checks and launches the candidate. A successful run produces `PASS` for that exact bundle and source snapshot. Do not substitute a `BUILD-PASS` record. Avoid restart overrides on a machine with an active listener.
+- **Signed startup**. With a development signing identity, an existing valid configuration, gestures enabled, a connected trackpad, Accessibility granted and other copies stopped, `make verify` performs the automated checks, launches the candidate with `--test-candidate` and quits it at the end. The test copy skips login-item and helper registration but reads the shared configuration, registers global hotkeys and can connect to an approved helper. A successful run produces `PASS` for that exact bundle and source snapshot. Keep `BUILD-PASS` separate. Avoid restart overrides on a machine with an active listener.
 - [Window routing](../Support/FocusAcceptance/README.md) uses an AppKit receiver to check the actual destination and measure arrival time.
 - [Close and return](../Support/RestoreCloseAcceptance/README.md) checks window disappearance, tab successors, interruptions and return to the original window.
 - [Quick Look](../Support/QuickLookAcceptance/README.md) uses Finder and requires a matching signed startup record.

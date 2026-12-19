@@ -22,7 +22,7 @@ Suppose you are typing in an editor while the pointer rests over a browser. A le
 
 A frontmost application can own several windows. A floating panel can also have keyboard focus while another application remains active. The focused path checks the owner and window number. If Accessibility cannot supply a window number, [window lookup](../Sources/BetterGestures/WindowLookup.swift) can use geometry only when it identifies a unique candidate. An ambiguous match cancels the shortcut.
 
-The **500 ms** delivery deadline for a focused shortcut starts at recognition. Waiting in the queue and acquiring focus consume that same budget. If permission disappears after a synthetic modifier goes down, the sender releases what it pressed and skips the main key. See the [routing cancellation tests](../Tests/BetterGesturesTests/WindowRoutingCancellationTests.swift).
+The **500 ms** delivery deadline for a focused shortcut starts at recognition. Waiting in the queue and acquiring focus consume that same budget. If the app detects a loss of Accessibility access after a synthetic modifier goes down, the sender releases what it pressed and skips the main key. See the [routing cancellation tests](../Tests/BetterGesturesTests/WindowRoutingCancellationTests.swift).
 
 ## Decide whether to return focus
 
