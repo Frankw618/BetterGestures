@@ -64,6 +64,7 @@ loader = <<~'RUBY'
         %w[Receiver.m Sender.swift run.zsh report.rb].each do |name|
           File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Support/FocusAcceptance', name), "// changed during compile: #{name}\n")
         end
+        File.write(File.join(ENV.fetch('BG_TEST_REPO'), '.build/checkouts/WindowFocusKit/Sources/WindowFocusKit/Focus.swift'), '// changed kit')
         File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Sources/GestureCore/Example.swift'), "// changed core\n")
         File.write(File.join(ENV.fetch('BG_TEST_REPO'), 'Support/Acceptance/FixtureRoutingPlatform.swift'), "// changed bindings\n")
       end
@@ -74,6 +75,11 @@ loader = <<~'RUBY'
     end
   end
   Open3.define_singleton_method(:capture2) do |*arguments|
+    if arguments.take(3) == %w[swift package --package-path] && File.identical?(arguments[3], repo) &&
+       arguments.drop(4) == %w[--force-resolved-versions show-dependencies --format json]
+      kit = {identity: 'windowfocuskit', path: File.join(repo, '.build/checkouts/WindowFocusKit')}
+      next [JSON.generate(dependencies: [kit]), Struct.new(:success?).new(true)]
+    end
     if arguments.first == '/usr/bin/unzip' && %w[-Z1 -p].include?(arguments[1])
       next original_capture.call(*arguments)
     end
@@ -105,6 +111,9 @@ def fixture(root, builder)
   %w[Receiver.m Sender.swift PipelineTrial.swift run.zsh report.rb README.md].each do |name|
     File.write(File.join(support, name), "// original #{name}\n")
   end
+  kit = File.join(repo, '.build/checkouts/WindowFocusKit')
+  FileUtils.mkdir_p(File.join(kit, 'Sources/WindowFocusKit'))
+  %w[Package.swift LICENSE Sources/WindowFocusKit/Focus.swift].each { |file| File.write(File.join(kit, file), "// original #{file}") }
   File.write(File.join(repo, 'Sources/GestureCore/Example.swift'), "// original core\n")
   (RoutingSource::CURRENT + ['ShortcutRoutingPlatform']).each do |name|
     File.write(File.join(repo, 'Sources/BetterGestures', name + '.swift'), "// original #{name}\n")
@@ -144,6 +153,12 @@ failures = 0
       assert(File.read(File.join(output, 'baseline/PointerWindow.swift')).include?('Probe.recordWindowListRead()'),
              'Missing historical window-list observation')
       candidate_build = calls.find { |call| call.fetch('arguments').include?(File.join(output, 'CandidateSender.app/Contents/MacOS/sender')) }
+      shared = 'WindowFocusKit/Sources/WindowFocusKit/Focus.swift'
+      kit_build = calls.find { |call| call['arguments'].include?(File.join(output, 'candidate/libWindowFocusKit.a')) }
+      bytes = kit_build.fetch('inputs').fetch(File.join(output, 'candidate', shared))
+      assert(bytes.start_with?('// original') && manifest['variants']['candidate'][shared] == Digest::SHA256.hexdigest(bytes),
+             'Missing or modified shared focus library')
+      assert(candidate_build['arguments'].include?('-lWindowFocusKit'), 'Candidate did not link WindowFocusKit')
       compiler_inputs = candidate_build.fetch('inputs')
       assert(compiler_inputs.key?(File.join(output, 'fixture/FixtureRoutingPlatform.swift')), 'Candidate does not use restricted bindings')
       assert(compiler_inputs.keys.none? { |p| %w[ShortcutRoutingPlatform.swift FixtureTypes.swift].include?(File.basename(p)) },
@@ -330,7 +345,7 @@ failures = 0
                  'BG_TEST_RACE' => '1', 'BG_TEST_BARRIER' => barrier)
         end
       end.map(&:value)
-      assert(results.count { |_, _, status| status.success? } == 1, 'More than one builder claimed the output')
+      assert(results.count { |_, _, status| status.success? } == 1, 'Expected exactly one successful builder')
       assert(File.file?(File.join(output, 'inputs.json')), 'The winning builder did not complete')
     end
   end,

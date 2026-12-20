@@ -16,10 +16,13 @@ xcrun swift "$ROOT/Support/publish-app.swift" --check-destination "$OUTPUT/Bette
 mkdir -p "$OUTPUT"
 work=$(mktemp -d "$OUTPUT/.release.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+swift package resolve --force-resolved-versions
+kit=.build/checkouts/WindowFocusKit
 buildInputs() {
     # The icon compiler may embed build-specific metadata even for identical artwork.
     # Record the inputs themselves, alongside the toolchain used to turn them into resources.
-    (export LC_ALL=C; shasum -a 256 LICENSE Package.swift Support/{build-app.sh,Info.plist} \
+    (export LC_ALL=C; shasum -a 256 LICENSE Package.swift Package.resolved "$kit"/{LICENSE,Package.swift} \
+        "$kit"/Sources/**/*.swift(.) Support/{build-app.sh,Info.plist} \
         Sources/**/*.(swift|c|h)(N.) Support/BetterGestures.icon/**/*(.) Support/UniversalControl/*(.) && xcodebuild -version) |
         shasum -a 256 | cut -d' ' -f1
 }

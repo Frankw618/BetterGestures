@@ -15,13 +15,18 @@ struct CloseFocusContinuityTests {
             busy.signal()
             _ = release.wait(timeout: .now() + .seconds(4))
         }
-        defer { release.signal() }
+        defer {
+            valid.withLock { $0 = false }
+            release.signal()
+        }
         try #require(busy.wait(timeout: .now() + .seconds(2)) == .success)
         let request = CloseFocusContinuity.Request(deadline: .now() + .seconds(3)) {
             waiting.signal()
             return valid.withLock { $0 }
         }
-        DispatchQueue.global().async {
+        // The test blocks main while the observer starts. Avoid waiting for
+        // unrelated simulated stalls on the global queue.
+        DispatchQueue(label: "test.bettergestures.observer-request").async {
             let result: Bool? = request.onMain {
                 Issue.record("A cancelled request must not arm or drain the observer")
                 return true

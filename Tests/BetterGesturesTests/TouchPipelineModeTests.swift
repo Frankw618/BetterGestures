@@ -140,9 +140,10 @@ struct TouchPipelineModeTests {
         }, trusted: { change != .freshPermissionDenied }, foreground: {
             (livePID, change == .freshForegroundExcluded ? "excluded" : "allowed")
         }, inputStamp: { .init(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 0) },
-        post: { event in
-            let type = event.type
-            clicks.withLock { $0.append(type) }
+        postPair: { down, up in
+            let edges = [down.type, up.type]
+            clicks.withLock { $0.append(contentsOf: edges) }
+            return true
         })
         let router = ShortcutRouter(coordinator: .init(), click: click, point: { .zero })
         let pipeline = TouchPipeline(sender: .init(router: router), hardwareButtonDown: { _ in false })
@@ -205,9 +206,11 @@ struct TouchPipelineModeTests {
             return .init(window: 11, foregroundPID: 10, foregroundBundleID: "allowed")
         } }, trusted: { true }, foreground: { (10, "allowed") },
         inputStamp: { .init(leftDown: 1, rightDown: 1, otherDown: 0, keyDown: 0) },
-        post: { event in
-            let type = event.type
-            clicks.withLock { $0.append(type) }
+        website: { _, _, _ in .ordinary },
+        postPair: { down, up in
+            let edges = [down.type, up.type]
+            clicks.withLock { $0.append(contentsOf: edges) }
+            return true
         })
         let router = ShortcutRouter(coordinator: .init(), click: click, point: { .zero })
         let pipeline = TouchPipeline(sender: .init(router: router),
@@ -487,7 +490,7 @@ struct TouchPipelineModeTests {
         pipeline.apply(.init(enabled: true, bindings: [.threeFingerTap: first, .fourFingerTap: second]))
         pipeline.handle(frame(1, device: 1, fingers: 3))
         let firstCapture = try #require(pipeline.prepare(frame(1.05, device: 1, fingers: 0)))
-        DispatchQueue.global().async(execute: firstCapture)
+        DispatchQueue(label: "test.bettergestures.first-capture").async(execute: firstCapture)
         try #require(slowStarted.wait(timeout: .now() + 2) == .success)
 
         pointer.withLock { $0 = "second" }

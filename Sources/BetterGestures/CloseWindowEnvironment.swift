@@ -1,4 +1,5 @@
 import AppKit
+import WindowFocusKit
 import ApplicationServices
 import Darwin
 import os
@@ -30,21 +31,10 @@ final class CloseWindowEnvironment {
         case unavailable, unchanged, closed, tabChanged, dialog
     }
 
-    struct InputStamp: Equatable, Sendable {
-        let leftDown, rightDown, otherDown, keyDown: UInt32
-
-        func hasMouseChange(since earlier: Self) -> Bool {
-            leftDown != earlier.leftDown || rightDown != earlier.rightDown || otherDown != earlier.otherDown
-        }
-        func hasKeyChange(since earlier: Self) -> Bool { keyDown != earlier.keyDown }
-    }
+    typealias InputStamp = WindowInputActivity
 
     static func inputStamp() -> InputStamp {
-        func count(_ type: CGEventType) -> UInt32 {
-            ShortcutRoutingPlatform.closeInputCount(type)
-        }
-        return InputStamp(leftDown: count(.leftMouseDown), rightDown: count(.rightMouseDown),
-                          otherDown: count(.otherMouseDown), keyDown: count(.keyDown))
+        InputStamp(count: ShortcutRoutingPlatform.closeInputCount)
     }
 
     private let target: Window

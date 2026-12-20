@@ -150,6 +150,8 @@ final class HoverFocusController {
         }
         guard event.type == .mouseMoved else { cancel(); return }
         let movement = event.cgEvent
+        // A click's zero-delta modifier restoration is not a new hover.
+        if let movement, ShortcutRoutingPlatform.isModifierRestore(movement) { return }
         // An AppKit-only event may lack the underlying Quartz event. Keep
         // the original timestamp in that case, never the callback time.
         let timestamp = movement?.timestamp ?? 0

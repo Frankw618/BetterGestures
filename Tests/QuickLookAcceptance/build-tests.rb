@@ -11,6 +11,11 @@ if ARGV.first == '--build-fixture'
   baseline = '81af6f9677eec061e9a7d8a78a90bdef77f52f2c'
   status = Struct.new(:success?).new(true)
   Open3.define_singleton_method(:capture2) do |git, flag, directory, command, *args|
+    if [git, flag, directory] == %w[swift package --package-path] && File.identical?(command, repo) &&
+       args == %w[--force-resolved-versions show-dependencies --format json]
+      kit = {identity: 'windowfocuskit', path: File.join(repo, '.build/checkouts/WindowFocusKit')}
+      next [JSON.generate(dependencies: [kit]), status]
+    end
     raise 'Unexpected Git invocation' unless [git, flag, directory] == ['git', '-C', repo]
     case command
     when 'rev-parse' then ["test-head\n", status]
@@ -75,6 +80,9 @@ Dir.mktmpdir('finder-builder-') do |root|
   RoutingSource::CURRENT.each do |name|
     write(repo, "Sources/BetterGestures/#{name}.swift", "// Unmodified candidate #{name}")
   end
+  %w[Package.swift LICENSE Sources/WindowFocusKit/Focus.swift].each do |file|
+    write(repo, ".build/checkouts/WindowFocusKit/#{file}", "// #{file}")
+  end
   write(repo, 'samples/article.pdf', 'PDF sample')
   write(repo, 'samples/README.txt', 'Text sample')
   old = File.join(repo, 'old')
@@ -98,6 +106,7 @@ Dir.mktmpdir('finder-builder-') do |root|
   end
   raise 'System binding missing from verification inputs' unless candidate.fetch('originalInputs').key?('Sources/BetterGestures/ShortcutRoutingPlatform.swift')
   trial = File.readlines(File.join(output, 'candidate/FinderTrial'), chomp: true)
+  raise 'Missing shared focus library' unless candidate['compiledSources'].key?('WindowFocusKit/Sources/WindowFocusKit/Focus.swift')
   names = trial.grep(%r{/candidate/Sources/BetterGestures/}).map { |path| File.basename(path, '.swift') }
   raise 'Incorrect modern router inputs' unless names.sort == RoutingSource::CURRENT.sort
   raise 'Candidate linked an incorrect binding or shim' unless trial.grep(/RoutingPlatform|FixtureTypes/).map { |path| path.delete_prefix(output + '/') } == ['fixture/Support/Acceptance/FixtureRoutingPlatform.swift']

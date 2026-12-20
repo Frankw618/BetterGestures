@@ -1,5 +1,8 @@
 require 'cgi'
+require 'digest'
 require 'fileutils'
+require 'json'
+require 'open3'
 
 # All three controlled fixtures compile these sources with their restricted platform.
 # The live ShortcutRoutingPlatform is recorded separately and never linked.
@@ -9,7 +12,39 @@ module RoutingSource
   BUILD_56 = (BUILD_53 + %w[KeyboardEventSender CommandClickSender ShortcutRouter ActionContext
                             WindowLookup CloseWindowEvidence]).freeze
   ARCHIVED = { '53' => BUILD_53, '56' => BUILD_56, '57' => BUILD_56, '58' => BUILD_56, '59' => BUILD_56 }.freeze
-  CURRENT = BUILD_56
+  CURRENT = (BUILD_56 + %w[WebsiteClick]).freeze
+
+  # Ask SwiftPM which checkout the locked app build uses. Historical builds
+  # retain their original window code and never enter this path.
+  def self.snapshot_focus_kit(repo, destination, inputs, mirrors = nil)
+    graph, status = Open3.capture2('swift', 'package', '--package-path', repo,
+                                   '--force-resolved-versions', 'show-dependencies', '--format', 'json')
+    raise 'Cannot resolve locked WindowFocusKit dependency' unless status.success?
+    kit = JSON.parse(graph).fetch('dependencies').find { |entry| entry['identity'] == 'windowfocuskit' }
+    raise 'Missing WindowFocusKit dependency' unless kit
+    root = kit.fetch('path')
+    sources = Dir.glob('Sources/WindowFocusKit/**/*.swift', base: root).sort
+    raise 'Missing WindowFocusKit sources in resolved checkout' if sources.empty?
+    (sources + %w[Package.swift LICENSE]).each do |file|
+      relative = "WindowFocusKit/#{file}"
+      bytes = File.binread(File.join(root, file))
+      check_endpoints!(relative, bytes) if file.end_with?('.swift')
+      path = File.join(destination, relative)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, bytes)
+      inputs[relative] = Digest::SHA256.hexdigest(bytes)
+      mirrors[relative] = inputs[relative] if mirrors && file.end_with?('.swift')
+    end
+    sources.map { |file| File.join(destination, 'WindowFocusKit', file) }
+  end
+
+  def self.link_focus_kit(destination, sources)
+    return [] unless sources
+    yield '-emit-library', '-static', '-emit-module', '-module-name', 'WindowFocusKit',
+          '-emit-module-path', File.join(destination, 'WindowFocusKit.swiftmodule'), *sources,
+          '-o', File.join(destination, 'libWindowFocusKit.a')
+    ['-L', destination, '-I', destination, '-lWindowFocusKit']
+  end
 
   # Both AppKit fixtures need the same bundle layout. The caller supplies
   # its own identity and version so existing acceptance protocols stay intact.

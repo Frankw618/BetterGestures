@@ -19,6 +19,12 @@ enum ShortcutRoutingPlatform {
     static var point: CGPoint? { Probe.point }
     static func permits(_ window: PendingWindowShortcut.Window) -> Bool { Probe.permits(window) }
     static func post(_ event: CGEvent, recipient: pid_t) { Probe.post(event, recipient: recipient) }
+    static func postClick(_ down: CGEvent, _ up: CGEvent) -> Bool {
+        // The fixture owns its receiver and never changes global modifier state.
+        postGlobal(down)
+        postGlobal(up)
+        return true
+    }
     static func postGlobal(_ event: CGEvent) {
         #if BINDING_ACCEPTANCE
         Probe.postToFixtureForeground(event)

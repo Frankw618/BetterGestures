@@ -7,7 +7,14 @@ trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
 mkdir -p Sources Tests Support Userscripts bin
 cp "$root/Support/verify-build.zsh" "$root/Support/publish-app.swift" "$root/Support/Info.plist" Support/
-touch LICENSE Makefile Package.swift Support/helper.swift 'Userscripts/Companion Script.user.js'
+mkdir -p .build/checkouts/WindowFocusKit/{Sources/WindowFocusKit,Tests}
+touch .build/checkouts/WindowFocusKit/{LICENSE,Package.swift,Sources/WindowFocusKit/Focus.swift}
+cat > bin/swift <<'STUB'
+#!/bin/sh
+[ "$*" = 'package resolve --force-resolved-versions' ]
+STUB
+chmod +x bin/swift
+touch LICENSE Makefile Package.swift Package.resolved Support/helper.swift 'Userscripts/Companion Script.user.js'
 cat > bin/make <<'STUB'
 #!/bin/sh
 if [ "$1" = test-packaging ]; then echo 'changed during tests' >> "$MUTATE_INPUT"; fi
@@ -25,7 +32,7 @@ for link in "guarded/validation/build-$build" "alias/validation"; do
         { cat check.log >&2; print -u2 "Followed $link"; exit 1; }
 done
 print 'OK: verification refuses redirects at either level before writing evidence'
-for input in Support/helper.swift LICENSE 'Userscripts/Companion Script.user.js'; do
+for input in Package.resolved .build/checkouts/WindowFocusKit/Sources/WindowFocusKit/Focus.swift Support/helper.swift LICENSE 'Userscripts/Companion Script.user.js'; do
     if PATH="$fixture/bin:$PATH" APP_BUILD_DIR="$fixture/output" MUTATE_INPUT="$input" zsh Support/verify-build.zsh >check.log 2>&1; then
         print -u2 "Verification accepted a change to $input"
         exit 1

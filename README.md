@@ -2,7 +2,7 @@
 
 This independently maintained version of [ozberkdicle/BetterGestures v1.1](https://github.com/ozberkdicle/BetterGestures/tree/v1.1) adds window-specific shortcuts, support for native macOS drag and overview gestures, and optional Mac–iPad keyboard handoff through Universal Control.
 
-[Configuration](#configuration) · [Build and test](#build-and-test) · [Architecture](docs/architecture.md) · [Test results](docs/validation.md#build-82-results)
+[Configuration](#configuration) · [Build and test](#build-and-test) · [Architecture](docs/architecture.md) · [Test results](docs/validation.md#build-84-results)
 
 ## Changes from BetterGestures v1.1
 
@@ -15,7 +15,7 @@ This independently maintained version of [ozberkdicle/BetterGestures v1.1](https
 | [App Exposé and Mission Control](docs/architecture.md#native-overview-gestures) | The target window can receive focus as the native swipe begins. | With both directions enabled, early focus can also occur during a four-finger rest or pinch. |
 | [Three-finger drag](docs/architecture.md#three-finger-drag) | Lifting one finger can drop the item and leave two fingers ready for a TipTap. | Enabling early release disables two-finger continuation on the built-in trackpad. |
 | [TipTap and palm rejection](docs/architecture.md#contact-recognition) | A fourth finger can tap beside three resting fingers. TipTaps can resume after scrolling. | Three-finger Hold conflicts with the new TipTap. Only the built-in trackpad filters palm contacts at the edges. |
-| [Command-click](Sources/BetterGestures/CommandClickSender.swift) | The Command flag applies to the mouse press and release without changing keyboard modifiers. | Available on the Mac only. |
+| [Command-click](docs/architecture.md#browser-clicks) | In Safari and Chrome, a three-finger tap on Bilibili web content sends a middle click. Other verified pages keep Command-click. | Mac only. The gesture needs no userscript. If the browser target remains uncertain, the click is cancelled. |
 
 **Removed bindings.** macOS handles swipes, and single taps fire on lift. This version drops custom swipe shortcuts, double taps and the TipTap variant with two simultaneous tappers.
 
@@ -38,7 +38,7 @@ With hover off, the two-anchor gesture sends ⌘T to the window under the pointe
 
 ## Build and test
 
-Use an Apple Silicon Mac running macOS 15 or later with Xcode 26+, Swift 6.2+, Git, Ruby and Node.js. The app’s interface is English-only. A full clone is required for tests that read historical revisions. The first build fetches pinned Karabiner headers.
+Use an Apple Silicon Mac running macOS 15 or later with Xcode 26+, Swift 6.2+, Git, Ruby and Node.js. The app’s interface is English-only. A full clone is required for tests that read historical revisions. The first build fetches pinned Karabiner headers and [WindowFocusKit 1.1.0](https://github.com/Frankw618/WindowFocusKit/tree/1.1.0). SwiftPM resolves the window and browser library automatically.
 
 ```sh
 SIGN_IDENTITY=- make verify-build

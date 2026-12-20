@@ -48,7 +48,7 @@ logs:
 	log stream --level info --style compact --predicate 'subsystem == "$(SUBSYSTEM)"'
 
 test: test-universal-control
-	swift test
+	swift test --force-resolved-versions
 	node --test Tests/Userscripts/bilibili-recommendation-command-click.test.mjs
 	@set -e; fixture=$$(mktemp -d); trap 'rm -rf "$$fixture"' EXIT; \
 	    xcrun clang -fblocks -I Sources/MultitouchBridge/include Tests/MultitouchBridge/bridge-tests.c \

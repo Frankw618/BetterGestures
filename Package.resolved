@@ -1,0 +1,15 @@
+{
+  "originHash" : "c8059ca01a426aaaa9012080299e450986d96cd1b6889350686e53c1b6083f0d",
+  "pins" : [
+    {
+      "identity" : "windowfocuskit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Frankw618/WindowFocusKit.git",
+      "state" : {
+        "revision" : "0e03b649edc6ef16dfce532a77bd4169c6ee7292",
+        "version" : "1.1.0"
+      }
+    }
+  ],
+  "version" : 3
+}

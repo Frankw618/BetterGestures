@@ -1,4 +1,5 @@
 import AppKit
+import WindowFocusKit
 import ApplicationServices
 import Synchronization
 import os
@@ -36,35 +37,7 @@ func captureBeforeDeadline<Value: Sendable>(on queue: DispatchQueue, until deadl
 /// At gesture time remember the WindowServer windows covering the point, in front-to-back order.
 /// A transparent or click-through overlay can cover the point without receiving the mouse event.
 struct PendingWindowShortcut: Sendable {
-    struct Window: Hashable, Sendable {
-        let id: CGWindowID
-        let pid: pid_t
-
-        // A closed panel can keep its AX element after it has been ordered off screen.
-        // Query only the captured window by ID.
-        func isOnScreen(info: (CGWindowID) -> [NSDictionary]? = {
-            CGWindowListCopyWindowInfo(.optionIncludingWindow, $0) as? [NSDictionary]
-        }, onUnlisted: () -> Void = {}) -> Bool {
-            guard let records = info(id) else { return false }
-            // A newly shown AX window can precede its WindowServer record. Neither
-            // an offscreen record nor a conflicting reply is an empty listing.
-            if records.isEmpty { onUnlisted(); return false }
-            guard records.count == 1, let record = records.first else { return false }
-            return verifiedVisibility(in: record) == true
-        }
-
-        func verifiedVisibility(in record: NSDictionary) -> Bool? {
-            guard listedWindow(record) == self else { return nil }
-            return Self.visibility(in: record)
-        }
-
-        /// Quartz omits this key for offscreen windows. Numeric values cannot prove visibility.
-        static func visibility(in record: NSDictionary) -> Bool? {
-            guard let raw = record[kCGWindowIsOnscreen as String] else { return false }
-            guard CFGetTypeID(raw as CFTypeRef) == CFBooleanGetTypeID() else { return nil }
-            return (raw as! Bool)
-        }
-    }
+    typealias Window = WindowIdentity
 
     enum CaptureFailure: Error { case unavailable, changed }
 
@@ -145,7 +118,7 @@ struct PendingWindowShortcut: Sendable {
         init?(at point: CGPoint, records: [NSDictionary]) {
             self.point = point
             for record in records {
-                guard let window = listedWindow(record) else { continue }
+                guard let window = Window(record: record) else { continue }
                 visible.insert(window)
                 if covers(point, record: record) { covering.append(window) }
             }
@@ -174,13 +147,7 @@ struct PendingWindowShortcut: Sendable {
     }
 
     static func windows(at point: CGPoint, in records: [NSDictionary]) -> [Window] {
-        records.compactMap { covers(point, record: $0) ? listedWindow($0) : nil }
-    }
-
-    private static func listedWindow(_ record: NSDictionary) -> Window? {
-        guard let id = record[kCGWindowNumber as String] as? CGWindowID,
-              let pid = record[kCGWindowOwnerPID as String] as? pid_t else { return nil }
-        return Window(id: id, pid: pid)
+        records.compactMap { covers(point, record: $0) ? Window(record: $0) : nil }
     }
 
     private static func covers(_ point: CGPoint, record: NSDictionary) -> Bool {
@@ -390,86 +357,6 @@ struct PointerClickTarget: Equatable, Sendable {
         guard let current else { return false }
         let index = original.firstIndex { $0.id == window }
         return PendingWindowShortcut.sameStack(original, current, through: index)
-    }
-}
-
-/// AX and WindowServer both express window frames in global, top-left screen coordinates.
-struct WindowGeometry {
-    let window: PendingWindowShortcut.Window
-    let frame: CGRect
-
-    static func frame(in record: NSDictionary) -> CGRect? {
-        guard let bounds = record[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: bounds)
-    }
-
-    /// A reported CG window number is authoritative, including a conflicting number for a sibling.
-    static func match(_ target: PendingWindowShortcut.Window, ownerPID: pid_t, windowNumber: WindowRead<CGWindowID>,
-                      requiringNumber: Bool = false,
-                      geometryMatches: () -> Bool) -> WindowIdentityMatch? {
-        guard ownerPID == target.pid else { return nil }
-        if case .value(let number) = windowNumber { return number == target.id ? .numbered : nil }
-        return !requiringNumber && windowNumber.permitsGeometry && geometryMatches() ? .uniqueGeometry : nil
-    }
-
-    private static func uniqueFrame(for target: PendingWindowShortcut.Window, in windows: [Self]) -> CGRect? {
-        var targetFrame: CGRect?
-        for record in windows where record.window == target {
-            guard targetFrame == nil, usable(record.frame) else { return nil }
-            targetFrame = record.frame
-        }
-        guard let targetFrame,
-              !windows.contains(where: {
-                  $0.window.pid == target.pid && $0.window.id != target.id && $0.frame == targetFrame
-              }) else { return nil }
-        return targetFrame
-    }
-
-    enum Surfaces<Element> {
-        case numbered(WindowSurface<Element>)
-        case candidates([Element])
-    }
-
-    /// Only unnumbered lookups need the initial CG check. Enumerating AX windows and their
-    /// children may take time; validate the frame again before matching the candidate frames.
-    static func surface<Element>(for target: PendingWindowShortcut.Window, requiringUniqueGeometry: Bool,
-                                 initialGeometry: [Self]? = nil,
-                                 canContinue: () -> Bool, geometry: () -> [Self]?,
-                                 axSurfaces: () -> Surfaces<Element>?, frameOf: (Element) -> CGRect?,
-                                 validate: (Element) -> WindowSurface<Element>?) -> WindowSurface<Element>? {
-        guard canContinue() else { return nil }
-        if requiringUniqueGeometry {
-            guard let records = initialGeometry ?? geometry(), uniqueFrame(for: target, in: records) != nil else { return nil }
-        }
-        guard canContinue(), let surfaces = axSurfaces(), canContinue() else { return nil }
-        switch surfaces {
-        case .numbered(let surface):
-            return requiringUniqueGeometry ? nil : surface
-        case .candidates(let candidates):
-            guard let records = geometry(), let frame = uniqueFrame(for: target, in: records),
-                  let match = uniqueAXWindow(in: candidates, matching: frame, canContinue: canContinue, frameOf: frameOf),
-                  let surface = validate(match), canContinue() else { return nil }
-            return surface
-        }
-    }
-
-    private static func uniqueAXWindow<T>(in candidates: [T], matching targetFrame: CGRect,
-                                          canContinue: () -> Bool, frameOf: (T) -> CGRect?) -> T? {
-        var match: T?
-        for candidate in candidates {
-            guard canContinue(), let frame = frameOf(candidate), usable(frame) else { return nil }
-            if frame == targetFrame {
-                guard match == nil else { return nil }
-                match = candidate
-            }
-        }
-        return canContinue() ? match : nil
-    }
-
-    private static func usable(_ frame: CGRect) -> Bool {
-        frame.origin.x.isFinite && frame.origin.y.isFinite &&
-        frame.size.width.isFinite && frame.size.height.isFinite &&
-        frame.size.width > 0 && frame.size.height > 0 && !frame.isInfinite
     }
 }
 

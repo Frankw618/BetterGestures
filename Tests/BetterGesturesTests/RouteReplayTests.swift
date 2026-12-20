@@ -9,12 +9,14 @@ import os
 @Suite(.serialized)
 struct RouteReplayTests {
     enum Scenario: CaseIterable, Sendable {
-        case stable, slowHit, windowChange, stackChange, stackDuringHit, foregroundDuringHit, deadline
+        case stable, slowHit, windowChange, stackChange, stackDuringHit, foregroundDuringHit
+        case deadline, queuedDeadline
         case cancelledDuringHit, permissionLostDuringHit, unavailable, pressDuringPoint, pressDuringHit, keyboardDuringHit
     }
 
     struct State {
         var capturedPoint = false
+        var finalRequested = false
         var hits = 0
         var reads = 0
         var edges: [CGEventType] = []
@@ -54,24 +56,38 @@ struct RouteReplayTests {
                   rightDown: 2, otherDown: scenario == .pressDuringHit && finishedHit() ? 4 : 3,
                   keyDown: scenario == .keyboardDuringHit && finishedHit() ? 6 : 5)
         },
-        post: { event in
-            let edge = event.type
-            let valid = event.flags == .maskCommand && event.location == point &&
-                event.getIntegerValueField(.mouseEventClickState) == 1 &&
-                event.getIntegerValueField(.eventSourceUserData) == CommandClickSender.eventTag
-            state.withLock { s in
-                s.edges.append(edge)
-                s.valid = s.valid && valid
+        website: { _, _, _ in .ordinary },
+        postPair: { down, up in
+            for event in [down, up] {
+                let edge = event.type
+                let valid = event.flags == .maskCommand && event.location == point &&
+                    event.getIntegerValueField(.mouseEventClickState) == 1 &&
+                    event.getIntegerValueField(.eventSourceUserData) == CommandClickSender.eventTag
+                state.withLock { s in
+                    s.edges.append(edge)
+                    s.valid = s.valid && valid
+                }
             }
+            return true
         })
+        // Model the two ways a final read can time out without relying on
+        // scheduling order on the global queue. In both cases the router
+        // must return before we let the query finish, without emitting a click.
+        let finalQueue = DispatchQueue(label: "test.bettergestures.final-read")
+        let release = DispatchSemaphore(value: 0)
+        let expiring = scenario == .deadline || scenario == .queuedDeadline
         var simulated = click
-        if scenario == .deadline {
-            // Hold the second lookup off the main queue so parallel UI tests remain responsive.
+        if expiring {
             simulated.capture = { pos, check in
                 if !state.withLock({ $0.hits == 1 }) { return click.capture(pos, check) }
-                return captureBeforeDeadline(on: .global(), until: check.deadline, while: check.current) {
+                state.withLock { $0.finalRequested = true }
+                let stall: @Sendable () -> Void = {
+                    #expect(release.wait(timeout: check.deadline + .seconds(2)) == .success)
+                }
+                if scenario == .queuedDeadline { finalQueue.async(execute: stall) }
+                return captureBeforeDeadline(on: finalQueue, until: check.deadline, while: check.current) {
                     state.withLock { $0.hits += 1 }
-                    Thread.sleep(forTimeInterval: 0.60)
+                    if scenario == .deadline { stall() }
                     return PointerClickTarget(window: 11, foregroundPID: 42, foregroundBundleID: "test")
                 }
             }
@@ -83,9 +99,14 @@ struct RouteReplayTests {
         let context = ActionContext(excludedBundleIDs: [], frontmostPID: 42, requiresOriginalForeground: true,
                                     isCurrent: { scenario != .cancelledDuringHit || !finishedHit() })
         let result = sender.prepare(.commandClick, context, .now() + .milliseconds(500))()
+        if expiring {
+            release.signal()
+            finalQueue.sync {} // Include any late read in the assertion below.
+            #expect(state.withLock { $0.finalRequested })
+        }
         let expected: GestureOutcome = switch scenario {
         case .stable, .slowHit, .keyboardDuringHit: .sent
-        case .deadline: .timedOut
+        case .deadline, .queuedDeadline: .timedOut
         case .cancelledDuringHit: .cancelled
         case .permissionLostDuringHit: .permissionDenied
         case .unavailable: .targetUnavailable
@@ -95,7 +116,8 @@ struct RouteReplayTests {
         #expect(result == expected)
         #expect(observed.valid)
         #expect(observed.edges == (expected == .sent ? [.leftMouseDown, .leftMouseUp] : []))
-        #expect(observed.hits == (scenario == .unavailable ? 1 : 2))
+        let expectedHits = (scenario == .unavailable || scenario == .queuedDeadline) ? 1 : 2
+        #expect(observed.hits == expectedHits)
     }
 
     enum Change: CaseIterable { case revoked, excluded, disappeared }

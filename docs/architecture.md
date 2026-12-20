@@ -40,13 +40,15 @@ A separate [drag worker](../Support/UniversalControl/NativeDrag.m) can temporari
 
 ## Window targeting
 
+[WindowFocusKit 1.1.0](https://github.com/Frankw618/WindowFocusKit/tree/1.1.0) checks ownership, window numbers, geometry, keyboard focus and input counters. [WindowLookup](../Sources/BetterGestures/WindowLookup.swift) supplies Accessibility reads and deadlines. [PointerWindow](../Sources/BetterGestures/PointerWindow.swift) binds those checks to the window under the pointer. BetterGestures decides when to activate a window, deliver a shortcut or return focus.
+
 [TouchPipeline](../Sources/BetterGestures/TouchPipeline.swift) reserves a place in the dispatch queue under the recognition lock. Window lookups run outside that lock and can overlap across trackpads. The [sender](../Sources/BetterGestures/GestureActionDispatcher.swift) preserves recognition order even if a later lookup finishes first. Entering preview or changing bindings invalidates queued actions.
 
 | Binding | Mac delivery path |
 | --- | --- |
 | `cmd+w` | With hover off, verify local keyboard ownership and let macOS select the current recipient. No window lookup is required. |
 | `focus+cmd+w` | [Capture](../Tests/BetterGesturesTests/QueuedPointerShortcutTests.swift) records the pointer position, the window that would receive a click and the stack through that window. [ShortcutRouter](../Sources/BetterGestures/ShortcutRouter.swift) rechecks the owner and focused window before pressing modifiers. A newly exposed sibling cannot inherit the command. |
-| `cmd+click` | [CommandClickSender](../Sources/BetterGestures/CommandClickSender.swift) verifies the original hit and checks for conflicting mouse input. Only the paired mouse events carry the Command flag. The keyboard modifier state stays unchanged. |
+| `cmd+click` | [CommandClickSender](../Sources/BetterGestures/CommandClickSender.swift) verifies the captured window, checks for conflicting mouse input and chooses the [button and modifier](#browser-clicks) for that target. |
 
 A focused shortcut’s **500 ms deadline** starts at recognition. Time spent in the queue, looking up the window or acquiring focus counts against the same deadline. If the app detects loss of Accessibility access after pressing a synthetic modifier, it releases that modifier and skips the main key. See [cancellation tests](../Tests/BetterGesturesTests/WindowRoutingCancellationTests.swift).
 
@@ -60,7 +62,17 @@ A focused shortcut’s **500 ms deadline** starts at recognition. Time spent in 
 | [Full-screen Safari](../Tests/BetterGesturesTests/ToolbarWindowBindingTests.swift) | A detached toolbar can have its own window number. Follow its Accessibility hierarchy to a unique document in the same process and verify that relationship again before posting. |
 | [Missing focus data observed in WeChat](../Tests/BetterGesturesTests/WindowNoValueFocusTests.swift) | If both system and app return `noValue`, recheck the key window and foreground owner. Without a window number, require a unique geometry match on a standard, nonmodal, unminimized window. A timeout or conflicting evidence cancels delivery. |
 
-The optional [Bilibili userscript](../Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) intercepts Command-clicks on same-site recommendation covers and titles. It stops page handlers from replacing the current video. Safari retains its native tab behavior.
+### Browser clicks
+
+[WebsiteClick](../Sources/BetterGestures/WebsiteClick.swift) runs only for a mapped Command-click. It checks the process and window under the original pointer location, including a background window. [WindowFocusKit](https://github.com/Frankw618/WindowFocusKit/blob/1.1.0/Sources/WindowFocusKit/BrowserApplication.swift) reads Safari’s top-level web area or Chrome’s window document.
+
+1. Use the current HTTP or HTTPS page to match `bilibili.com` and its subdomains. A lookalike host, link destination or URL in a query cannot select a middle click.
+2. Require a web-content hit and confirm the same page again before sending an unmodified middle click. Confirmed browser controls and other verified pages keep Command-left-click.
+3. A temporary failure allows one retry shared by the initial read and final check. The worker waits 15 ms within the original 500 ms deadline. A conflicting window, a changed known page or a still-unreadable target cancels delivery. No retry runs after a press.
+
+[ShortcutRoutingPlatform](../Sources/BetterGestures/ShortcutRoutingPlatform.swift) sends the tagged press and release at the session event tap. Quartz can retain Command after a synthetic release. When needed, a tagged mouse event with zero movement restores the current modifiers without posting a key. A real modifier change during the click takes priority. [HoverFocus](../Sources/BetterGestures/HoverFocus.swift) ignores that event.
+
+The [optional userscript](usage.md#browser-clicks) is independent of the gesture path.
 
 ### Focus restoration
 
@@ -101,6 +113,7 @@ The receiving device chooses its window. The Mac cannot confirm that the remote 
 | --- | --- |
 | Did a changed window stack or delayed lookup cancel the action? | [Route replay tests](../Tests/BetterGesturesTests/RouteReplayTests.swift) vary hit tests, input and permission changes with a simulated event sink. |
 | Were key presses and releases paired? | [Report tests](../Tests/UniversalControl/ReportTests.cpp) enumerate 142 key usages × 32 flag combinations in memory. [Delivery tests](../Tests/UniversalControl/KeyboardDeliveryTests.swift) advance a simulated clock through handoff failures. |
+| Was the intended click selected and paired? | [Website tests](../Tests/BetterGesturesTests/WebsiteClickTests.swift) cover site boundaries, ambiguous hits and page changes. [Delivery tests](../Tests/BetterGesturesTests/ClickDeliveryTests.swift) check button pairs and modifier changes with an in-memory sink. |
 | Which window received the key? | The [controlled AppKit receiver](../Support/FocusAcceptance/README.md) records the receiving window independently. A “sent” entry in Live only confirms submission. |
 | Did closing a window return focus? | The [close and return fixture](../Support/RestoreCloseAcceptance/README.md) observes selection after the shortcut. |
 

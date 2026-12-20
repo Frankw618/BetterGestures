@@ -73,7 +73,14 @@ struct LiveFrameDeliveryTests {
         }
         defer { pipeline.stopObservingLive(token) }
         _ = pipeline.handlePress(press, .down)
-        try await Task.sleep(for: .milliseconds(90))
+        // The second delivery is scheduled relative to the first callback.
+        // A busy main queue can consume the old fixed wait before that callback.
+        let deadline = ContinuousClock.now + .seconds(1)
+        while buttons.count < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Keep observing for extra deliveries after the expected pair.
+        try await Task.sleep(for: .milliseconds(65))
         #expect(buttons == [true, false])
     }
 }

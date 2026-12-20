@@ -104,22 +104,24 @@ builds = %w[baseline candidate].map do |variant|
     inputs[system_binding] = Digest::SHA256.hexdigest(platform)
     compiler_inputs << File.join(fixture, fixture_binding)
   end
+  kit = variant == 'candidate' ? RoutingSource.snapshot_focus_kit(repo, folder, inputs, mirrors) : nil
   source_hash = Digest::SHA256.hexdigest(JSON.generate(inputs.sort.to_h))
   data = { 'variant' => variant, 'source' => variant == 'baseline' ? 'git' : 'working-tree',
            'revision' => variant == 'baseline' ? baseline : repository_head, 'sourceInputSHA256' => source_hash,
            'repository' => repo, 'evidenceDirectory' => output, 'originalInputs' => inputs,
            'compiledSources' => mirrors, 'fixture' => fixture_hashes, 'sampleFolder' => sample_folder, 'samples' => sample_hashes }
-  [folder, variant, core, compiler_inputs, data]
+  [folder, variant, core, compiler_inputs, data, kit]
 end
 
-builds.each do |folder, variant, core, compiler_inputs, manifest|
+builds.each do |folder, variant, core, compiler_inputs, manifest, kit|
   flags = ['-O', '-whole-module-optimization', '-swift-version', '6', '-module-cache-path', File.join(output, 'module-cache')]
   compile(*flags, '-emit-library', '-static', '-emit-module', '-module-name', 'GestureCore',
           '-emit-module-path', File.join(folder, 'GestureCore.swiftmodule'), *core.map { |n| File.join(folder, n) },
           '-o', File.join(folder, 'libGestureCore.a'))
   executable = File.join(folder, 'FinderTrial')
   conditions = variant == 'candidate' ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
-  compile(*flags, *conditions, '-I', folder, '-L', folder, '-lGestureCore', *compiler_inputs,
+  libraries = RoutingSource.link_focus_kit(folder, kit) { |*args| compile(*flags, *args) }
+  compile(*flags, *conditions, *libraries, '-I', folder, '-L', folder, '-lGestureCore', *compiler_inputs,
           File.join(fixture, 'Support/QuickLookAcceptance/FinderTrial.swift'), '-o', executable)
   manifest['executableSHA256'] = Digest::SHA256.file(executable).hexdigest
   File.write(File.join(output, "#{variant}-inputs.json"), JSON.pretty_generate(manifest) + "\n")

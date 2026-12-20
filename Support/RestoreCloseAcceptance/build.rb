@@ -110,7 +110,11 @@ unless ARGV[1] == 'prototype'
   platform = copy.call(File.join(repo,'Support/Acceptance/FixtureRoutingPlatform.swift'))
   RoutingSource.check_endpoints!(platform, File.read(platform))
   extra = ['-D','PRODUCTION','-D','RESTORE_CLOSE_ACCEPTANCE','-I',out,'-L',out,'-lGestureCore',*production,platform]
-  extra += ['-D','BINDING_ACCEPTANCE', sources.fetch('BindingWindowTrial.swift')] if ARGV[1] == 'production'
+  if ARGV[1] == 'production'
+    kit = RoutingSource.snapshot_focus_kit(repo, snapshot, manifest['inputs'])
+    extra += RoutingSource.link_focus_kit(out, kit) { |*args| run_command.call(*swift, *args) }
+    extra += ['-D','BINDING_ACCEPTANCE', sources.fetch('BindingWindowTrial.swift')]
+  end
   extra += ['-D','HISTORICAL_39'] if baseline
   extra += ['-D','INPUT_INTERRUPTION_ACCEPTANCE'] if frozen_build == '44' || ARGV[1] == 'production'
 end

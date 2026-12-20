@@ -1,4 +1,5 @@
 import CoreGraphics
+import WindowFocusKit
 import Dispatch
 import Foundation
 import GestureCore

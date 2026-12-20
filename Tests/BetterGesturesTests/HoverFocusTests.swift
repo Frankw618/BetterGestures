@@ -231,7 +231,8 @@ extension HoverFocusTests {
         #expect((priority.revision(forMotionAt: recognized.uptimeNanoseconds) != nil) == direct)
         #expect(priority.revision(forMotionAt: recognized.uptimeNanoseconds + 1) == priority.current)
         let overlap = DispatchSemaphore(value: 0)
-        priority.schedule(hoverCheck(priority).context, on: .global()) { _ in overlap.signal() }
+        let worker = DispatchQueue(label: "test.hover.overlap")
+        priority.schedule(hoverCheck(priority).context, on: worker) { _ in overlap.signal() }
         if direct {
             #expect(overlap.wait(timeout: .now() + 1) == .success)
         } else {
@@ -301,7 +302,8 @@ extension HoverFocusTests {
         entry.cancel()
         reserve()
         let resumed = DispatchSemaphore(value: 0)
-        dispatcher.hoverPriority.schedule(hoverCheck(dispatcher.hoverPriority).context, on: .global()) { _ in resumed.signal() }
+        let worker = DispatchQueue(label: "test.hover.resume")
+        dispatcher.hoverPriority.schedule(hoverCheck(dispatcher.hoverPriority).context, on: worker) { _ in resumed.signal() }
         #expect(resumed.wait(timeout: .now() + 1) == .success)
         #expect(!earlier.current())
     }

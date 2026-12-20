@@ -2,7 +2,7 @@
 
 ## Build requirements
 
-Use an Apple Silicon Mac running macOS 15 or later, Xcode 26 or later with Swift 6.2+, and Git. Use a full clone for the [verification tools](validation.md), which also require Ruby and Node.js with its built-in test runner. The app on disk is **BetterGestures 1.1.16, build 82**.
+Use an Apple Silicon Mac running macOS 15 or later, Xcode 26 or later with Swift 6.2+, and Git. Use a full clone for the [verification tools](validation.md), which also require Ruby and Node.js with its built-in test runner. This checkout builds **BetterGestures 1.1.16, build 84**.
 
 | From the repository root | Effect |
 | --- | --- |
@@ -10,6 +10,8 @@ Use an Apple Silicon Mac running macOS 15 or later, Xcode 26 or later with Swift
 | `SIGN_IDENTITY=- make app` | Build an ad hoc signed bundle under `build.noindex/` without launching it. |
 | `SIGN_IDENTITY=- make verify-build` | Run the test and packaging checks, build the app and verify its contents without opening it. |
 | `make run`, `make settings`, `make debug` | **Build, install and launch** the app. These commands can replace the installed copy. |
+
+SwiftPM reads [Package.resolved](../Package.resolved) and fetches [WindowFocusKit 1.1.0](https://github.com/Frankw618/WindowFocusKit/tree/1.1.0) for window identity, keyboard focus and browser checks. You can build from this repository alone. The installed app runs independently of the source directories.
 
 The first app build or Universal Control test fetches [Karabiner headers at a pinned revision](../Support/UniversalControl/build.zsh). The build runs locally and does not register a service or install a driver.
 
@@ -32,7 +34,7 @@ The application shortcuts ⌥⇧Space (ChatGPT) and ⌃⇧Space (Terminal) regis
 | --- | --- |
 | Rest two fingers, then tap a third on their left | Focus the window under the pointer and send ⌘W. |
 | Rest two fingers, then tap a third on their right | Focus the window under the pointer and send ⌘T. |
-| Tap three fingers together | Command-click at the pointer. |
+| Tap three fingers together | Command-click at the pointer, with a [middle click on Bilibili](#browser-clicks). |
 
 The built-in trackpad and Magic Trackpad support these bindings. Only the built-in pad uses the edge-palm filter and early drag release. The two global application shortcuts remain independent of the gesture settings.
 
@@ -44,13 +46,25 @@ In **Settings → Gestures**, choose a row and record a shortcut. The **Focus wi
 | --- | --- | --- |
 | Keyboard shortcut | `cmd+t` | Send to the current keyboard recipient. |
 | Focused shortcut | `focus+cmd+t` | Select the window under the pointer and check the recipient before sending. |
-| Command-click preset | `cmd+click` | Post a Command-modified click at the captured pointer position. |
+| Command-click preset | `cmd+click` | Check the window and [page under the pointer](#browser-clicks) before posting the click. |
 
 TipTap requires the resting fingers to settle first. Tap outside those fingers on the chosen side. The app also supports taps, holds and physical clicks with three to five fingers. Only configured actions participate. macOS handles swipes. If a native gesture also fires, review the assignments in **System Settings → Trackpad**.
 
 **Restore focus after ⌘W** applies to focused close shortcuts on this Mac. A closed tab can leave the window open. In that case the browser keeps focus. A save dialog or a manual switch also prevents an automatic return. See [window selection and close handling](architecture.md).
 
-For Safari, the optional [Bilibili userscript](../Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) lets the browser handle Command-clicks on recommendation links. It requires a userscript extension and applies only to Bilibili video pages. Local gestures work without it.
+### Browser clicks
+
+The default three-finger tap and other `cmd+click` gestures work without a userscript. On the Mac, BetterGestures checks the browser window under the pointer when you make the gesture.
+
+| Target | Action |
+| --- | --- |
+| Web content on `bilibili.com` or a subdomain in Safari or Google Chrome | Middle click with no Command modifier. On a recommendation link this lets the browser open a tab while the original video stays in place. |
+| Another verified page, a recognized toolbar or menu, or an app outside these two browsers | Ordinary Command-click. |
+| A browser target that changes or cannot be verified after a retry | Cancel the gesture without sending a click. |
+
+The current page determines the action. A link to Bilibili from another website still gets Command-click. Sites and browser settings control what a middle click does. The check uses Accessibility during the gesture and keeps no browsing history.
+
+Physical mouse clicks are unchanged. The optional [Safari userscript](../Userscripts/Bilibili%20Recommendation%20Command%20Click.user.js) handles physical Command-left-clicks on recommendation links on Bilibili video pages. It requires a userscript extension. BetterGestures never installs or configures extensions.
 
 ## Configuration
 
@@ -92,5 +106,6 @@ Build and verify the replacement separately. Quit the installed app before using
 
 - [BetterGestures v1.1](https://github.com/ozberkdicle/BetterGestures/tree/v1.1) by ozberkdicle provided the original app, input bridge and recognizer. Its four original Git commits and [MIT license](../LICENSE) are preserved.
 - [OpenMultitouchSupport](https://github.com/Kyome22/OpenMultitouchSupport) provided the touch structure layout used in the [C bridge](../Sources/MultitouchBridge/MultitouchBridge.c).
+- [WindowFocusKit](https://github.com/Frankw618/WindowFocusKit) provides the shared window and browser checks. Its [MIT notice](https://github.com/Frankw618/WindowFocusKit/blob/1.1.0/LICENSE) ships at `Contents/Resources/WindowFocusKit/LICENSE`.
 - [MagicSwipe](https://github.com/sai2729/MagicSwipe/blob/f8379a0e6f2aa3af9d22f0846f482321b3417876/README.md#how-it-works) described the virtual mouse button technique used to request a keyboard transfer.
 - The [bundled notices](../Support/UniversalControl/Notices.txt) include the OpenMultitouchSupport license and the terms for Karabiner, pqrs, Asio, nod, type_safe and GSL.

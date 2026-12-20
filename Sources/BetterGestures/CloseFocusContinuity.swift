@@ -1,4 +1,5 @@
 import AppKit
+import WindowFocusKit
 import ApplicationServices
 import os
 

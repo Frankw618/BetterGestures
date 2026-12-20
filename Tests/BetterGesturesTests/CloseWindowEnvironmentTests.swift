@@ -1,4 +1,5 @@
 import CoreGraphics
+import WindowFocusKit
 import ApplicationServices
 import Foundation
 import Testing

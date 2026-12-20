@@ -1,4 +1,5 @@
 import ApplicationServices
+import WindowFocusKit
 import CoreGraphics
 import Foundation
 import GestureCore
@@ -192,13 +193,20 @@ struct PointerActionTests {
         // A display arranged to the left of the main display has negative global X coordinates.
         let point = CGPoint(x: -682, y: 195)
         var posted: [CGEvent] = []
-        let outcome = CommandClickSender.postCommandClick(at: point, check: check, canClick: { true }) { event in
-            posted.append(event)
-            if event.type == .leftMouseDown { current.withLock { $0 = false } }
+        let outcome = CommandClickSender.postCommandClick(at: point, check: check, canClick: { true }) { down, up in
+            ShortcutRoutingPlatform.deliverClick(down, up, read: { .init(session: [], hardware: [], changes: 0) },
+                makeMotion: { CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point,
+                                      mouseButton: .left) }, currentPoint: { point }, post: { event in
+                    posted.append(event)
+                    if event.type == .leftMouseDown { current.withLock { $0 = false } }
+                })
         }
         #expect(outcome == .sent)
-        try #require(posted.map(\.type) == [.leftMouseDown, .leftMouseUp])
-        for event in posted {
+        try #require(posted.map(\.type) == [.leftMouseDown, .leftMouseUp, .mouseMoved])
+        #expect(posted[2].flags.isEmpty)
+        #expect(posted[2].location == point)
+        #expect(posted[2].timestamp >= posted[1].timestamp)
+        for event in posted.prefix(2) {
             #expect(event.location == point)
             #expect(event.flags == .maskCommand)
             #expect(event.getIntegerValueField(.mouseEventButtonNumber) == Int64(CGMouseButton.left.rawValue))
@@ -219,7 +227,7 @@ struct PointerActionTests {
             // A successful window lookup can finish just as the gesture is revoked.
             if reason == .cancelled { current.withLock { $0 = false } }
             return reason != .targetChanged
-        }, post: { _ in Issue.record("Invalid dispatch must emit no input") })
+        }, postPair: { _, _ in Issue.record("Invalid dispatch must emit no input"); return false })
         #expect(outcome == reason)
     }
 
@@ -283,7 +291,7 @@ struct PointerActionTests {
             .init(window: 11, foregroundPID: 10, foregroundBundleID: "allowed")
         } }, trusted: { true }, foreground: { (10, "allowed") }, inputStamp: {
             .init(leftDown: changed.withLock { $0 ? 1 : 0 }, rightDown: 0, otherDown: 0, keyDown: 0)
-        }, post: { _ in Issue.record("Unexpected click after physical input") })
+        }, website: { _, _, _ in .ordinary }, postPair: { _, _ in Issue.record("Unexpected click after physical input"); return false })
         let result = sender.prepare(point: { .zero }, check: .init(context, .now() + .seconds(1)))()
         #expect(result == .targetChanged)
     }

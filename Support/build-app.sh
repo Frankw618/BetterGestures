@@ -37,8 +37,8 @@ cd "$ROOT"
 OUTPUT=${OUTPUT:A}
 xcrun swift "$ROOT/Support/publish-app.swift" --check-destination "$OUTPUT/BetterGestures.app"
 mkdir -p "$OUTPUT"
-swift build -c "$CONFIG" $ARCH_FLAGS
-BIN_DIR=$(swift build -c "$CONFIG" $ARCH_FLAGS --show-bin-path)
+swift build --force-resolved-versions -c "$CONFIG" $ARCH_FLAGS
+BIN_DIR=$(swift build --force-resolved-versions -c "$CONFIG" $ARCH_FLAGS --show-bin-path)
 
 work=$(mktemp -d "$OUTPUT/.assemble.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -50,6 +50,8 @@ cp "$BIN_DIR/BetterGestures" "$APP/Contents/MacOS/BetterGestures"
 RESOURCES="$APP/Contents/Resources"
 mkdir -p "$RESOURCES"
 cp LICENSE "$RESOURCES/LICENSE"
+mkdir -p "$RESOURCES/WindowFocusKit"
+cp .build/checkouts/WindowFocusKit/LICENSE "$RESOURCES/WindowFocusKit/LICENSE"
 # Sign the on-demand keyboard service before the containing app. It uses the
 # existing Karabiner daemon. Building the app never registers either service.
 helperID=dev.ozberk.BetterGestures.UniversalKeyboard

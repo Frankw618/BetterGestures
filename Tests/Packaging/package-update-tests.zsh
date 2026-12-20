@@ -13,7 +13,11 @@ toolsDir="$fixture/tools"
 mkdir -p "$project" "$toolsDir" "$fixture/bin"
 cp -R "$repo/Support" "$project/Support"
 cp -R "$repo/Sources" "$project/Sources"
-cp "$repo/Package.swift" "$project/Package.swift"
+cp "$repo"/{Package.swift,Package.resolved} "$project/"
+kit=.build/checkouts/WindowFocusKit
+mkdir -p "$project/$kit/Sources/WindowFocusKit"
+touch "$project/$kit"/{Package.swift,Sources/WindowFocusKit/Focus.swift}
+print "WindowFocusKit fixture notice" > "$project/$kit/LICENSE"
 cp "$repo/LICENSE" "$project/LICENSE"
 cp "$repo/Makefile" "$project/Makefile"
 export FIXTURE_BIN="$fixture/bin"
@@ -66,6 +70,7 @@ cd "$project"
 export FIXTURE_PUBLISHER="$fixture/publisher"
 /usr/bin/xcrun swiftc Support/publish-app.swift -o "$FIXTURE_PUBLISHER"
 live="$project/build.noindex/BetterGestures.app"
+cmp "$kit/LICENSE" "$live/Contents/Resources/WindowFocusKit/LICENSE"
 [[ -x "$live/Contents/MacOS/BetterGesturesKeyboard" ]]
 [[ -x "$live/Contents/MacOS/BetterGesturesDrag" ]]
 /usr/bin/codesign --verify --strict "$live/Contents/MacOS/BetterGesturesDrag"
@@ -622,7 +627,9 @@ mv "$fixture/original-license" LICENSE
 # Two source trees publish to the same directory. Each build reads its own stable plist and source.
 newProject="$fixture/newer project"
 mkdir "$newProject"
-cp -R Support Sources Package.swift LICENSE "$newProject/"
+cp -R Support Sources Package.swift Package.resolved LICENSE "$newProject/"
+mkdir -p "$newProject/.build/checkouts"
+cp -R "$kit" "$newProject/.build/checkouts/"
 /usr/libexec/PlistBuddy -c 'Set CFBundleVersion 10' "$newProject/Support/Info.plist"
 publishFixture() {
     APP_BUILD_DIR="$releaseDir" MOCK_RELEASE=1 MOCK_NOTARY_STATUS=Accepted "$1/Support/release.sh"

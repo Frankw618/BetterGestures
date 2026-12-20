@@ -1,4 +1,5 @@
 import ApplicationServices
+import WindowFocusKit
 import Foundation
 import Testing
 @testable import BetterGestures

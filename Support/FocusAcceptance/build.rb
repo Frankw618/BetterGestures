@@ -163,8 +163,9 @@ begin
       File.binwrite(File.join(destination, 'ShortcutRoutingPlatform.swift'), contents)
       sources << fixture_platform
     end
+    kit = variant == 'candidate' ? RoutingSource.snapshot_focus_kit(repo, destination, inputs) : nil
     manifest['variants'][variant] = inputs
-    { variant: variant, destination: destination, core: core, sources: sources }
+    { variant: variant, destination: destination, core: core, sources: sources, kit: kit }
   end
 
   %w[Receiver Host].each do |kind|
@@ -187,7 +188,8 @@ begin
     RoutingSource.bundle(app, 'sender', "local.bettergestures.focus29.#{variant}", "Focus acceptance #{variant} sender", version: '36')
     conditions = variant == 'candidate' || archived ? %w[-D CLOSE_FOCUS_CANDIDATE] : []
     conditions += ['-D', 'PIPELINE_ACCEPTANCE', File.join(fixture, 'PipelineTrial.swift')] if pipeline
-    run(*compiler, *conditions, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
+    libraries = RoutingSource.link_focus_kit(destination, build[:kit]) { |*args| run(*compiler, *args) }
+    run(*compiler, *conditions, *libraries, '-I', destination, '-L', destination, '-lGestureCore', *build.fetch(:sources),
         File.join(fixture, 'Sender.swift'),
         '-o', File.join(app, 'Contents/MacOS/sender'))
     run('/usr/bin/codesign', '--force', '--timestamp=none', '--sign', identity, app)

@@ -16,7 +16,8 @@ struct LocalDeliveryTests {
             return .init(window: 11, foregroundPID: 10, foregroundBundleID: "allowed")
         } }, trusted: { true }, foreground: { (10,"allowed") },
         inputStamp: { .init(leftDown: 0, rightDown: 0, otherDown: 0, keyDown: 0) },
-        post: { _ in posted.withLock { $0 += 1 } })
+        website: { _, _, _ in .ordinary },
+        postPair: { _, _ in posted.withLock { $0 += 1 }; return true })
         let sender = UniversalKeyboard(focus: { read.withLock { $0 >= 2 ? .pointer : [] } },
                                        send: { _, _, _, _ in Issue.record("Unexpected remote event"); return .posted })
             .route(.init(router: .init(coordinator: .init(), click: click, point: { .zero })))

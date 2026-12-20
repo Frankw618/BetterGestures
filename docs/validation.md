@@ -2,7 +2,7 @@
 
 ## Automated checks
 
-Use a full clone with [the build prerequisites](usage.md#build-requirements). The first run needs network access to populate the pinned Karabiner source cache unless it is already present. Run this command at the repository root to exercise the checks below and build an ad hoc signed app without installing or launching it.
+Use a full clone with [the build prerequisites](usage.md#build-requirements). The first run needs network access to fetch the pinned WindowFocusKit package and Karabiner headers unless both are cached. Run this command at the repository root to exercise the checks below and build an ad hoc signed app without installing or launching it.
 
 ```sh
 SIGN_IDENTITY=- make verify-build
@@ -10,7 +10,7 @@ SIGN_IDENTITY=- make verify-build
 
 | Target | What it checks |
 | --- | --- |
-| `make test` | Swift gesture recognition, focus routing and cancellation, configuration, callback lifetime, the C touch bridge, browser-script fixtures and isolated keyboard and drag workers. |
+| `make test` | Swift gesture recognition, focus routing and cancellation, configuration, callback lifetime, website hit tests, modifier restoration, the C touch bridge, browser-script fixtures and isolated keyboard and drag workers. |
 | `make test-tools` | Startup record parsing, fixture construction, test selection, report integrity and rejection of inconsistent historical inputs. |
 | `make test-packaging` | The tool checks plus temporary package, signing, rollback and verification fixtures. Release tests simulate notarization. |
 | `make verify-build` | The test and packaging targets, release-mode app build, bundle inventory, version and source consistency. |
@@ -18,6 +18,17 @@ SIGN_IDENTITY=- make verify-build
 The verifier writes a new directory beneath `build.noindex/validation/build-<number>/`. Look for `BUILD-PASS` and inspect the test, packaging and build logs in that same run. A check of the signed bundle alone cannot establish that a shortcut reached the intended app.
 
 To isolate the build 82 regression, run `swift test --filter CallbackLifetimeTests`. The two [tests](../Tests/BetterGesturesTests/CallbackLifetimeTests.swift) sample call depth at a fixed call site across repeated focus refreshes and queued gesture notifications. They catch the callback chain growing before it can exhaust the stack.
+
+## Build 84 results
+
+On December 20, 2026, the build 84 source passed `SIGN_IDENTITY=- make verify-build` on Apple Silicon with macOS 27.3, Xcode 27.3 and Swift 6.4.4. The app and test targets used WindowFocusKit 1.1.0 from [Package.resolved](../Package.resolved).
+
+- Swift Testing covered 125 GestureCore tests and 601 BetterGestures tests. The queue load test is opt-in. Eight consecutive Debug runs with it enabled passed after isolating the simulated queues. [Click replay](../Tests/BetterGesturesTests/RouteReplayTests.swift) checks expiry both before a queued lookup starts and while a lookup is running. Both cases must produce zero clicks. To include it, set `BG_ROUTING_STRESS_OUTPUT` to a new JSON path outside the repository when running `swift test -c release --force-resolved-versions`.
+- Two Node.js tests exercised the optional userscript in a simulated DOM. The keyboard tests verified 4,544 in-memory press and release sequences without starting the driver.
+- The focus, Quick Look and close-and-return builders compiled the current window code against the locked package. Historical comparison builds retain their embedded implementations. The candidate manifests include hashes of the shared source files.
+- The app and helpers passed strict ad hoc signature checks. The bundled WindowFocusKit license matched the dependency checkout. The packaging tests rejected changes to the lockfile and package sources during verification.
+
+These checks did not launch the gesture listener, install the app, open browser pages or exercise physical gestures. For an authorized browser trial, check a recommendation link in each browser with the userscript disabled, confirm the new tab’s destination and verify that the original video stays selected. Repeat on a different website and check that Command is released.
 
 ## Build 82 results
 

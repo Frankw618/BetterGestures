@@ -1,93 +1,8 @@
 import ApplicationServices
 import Darwin
 import Foundation
+import WindowFocusKit
 import os
-
-/// Keep absent focus, unsupported APIs and failed reads distinct so each proof has a narrow entry.
-enum WindowReadFailure: Error, Equatable {
-    case unsupported, noValue, timedOut, invalidValue
-    case axError(Int32)
-
-    init(_ error: AXError) {
-        switch error {
-        case .attributeUnsupported, .notImplemented: self = .unsupported
-        case .noValue: self = .noValue
-        default: self = .axError(error.rawValue)
-        }
-    }
-}
-
-enum WindowRead<Value> {
-    case value(Value)
-    case unavailable(WindowReadFailure)
-
-    static func checked(while current: () -> Bool, read: () -> Self) -> Self {
-        guard current() else { return .unavailable(.timedOut) }
-        let result = read()
-        return current() ? result : .unavailable(.timedOut)
-    }
-
-    func map<T>(_ transform: (Value) -> T) -> WindowRead<T> {
-        switch self {
-        case .value(let value): return .value(transform(value))
-        case .unavailable(let reason): return .unavailable(reason)
-        }
-    }
-}
-
-extension WindowRead: Sendable where Value: Sendable {}
-
-extension WindowRead where Value == CGWindowID {
-    /// Transport, permission and stale-object errors cannot establish that a window has no number.
-    var permitsGeometry: Bool {
-        switch self {
-        case .unavailable(.unsupported), .unavailable(.noValue): true
-        default: false
-        }
-    }
-}
-
-extension WindowRead where Value == CFTypeRef {
-    static func attribute(error: AXError, value: CFTypeRef?) -> Self {
-        guard error == .success else { return .unavailable(.init(error)) }
-        guard let value else { return .unavailable(.invalidValue) }
-        return .value(value)
-    }
-
-    private func decode<T>(_ type: CFTypeID, as transform: (CFTypeRef) -> T?) -> WindowRead<T> {
-        switch self {
-        case .value(let value):
-            guard CFGetTypeID(value) == type, let decoded = transform(value) else { return .unavailable(.invalidValue) }
-            return .value(decoded)
-        case .unavailable(let reason): return .unavailable(reason)
-        }
-    }
-
-    var boolean: WindowRead<Bool> {
-        decode(CFBooleanGetTypeID()) { CFBooleanGetValue(($0 as! CFBoolean)) }
-    }
-
-    var string: WindowRead<String> {
-        decode(CFStringGetTypeID()) { $0 as? String }
-    }
-
-    var element: WindowRead<AXUIElement> {
-        decode(AXUIElementGetTypeID()) { ($0 as! AXUIElement) }
-    }
-
-    var elements: WindowRead<[AXUIElement]> {
-        decode(CFArrayGetTypeID()) { value in
-            guard let children = value as? [AnyObject] else { return nil }
-            var elements: [AXUIElement] = []
-            elements.reserveCapacity(children.count)
-            for child in children {
-                guard CFGetTypeID(child) == AXUIElementGetTypeID() else { return nil }
-                elements.append(child as! AXUIElement)
-            }
-            return elements
-        }
-    }
-}
 
 /// A timeout on AXSystemWide changes the entire process. Keep it stable across
 /// overlapping toolbar captures, focus notifications and shortcut dispatch.
@@ -212,10 +127,9 @@ final class WindowLookup {
         let result: WindowRead<Responder> = WindowSystemQuery.shared.read(until: deadline, while: canContinue) { [deadline, canContinue] in
             ShortcutRoutingPlatform.recordFocus()
             // Never pass the system object to prepare(), which sets per-element timeouts.
-            var raw: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &raw)
-            AccessibilityRevocations.shared.observe(status, current: DispatchTime.now() < deadline && canContinue())
-            return WindowRead<CFTypeRef>.attribute(error: status, value: raw).element.map(Responder.init)
+            return AXWindowReader.focusedElement(in: AXUIElementCreateSystemWide()) { status in
+                AccessibilityRevocations.shared.observe(status, current: DispatchTime.now() < deadline && canContinue())
+            }.map(Responder.init)
         }
         return result.map(\.element)
     }
@@ -313,11 +227,10 @@ final class WindowLookup {
     func readAttribute(_ element: AXUIElement, _ name: String) -> WindowRead<CFTypeRef> {
         guard isCurrent else { return .unavailable(.timedOut) }
         guard prepare(element) else { return .unavailable(.axError(AXError.cannotComplete.rawValue)) }
-        var value: CFTypeRef?
-        let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
-        AccessibilityRevocations.shared.observe(error, current: isCurrent)
-        guard isCurrent else { return .unavailable(.timedOut) }
-        return .attribute(error: error, value: value)
+        let result = AXWindowReader.attribute(element, name) { error in
+            AccessibilityRevocations.shared.observe(error, current: isCurrent)
+        }
+        return isCurrent ? result : .unavailable(.timedOut)
     }
 
     func readElement(_ element: AXUIElement, _ name: String) -> WindowRead<AXUIElement> {
@@ -347,10 +260,11 @@ final class WindowLookup {
     }
 
     func owner(of element: AXUIElement) -> pid_t? {
-        var pid: pid_t = 0
-        guard prepare(element),
-              AccessibilityRevocations.shared.observe(AXUIElementGetPid(element, &pid), current: isCurrent) == .success,
-              isCurrent else { return nil }
+        guard prepare(element) else { return nil }
+        let result = AXWindowReader.owner(of: element) { status in
+            AccessibilityRevocations.shared.observe(status, current: isCurrent)
+        }
+        guard case .value(let pid) = result, isCurrent else { return nil }
         return pid
     }
 

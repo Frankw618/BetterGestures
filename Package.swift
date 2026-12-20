@@ -7,6 +7,7 @@ let package = Package(
     platforms: [
         .macOS(.v15),
     ],
+    dependencies: [.package(url: "https://github.com/Frankw618/WindowFocusKit.git", exact: "1.1.0")],
     targets: [
         // pure gesture recognition, no appkit/swiftui/multitouchsupport dependency.
         .target(name: "GestureCore"),
@@ -17,9 +18,9 @@ let package = Package(
         ),
         .executableTarget(
             name: "BetterGestures",
-            dependencies: ["GestureCore", "MultitouchBridge"]
+            dependencies: ["GestureCore", "MultitouchBridge", .product(name: "WindowFocusKit", package: "WindowFocusKit")]
         ),
         .testTarget(name: "GestureCoreTests", dependencies: ["GestureCore"]),
-        .testTarget(name: "BetterGesturesTests", dependencies: ["BetterGestures"]),
+        .testTarget(name: "BetterGesturesTests", dependencies: ["BetterGestures", .product(name: "WindowFocusKit", package: "WindowFocusKit")]),
     ]
 )

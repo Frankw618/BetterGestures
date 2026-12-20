@@ -28,8 +28,13 @@ mkdir -p "$dir"
 run=$(mktemp -d "$dir/verify.XXXXXXXX")
 print "Verifying build $build in $run"
 
+# Resolve before capturing inputs so a first build and a cached build cover the same files.
+swift package resolve --force-resolved-versions
+kit=.build/checkouts/WindowFocusKit
 inputs() {
-    { printf '%s\0' LICENSE Makefile Package.swift; find Sources Tests Support Userscripts -type f ! -name .DS_Store -print0; } |
+    { printf '%s\0' LICENSE Makefile Package.swift Package.resolved "$kit"/{Package.swift,LICENSE}
+      find Sources Tests Support Userscripts "$kit"/{Sources,Tests} -type f ! -name .DS_Store -print0
+    } |
         LC_ALL=C sort -z | xargs -0 shasum -a 256 --
 }
 

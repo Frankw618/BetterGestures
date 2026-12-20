@@ -1,4 +1,5 @@
 import ApplicationServices
+import WindowFocusKit
 import GestureCore
 import Testing
 @testable import BetterGestures
